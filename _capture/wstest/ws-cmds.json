@@ -1,0 +1,10 @@
+[
+  {
+    "cmd": "test_tower_fight",
+    "count": 1
+  },
+  {
+    "cmd": "server_push",
+    "count": 1
+  }
+]

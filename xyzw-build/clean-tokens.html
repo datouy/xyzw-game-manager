@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>XYZW · Token 清理</title>
+<link rel="icon" type="image/svg+xml" href="/vite.svg" />
+<style>
+  :root{--bg:#0f1420;--card:#1a2334;--line:#2a3550;--text:#e6ecf7;--sub:#8fa0bd;
+        --pri:#5b8cff;--ok:#33d69f;--warn:#ffb020;--err:#ff5d6c}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:'PingFang SC','Microsoft YaHei',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+       background:radial-gradient(1200px 600px at 10% -10%,#1b2b52 0%,transparent 60%),
+                  radial-gradient(900px 500px at 100% 0%,#2a1c44 0%,transparent 55%),var(--bg);
+       color:var(--text);min-height:100vh;padding:20px 20px 40px}
+  a{color:var(--pri);text-decoration:none}
+  header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:16px}
+  .logo{width:38px;height:38px;border-radius:11px;background:linear-gradient(135deg,#5b8cff,#a06bff);
+        display:flex;align-items:center;justify-content:center;font-weight:800;font-size:17px}
+  h1{font-size:19px}
+  .sub{color:var(--sub);font-size:12.5px;margin-top:3px}
+  .spacer{flex:1}
+  .badge{font-size:12px;color:var(--sub);border:1px solid var(--line);padding:5px 10px;border-radius:999px;background:#131a29}
+  .card{background:linear-gradient(180deg,var(--card),#161e2e);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:16px}
+  .card h2{font-size:13.5px;font-weight:700;color:#cfe0ff;margin-bottom:12px;display:flex;gap:8px;align-items:center}
+  .card h2 .dot{width:7px;height:7px;border-radius:50%;background:var(--pri)}
+  .stats{display:flex;gap:20px;flex-wrap:wrap;margin-bottom:14px}
+  .stat{background:#121a29;border:1px solid var(--line);border-radius:12px;padding:10px 16px;min-width:120px}
+  .stat .n{font-size:22px;font-weight:800}
+  .stat .l{font-size:11.5px;color:var(--sub);margin-top:2px}
+  .stat.real .n{color:var(--ok)} .stat.junk .n{color:var(--err)}
+  button{font-family:inherit;cursor:pointer;border:1px solid var(--line);background:#1c2638;color:var(--text);
+         padding:8px 13px;border-radius:10px;font-size:12.5px;transition:.15s}
+  button:hover{border-color:#3f568a;background:#22304a}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button.pri{background:linear-gradient(135deg,#4d7dff,#7a5bff);border:none;font-weight:700}
+  button.danger{background:#3a1620;border-color:#6b1f28;color:#ffb3bb}
+  button.mini{padding:4px 9px;font-size:11.5px;border-radius:8px}
+  table{width:100%;border-collapse:collapse;font-size:12.5px}
+  th,td{padding:9px 8px;text-align:left;border-bottom:1px solid #212c42;vertical-align:middle}
+  th{color:var(--sub);font-weight:600;font-size:11.5px;position:sticky;top:0;background:#1a2334}
+  .scroll{max-height:460px;overflow:auto;border:1px solid var(--line);border-radius:12px}
+  .pill{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);white-space:nowrap}
+  .pill.ok{color:#7cf0c4;border-color:#1f6b4f;background:#123024}
+  .pill.err{color:#ff8b96;border-color:#6b1f28;background:#2e1216}
+  input[type=text]{font-family:inherit;font-size:12.5px;color:var(--text);background:#101827;
+      border:1px solid var(--line);border-radius:8px;padding:5px 8px;outline:none;width:100%}
+  input[type=text]:focus{border-color:var(--pri)}
+  .log{height:150px;overflow:auto;background:#0c121e;border:1px solid var(--line);border-radius:12px;padding:10px;
+       font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;line-height:1.65}
+  .log .ok{color:#6ff0bd}.log .warn{color:#ffcc55}.log .err{color:#ff7b88}.log .info{color:#c9d6ee}
+  .hint{font-size:11.5px;color:var(--sub);line-height:1.75}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .mt8{margin-top:8px}.mt12{margin-top:12px}
+  code{font-family:ui-monospace,monospace;font-size:11.5px;color:#9fc0ff}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">XY</div>
+  <div>
+    <h1>Token 清理</h1>
+    <div class="sub">把抓包时自激产生的垃圾 token 清掉，只保留真实账号</div>
+  </div>
+  <div class="spacer"></div>
+  <a class="badge" href="/">← 返回主程序</a>
+  <a class="badge" href="/bin-login.html">bin 登录 →</a>
+</header>
+
+<div class="card">
+  <h2><span class="dot"></span>概览</h2>
+  <div class="stats">
+    <div class="stat"><div class="n" id="sTotal">-</div><div class="l">总数</div></div>
+    <div class="stat real"><div class="n" id="sReal">-</div><div class="l">真实账号（token 里有 roleToken）</div></div>
+    <div class="stat junk"><div class="n" id="sJunk">-</div><div class="l">垃圾（错误包 / 空 token）</div></div>
+  </div>
+  <div class="row">
+    <button class="pri" id="btnClean">一键清理垃圾（只留真实账号）</button>
+    <button id="btnSaveNames">保存名称修改</button>
+    <button id="btnReload">重新读取</button>
+    <button class="danger mini" id="btnClearAll">清空全部</button>
+  </div>
+  <div class="hint mt8">
+    判定规则：token 能解析成 JSON 且含 <code>roleToken</code> 才算真实账号；
+    <code>{"code":200020,"error":"出了点小问题"}</code> 这类错误包一律算垃圾。
+  </div>
+</div>
+
+<div class="card">
+  <h2><span class="dot"></span>账号列表（可改名）</h2>
+  <div class="scroll">
+    <table>
+      <thead><tr><th style="width:60px">判定</th><th>名称</th><th style="width:220px">Token 摘要</th><th style="width:80px">操作</th></tr></thead>
+      <tbody id="tbody"><tr><td colspan="4" class="hint">读取中…</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card">
+  <h2><span class="dot"></span>日志</h2>
+  <div class="log" id="log"></div>
+</div>
+
+<script type="module" src="./clean-tokens.js"></script>
+</body>
+</html>

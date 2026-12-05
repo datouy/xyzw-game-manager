@@ -1,0 +1,328 @@
+#!/usr/bin/env node
+/**
+ * serve.mjs —— 本地静态服务器 + 抓号模式控制台
+ *
+ *   · SPA 回退（/tokens、/admin/* 刷新不再 404）
+ *   · /api/capture/*  一键开关抓包（自动改系统代理、起 MITM、抓 authuser、转 token）
+ *
+ * 用法：node serve.mjs [--port 8123] [--root xyzw-build]
+ */
+import http from 'node:http';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { spawn, execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const argv = process.argv.slice(2);
+const arg = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 ? argv[i + 1] : d; };
+
+const PORT = Number(arg('port', 8123));
+const ROOT = path.resolve(__dirname, arg('root', 'xyzw-build'));
+const CAPTURE_DIR = path.join(__dirname, '_capture');
+const BINS_DIR = path.join(CAPTURE_DIR, 'bins');
+const ACCOUNTS_FILE = path.join(CAPTURE_DIR, 'accounts.json');
+const PROXY_PORT = 8899;
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+  '.webp': 'image/webp', '.ico': 'image/x-icon', '.mp3': 'audio/mpeg',
+  '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf',
+  '.txt': 'text/plain; charset=utf-8', '.map': 'application/json; charset=utf-8',
+  '.bin': 'application/octet-stream', '.wasm': 'application/wasm',
+};
+
+const log = (...a) => console.log(`[${new Date().toTimeString().slice(0, 8)}]`, ...a);
+const j = (res, code, obj) => {
+  const s = JSON.stringify(obj);
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(s) });
+  res.end(s);
+};
+
+/* ==========================================================================
+ * 抓号模式
+ * ========================================================================== */
+const capture = {
+  running: false,
+  proxy: null,
+  watcher: null,
+  seen: new Set(),
+  startedAt: 0,
+  log: [],
+};
+
+function pushLog(msg) {
+  const line = `[${new Date().toTimeString().slice(0, 8)}] ${msg}`;
+  capture.log.push(line);
+  if (capture.log.length > 200) capture.log.shift();
+  log(msg);
+}
+
+function loadAccounts() {
+  try { return JSON.parse(fs.readFileSync(ACCOUNTS_FILE, 'utf8')); } catch (_) { return []; }
+}
+function saveAccounts(list) {
+  fs.mkdirSync(path.dirname(ACCOUNTS_FILE), { recursive: true });
+  fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify(list, null, 2), 'utf8');
+}
+
+function runPs(script, cb) {
+  execFile('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(CAPTURE_DIR, script)],
+    { timeout: 60000 }, (err, stdout, stderr) => {
+      if (err) pushLog(`${script} 失败: ${err.message}`);
+      else pushLog(`${script} 完成`);
+      cb && cb(err);
+    });
+}
+
+function startCapture() {
+  if (capture.running) return { ok: true, already: true };
+  fs.mkdirSync(BINS_DIR, { recursive: true });
+
+  // 1) 起 MITM 代理
+  const proxy = spawn(process.execPath, [path.join(CAPTURE_DIR, 'capture-proxy.mjs'), '--port', String(PROXY_PORT), '--verbose'],
+    { cwd: CAPTURE_DIR, windowsHide: true });
+  proxy.stdout.on('data', (d) => {
+    const s = String(d).trim();
+    if (!s) return;
+    const line = s.split('\n').filter((x) => x && !x.includes('直通') && !x.includes('→ http')).slice(-1)[0];
+    if (line) pushLog('[proxy] ' + line.replace(/^\[[\d:]+\]\s*/, ''));
+  });
+  proxy.stderr.on('data', (d) => {
+    const s = String(d).trim();
+    if (s && !s.includes('DeprecationWarning')) pushLog('[proxy!] ' + s.split('\n').slice(-1)[0]);
+  });
+  proxy.on('exit', (code) => { pushLog(`代理退出 code=${code}`); capture.proxy = null; });
+  capture.proxy = proxy;
+
+  // 2) 开系统代理
+  runPs('enable-proxy.ps1');
+
+  // 3) 盯 bins 目录
+  capture.startedAt = Date.now();
+  capture.seen = new Set(fs.existsSync(BINS_DIR) ? fs.readdirSync(BINS_DIR) : []);
+  capture.watcher = setInterval(scanBins, 1500);
+  capture.running = true;
+  pushLog('抓号模式已开启：去游戏里登录 / 切换账号，这里会自动收');
+  return { ok: true };
+}
+
+function stopCapture() {
+  if (!capture.running) return { ok: true, already: true };
+  if (capture.watcher) { clearInterval(capture.watcher); capture.watcher = null; }
+  runPs('disable-proxy.ps1');
+  try { capture.proxy && capture.proxy.kill(); } catch (_) {}
+  capture.proxy = null;
+  capture.running = false;
+  pushLog('抓号模式已关闭，系统代理已恢复');
+  return { ok: true };
+}
+
+let converting = false;
+async function scanBins() {
+  if (converting) return;
+  let files = [];
+  try { files = fs.readdirSync(BINS_DIR); } catch (_) { return; }
+  const fresh = files.filter((f) => /^authuser-.*-request\.bin$/.test(f) && !capture.seen.has(f));
+  if (!fresh.length) return;
+
+  converting = true;
+  try {
+    for (const f of fresh) {
+      capture.seen.add(f);
+      const full = path.join(BINS_DIR, f);
+      let size = 0;
+      try { size = fs.statSync(full).size; } catch (_) {}
+      if (size < 100) { pushLog(`跳过空/过小的 bin: ${f}`); continue; }
+      pushLog(`🎯 抓到 bin: ${f} (${size}B)，正在换 Token…`);
+      await convertBin(full);
+    }
+  } finally { converting = false; }
+}
+
+function convertBin(binPath) {
+  return new Promise((resolve) => {
+    const outJson = path.join(BINS_DIR, 'tokens-' + Date.now() + '.json');
+    execFile(process.execPath, [path.join(__dirname, 'bin-tool.mjs'), binPath, '--save', outJson, '--print-token'],
+      { timeout: 120000, windowsHide: true }, (err, stdout, stderr) => {
+        const out = String(stdout || '') + String(stderr || '');
+        const line = out.split('\n').find((l) => l.includes('登录成功')) || out.split('\n').find((l) => l.includes('已转换'));
+        if (line) pushLog('  ' + line.trim());
+        let arr = [];
+        try { arr = JSON.parse(fs.readFileSync(outJson, 'utf8')); } catch (_) {}
+        if (!Array.isArray(arr)) arr = arr && arr.token ? [arr] : [];
+        const list = loadAccounts();
+        for (const it of arr) {
+          if (!it || !it.token) continue;
+          let roleId = it.roleId || '';
+          try { roleId = JSON.parse(it.token).roleId || roleId; } catch (_) {}
+          const exist = list.findIndex((x) => x.roleId && String(x.roleId) === String(roleId));
+          const rec = {
+            name: it.name || '未命名',
+            server: it.server || '',
+            roleId: String(roleId || ''),
+            token: it.token,
+            binFile: path.basename(binPath),
+            at: new Date().toISOString(),
+          };
+          if (exist >= 0) list[exist] = rec; else list.push(rec);
+          pushLog(`  ✅ 已收录：${rec.name}${rec.roleId ? ' (roleId ' + rec.roleId + ')' : ''}`);
+        }
+        saveAccounts(list);
+        try { fs.unlinkSync(outJson); } catch (_) {}
+        resolve();
+      });
+  });
+}
+
+/** 把微信拉到前台（没开就启动） */
+function launchWeChat(cb) {
+  const ps = [
+    "$p = Get-Process Weixin,WeChat -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1",
+    "if ($p) {",
+    "  Add-Type -Name U -Namespace W -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr h, int n);'",
+    "  [void][W.U]::ShowWindow($p.MainWindowHandle, 9)",
+    "  [void][W.U]::SetForegroundWindow($p.MainWindowHandle)",
+    "  Write-Output ('foreground:' + $p.ProcessName)",
+    "} else {",
+    "  $exe = (Get-Process Weixin,WeChat -ErrorAction SilentlyContinue | Select-Object -First 1).Path",
+    "  if (-not $exe) { foreach ($c in @('D:\\software\\Tencent\\Weixin\\Weixin.exe','C:\\Program Files\\Tencent\\Weixin\\Weixin.exe','C:\\Program Files (x86)\\Tencent\\WeChat\\WeChat.exe')) { if (Test-Path $c) { $exe = $c; break } } }",
+    "  if ($exe) { Start-Process $exe; Write-Output ('started:' + $exe) } else { Write-Output 'notfound' }",
+    "}",
+  ].join('; ');
+  execFile('powershell', ['-NoProfile', '-Command', ps], { timeout: 20000 }, (err, stdout) => {
+    const out = String(stdout || '').trim();
+    pushLog('拉起微信: ' + (out || (err ? err.message : '无输出')));
+    cb({ ok: !err, result: out });
+  });
+}
+
+/* ==========================================================================
+ * HTTP
+ * ========================================================================== */
+const server = http.createServer(async (req, res) => {
+  const started = Date.now();
+  let pathname = '/';
+  try { pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname); } catch (_) {}
+
+  // ---- API ----
+  if (pathname.startsWith('/api/')) {
+    if (pathname === '/api/capture/status') {
+      return j(res, 200, {
+        running: capture.running,
+        proxyPort: PROXY_PORT,
+        accounts: loadAccounts(),
+        log: capture.log.slice(-40),
+      });
+    }
+    if (pathname === '/api/capture/start' && req.method === 'POST') return j(res, 200, startCapture());
+    if (pathname === '/api/capture/stop' && req.method === 'POST') return j(res, 200, stopCapture());
+    if (pathname === '/api/capture/accounts') return j(res, 200, { accounts: loadAccounts() });
+    if (pathname === '/api/capture/commands') {
+      let list = [];
+      try { list = JSON.parse(fs.readFileSync(path.join(BINS_DIR, 'ws-cmds.json'), 'utf8')); } catch (_) {}
+      return j(res, 200, { commands: Array.isArray(list) ? list : [] });
+    }
+    if (pathname === '/api/capture/launch-wechat' && req.method === 'POST') {
+      return launchWeChat((result) => j(res, 200, result));
+    }
+    if (pathname === '/api/capture/clear' && req.method === 'POST') {
+      saveAccounts([]);
+      return j(res, 200, { ok: true });
+    }
+    if (pathname === '/api/capture/delete' && req.method === 'POST') {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        let roleId = '';
+        try { roleId = JSON.parse(body || '{}').roleId || ''; } catch (_) {}
+        saveAccounts(loadAccounts().filter((x) => String(x.roleId) !== String(roleId)));
+        j(res, 200, { ok: true });
+      });
+      return;
+    }
+    return j(res, 404, { error: 'unknown api' });
+  }
+
+  const finish = (code, size) => {
+    if (!/^\/(assets|icons|team|box|fish)\//.test(pathname)) {
+      log(`${code} ${req.method} ${pathname}${size !== undefined ? ` ${size}B` : ''} ${Date.now() - started}ms`);
+    }
+  };
+
+  if (pathname === '/favicon.ico') { res.writeHead(204); res.end(); return finish(204); }
+  if (pathname.startsWith('/_bins/saved') || pathname.startsWith('/_bins/state') || pathname.startsWith('/_bins/cleaned')) {
+    res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('ok'); return finish(200);
+  }
+
+  let rel = pathname === '/' ? '/index.html' : pathname;
+  let file = path.join(ROOT, rel);
+  if (!file.startsWith(ROOT)) { res.writeHead(403); res.end('forbidden'); return finish(403); }
+
+  let stat = null;
+  try { stat = await fsp.stat(file); } catch (_) {}
+  if (!stat || !stat.isFile()) {
+    if (stat && stat.isDirectory()) {
+      const idx = path.join(file, 'index.html');
+      try { const s = await fsp.stat(idx); if (s.isFile()) { file = idx; stat = s; } } catch (_) {}
+    }
+    if (!stat || !stat.isFile()) {
+      if (!path.extname(pathname)) {
+        file = path.join(ROOT, 'index.html');
+        try { stat = await fsp.stat(file); } catch (_) { stat = null; }
+      }
+      if (!stat || !stat.isFile()) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('404 Not Found: ' + pathname);
+        return finish(404);
+      }
+    }
+  }
+
+  const ext = path.extname(file).toLowerCase();
+  const headers = {
+    'Content-Type': MIME[ext] || 'application/octet-stream',
+    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+    'Accept-Ranges': 'bytes',
+    'Content-Length': stat.size,
+  };
+
+  const range = req.headers.range;
+  if (range && /^bytes=/.test(range)) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(range);
+    if (m) {
+      let start = m[1] ? Number(m[1]) : 0;
+      let end = m[2] ? Number(m[2]) : stat.size - 1;
+      if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= stat.size) {
+        res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` }); res.end(); return finish(416);
+      }
+      end = Math.min(end, stat.size - 1);
+      headers['Content-Range'] = `bytes ${start}-${end}/${stat.size}`;
+      headers['Content-Length'] = end - start + 1;
+      res.writeHead(206, headers);
+      fs.createReadStream(file, { start, end }).on('error', () => res.destroy()).pipe(res);
+      return finish(206, headers['Content-Length']);
+    }
+  }
+
+  res.writeHead(200, headers);
+  if (req.method === 'HEAD') { res.end(); return finish(200, stat.size); }
+  fs.createReadStream(file).on('error', () => { try { res.destroy(); } catch (_) {} }).pipe(res);
+  finish(200, stat.size);
+});
+
+server.on('clientError', (err, socket) => { try { socket.destroy(); } catch (_) {} });
+process.on('uncaughtException', (e) => log('uncaught:', e.message));
+process.on('unhandledRejection', (e) => log('unhandled:', e && e.message));
+process.on('SIGINT', () => { stopCapture(); process.exit(0); });
+process.on('exit', () => { try { capture.proxy && capture.proxy.kill(); } catch (_) {} });
+
+server.listen(PORT, '127.0.0.1', () => {
+  log(`✅ 服务已启动 http://127.0.0.1:${PORT}`);
+  log(`   根目录 ${ROOT}`);
+  log('   抓号模式：页面 /capture.html 一键开关');
+});

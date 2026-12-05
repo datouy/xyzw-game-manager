@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>XYZW · 抓号模式</title>
+<link rel="icon" type="image/svg+xml" href="/vite.svg" />
+<style>
+  :root{--bg:#0f1420;--card:#1a2334;--line:#2a3550;--text:#e6ecf7;--sub:#8fa0bd;
+        --pri:#5b8cff;--ok:#33d69f;--warn:#ffb020;--err:#ff5d6c}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:'PingFang SC','Microsoft YaHei',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+       background:radial-gradient(1200px 600px at 10% -10%,#1b2b52 0%,transparent 60%),
+                  radial-gradient(900px 500px at 100% 0%,#2a1c44 0%,transparent 55%),var(--bg);
+       color:var(--text);min-height:100vh;padding:20px 20px 40px}
+  a{color:var(--pri);text-decoration:none}
+  header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:16px}
+  .logo{width:38px;height:38px;border-radius:11px;background:linear-gradient(135deg,#5b8cff,#a06bff);
+        display:flex;align-items:center;justify-content:center;font-weight:800;font-size:17px}
+  h1{font-size:19px}
+  .sub{color:var(--sub);font-size:12.5px;margin-top:3px}
+  .spacer{flex:1}
+  .badge{font-size:12px;color:var(--sub);border:1px solid var(--line);padding:5px 10px;border-radius:999px;background:#131a29}
+  .card{background:linear-gradient(180deg,var(--card),#161e2e);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:16px}
+  .card h2{font-size:13.5px;font-weight:700;color:#cfe0ff;margin-bottom:12px;display:flex;gap:8px;align-items:center}
+  .card h2 .dot{width:7px;height:7px;border-radius:50%;background:var(--pri)}
+  .hero{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+  .state{font-size:26px;font-weight:800}
+  .state.on{color:var(--ok)} .state.off{color:var(--sub)}
+  button{font-family:inherit;cursor:pointer;border:1px solid var(--line);background:#1c2638;color:var(--text);
+         padding:10px 16px;border-radius:11px;font-size:13px;transition:.15s}
+  button:hover{border-color:#3f568a;background:#22304a}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button.pri{background:linear-gradient(135deg,#4d7dff,#7a5bff);border:none;font-weight:700}
+  button.danger{background:#3a1620;border-color:#6b1f28;color:#ffb3bb}
+  button.mini{padding:5px 10px;font-size:12px;border-radius:9px}
+  table{width:100%;border-collapse:collapse;font-size:12.5px}
+  th,td{padding:9px 8px;text-align:left;border-bottom:1px solid #212c42;vertical-align:middle}
+  th{color:var(--sub);font-weight:600;font-size:11.5px}
+  .pill{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--line)}
+  .pill.ok{color:#7cf0c4;border-color:#1f6b4f;background:#123024}
+  .log{height:210px;overflow:auto;background:#0c121e;border:1px solid var(--line);border-radius:12px;padding:10px;
+       font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;line-height:1.6;white-space:pre-wrap}
+  .hint{font-size:11.5px;color:var(--sub);line-height:1.8}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .mt8{margin-top:8px}.mt12{margin-top:12px}
+  code{font-family:ui-monospace,monospace;font-size:11.5px;color:#9fc0ff}
+  ol{margin-left:18px;font-size:12.5px;line-height:1.9;color:#c9d6ee}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">XY</div>
+  <div>
+    <h1>抓号模式</h1>
+    <div class="sub">开一下 → 游戏里登录/切号 → 自动收 bin、自动换 Token、自动入库</div>
+  </div>
+  <div class="spacer"></div>
+  <a class="badge" href="/">← 主程序</a>
+  <a class="badge" href="/clean-tokens.html">Token 清理</a>
+  <a class="badge" href="/xyzw-batch.html">批量工具</a>
+</header>
+
+<div class="card">
+  <h2><span class="dot"></span>开关</h2>
+  <div class="hero">
+    <div>
+      <div class="state off" id="state">未开启</div>
+      <div class="hint" id="stateHint">点「开始抓号」后，会自动把系统代理指向本地 MITM，并监听新的登录请求</div>
+    </div>
+    <div class="spacer"></div>
+    <button class="pri" id="btnStart">▶ 开始抓号</button>
+    <button id="btnWeChat" disabled>💬 打开微信</button>
+    <button class="danger" id="btnStop" disabled>■ 停止</button>
+  </div>
+  <div class="hint mt12">
+    <b>注意</b>：开启后需要让游戏重新走一次登录/切号才会被捕获——如果游戏已经开着，先退出小游戏再重新进（或直接切一次账号）。
+    抓完记得点「停止」，系统代理会恢复原样。
+  </div>
+</div>
+
+<div class="card">
+  <h2><span class="dot"></span>已抓到的账号 <span class="pill" id="accCount">0</span></h2>
+  <div class="row" style="margin-bottom:10px">
+    <button class="mini pri" id="btnImportAll">全部写入主程序</button>
+    <button class="mini" id="btnRefresh">刷新</button>
+    <button class="mini danger" id="btnClear">清空列表</button>
+  </div>
+  <table>
+    <thead><tr><th>名称</th><th>服务器</th><th>roleId</th><th>抓取时间</th><th style="width:180px">操作</th></tr></thead>
+    <tbody id="accBody"><tr><td colspan="5" class="hint">还没有抓到账号</td></tr></tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2><span class="dot"></span>本次抓到的游戏命令 <span class="pill" id="cmdCount">0</span></h2>
+  <div class="hint" style="margin-bottom:8px">
+    这些是游戏客户端真实发出的协议命令（已解密）。点「挑战」「领取」「商店购买」等按钮后，
+    这里就会多出对应命令名——用它就能把怪异塔 / 梦境购买的真实接口定死。
+  </div>
+  <table>
+    <thead><tr><th style="width:340px">命令</th><th>次数</th></tr></thead>
+    <tbody id="cmdBody"><tr><td colspan="2" class="hint">还没有抓到命令</td></tr></tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2><span class="dot"></span>实时日志</h2>
+  <div class="log" id="log"></div>
+</div>
+
+<div class="card">
+  <h2><span class="dot"></span>怎么用（3 步）</h2>
+  <ol>
+    <li>点 <b>开始抓号</b>（会自动开系统代理 + 起本地 MITM）</li>
+    <li>微信里 <b>退出小游戏 → 重新打开「咸鱼之王」</b>，或者直接在游戏里 <b>切换账号</b>（切一次 = 抓一个号）</li>
+    <li>看到列表里出现账号后点 <b>全部写入主程序</b>，然后 <b>停止</b>，回主程序 Token 管理就能看到</li>
+  </ol>
+  <div class="hint mt8">
+    一个 bin 只对应一个角色（服务端 `/login/authuser` 只返回一个 roleId），所以<b>切一个号抓一次</b>；
+    同一角色重复抓会被 roleId 自动去重覆盖。
+  </div>
+</div>
+
+<script type="module" src="./capture.js"></script>
+</body>
+</html>

@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>XYZW 游戏管理系统</title>
+  <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    
+    body {
+      font-family: 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+      background: #f5f4f0;
+      color: #20221f;
+      min-height: 100vh;
+    }
+    
+    #app {
+      min-height: 100vh;
+    }
+    
+    .loading {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      color: #63655f;
+      font-size: 14px;
+    }
+  </style>
+  <script type="module" crossorigin src="/assets/index-B2jdO3gh.js"></script>
+  <link rel="stylesheet" crossorigin href="/assets/index-B4KE18id.css">
+</head>
+<body>
+  <div id="app">
+    <div class="loading">正在加载应用...</div>
+  </div>
+  <!-- 助手面板：直接注入原界面，不跳转 -->
+  <script type="module" src="/xyzw-inject.js"></script>
+</body>
+</html>

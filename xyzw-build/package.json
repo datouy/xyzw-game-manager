@@ -1,0 +1,6 @@
+{
+  "name": "xyzw-build",
+  "private": true,
+  "type": "module",
+  "description": "XYZW 前端构建产物 + 批量工具脚本（type=module 仅供 Node 脚本直接 import 复用协议层）"
+}

@@ -1,0 +1,5 @@
+﻿{
+    "ProxyEnable":  0,
+    "ProxyServer":  "http://127.0.0.1:65532",
+    "ProxyOverride":  "\u003clocal\u003e;106.55.225.14;lvlalala.cn"
+}
