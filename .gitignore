@@ -17,3 +17,5 @@ _capture/smoke-*.mjs
 # Build and dependency output
 xyzw-build/.vue-dist/
 xyzw-build/node_modules/
+release/
+*.tgz

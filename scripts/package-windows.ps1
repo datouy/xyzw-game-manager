@@ -1,0 +1,54 @@
+param(
+    [string]$Version = '1.0.0',
+    [string]$NodeExe = 'C:\Users\Dtou\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$releaseDir = Join-Path $root 'release'
+$stage = Join-Path $releaseDir "xyzw-game-manager-v$Version-windows"
+$archive = Join-Path $releaseDir "xyzw-game-manager-v$Version-windows.zip"
+
+if (-not (Test-Path -LiteralPath $NodeExe)) { throw "node.exe not found: $NodeExe" }
+
+Push-Location $root
+try {
+    npm run build
+    New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
+    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+    $packJson = npm pack --json 2>$null | ConvertFrom-Json
+    $packFile = Join-Path $root $packJson[0].filename
+    tar -xzf $packFile -C $stage
+    $packageRoot = Join-Path $stage 'package'
+
+    New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'runtime') | Out-Null
+    Copy-Item -LiteralPath $NodeExe -Destination (Join-Path $packageRoot 'runtime\node.exe')
+
+    $wsSource = Join-Path $root 'xyzw-build\node_modules\ws'
+    $wsTarget = Join-Path $packageRoot 'xyzw-build\node_modules\ws'
+    if (Test-Path -LiteralPath $wsSource) {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $wsTarget) | Out-Null
+        Copy-Item -LiteralPath $wsSource -Destination $wsTarget -Recurse
+    }
+
+    $guide = @(
+        'XYZW Game Manager - Windows Portable',
+        '',
+        '1. Extract the complete ZIP folder.',
+        '2. Double-click the startup BAT file.',
+        '3. Open http://127.0.0.1:8123/ in a browser.',
+        '4. Close the server window to stop the local service.',
+        '',
+        'Account tokens remain on this computer only.',
+        'See README.md for the optional capture certificate setup.'
+    ) -join [Environment]::NewLine
+    $guide | Set-Content -LiteralPath (Join-Path $packageRoot 'PORTABLE.txt') -Encoding ascii
+
+    if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive -Force }
+    Compress-Archive -Path (Join-Path $packageRoot '*') -DestinationPath $archive -CompressionLevel Optimal
+    Write-Output $archive
+} finally {
+    Pop-Location
+}

@@ -17,7 +17,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { Agent, CLIENT_VERSION, sleep } from './xyzw-build/xyzw-proto.js';
+
+if (typeof globalThis.WebSocket === 'undefined') {
+  const requireFromFrontend = createRequire(new URL('./xyzw-build/package.json', import.meta.url));
+  globalThis.WebSocket = requireFromFrontend('ws');
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);

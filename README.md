@@ -73,6 +73,16 @@ flowchart LR
 
 ## 快速启动
 
+### Windows 免安装版
+
+新手用户可前往 `Releases` 下载 `xyzw-game-manager-v1.0.0-windows.zip`：
+
+1. 完整解压 ZIP。
+2. 双击 `启动服务.bat`。
+3. 浏览器会自动打开 `http://127.0.0.1:8123/`。
+
+便携包已内置 Node，不需要安装开发环境。抓号功能仍需要按“抓包与登录说明”安装本地安全证书。
+
 GitHub Packages 安装方式：
 
 ```powershell
