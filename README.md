@@ -82,6 +82,8 @@ npx xyzw-game-manager --port 8123
 
 安装 GitHub Package 时，npm 需要具有 `read:packages` 权限的 GitHub Token。也可以直接克隆仓库使用下方源码启动方式。
 
+包发布由 `.github/workflows/publish-package.yml` 在 Release 发布或手动触发时完成。
+
 1. 安装前端依赖并构建：
 
 ```powershell
