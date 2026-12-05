@@ -11,7 +11,7 @@ defineProps({
 <template>
   <header class="app-header">
     <div class="brand">
-      <a class="brand-logo" href="/" aria-label="返回主程序">XY</a>
+      <a class="brand-logo" href="/admin/dashboard" aria-label="返回控制台">XY</a>
       <div class="brand-copy">
         <h1 class="page-title">{{ title }}</h1>
         <p v-if="subtitle" class="page-subtitle">{{ subtitle }}</p>

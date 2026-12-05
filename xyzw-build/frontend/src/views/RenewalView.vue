@@ -10,7 +10,7 @@ const THRESHOLD_MIN = 30;
 const links = [
   { href: '/capture.html', label: '抓号' },
   { href: '/clean-tokens.html', label: '清理' },
-  { href: '/', label: '主程序' },
+  { href: '/admin/dashboard', label: '控制台' },
 ];
 
 const accounts = ref([]);

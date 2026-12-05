@@ -12,7 +12,7 @@ import {
 } from '../lib/tokens.js';
 
 const links = [
-  { href: '/', label: '← 返回主程序' },
+  { href: '/admin/dashboard', label: '← 返回控制台' },
   { href: '/bin-login.html', label: 'bin 登录 →' },
   { href: '/capture.html', label: '抓号' },
 ];

@@ -425,7 +425,7 @@ export class Agent {
     // 服务器对「只上报、不回执」的命令（分享/加钟、点金等）不会回 <cmd>resp，
     // 而是回一条 syncresp，body 里带一份增量 role。这里把 syncresp 也当作回执处理，
     // 否则调用方会干等到超时（这就是"请求超时：system_mysharecallback"的来源）。
-    if (cmd === 'syncresp') {
+    if (cmd === 'syncresp' || cmd === 'syncrewardresp') {
       // 优先按序号对齐（syncresp 的 seq 会回带请求的 seq），对不上再按先来先到
       let idx = this.noReplyWaiters.findIndex((w) => w.reqSeq != null && w.reqSeq === res.seq);
       if (idx < 0 && this.noReplyWaiters.length) idx = 0;
@@ -439,13 +439,32 @@ export class Agent {
     }
 
     if (cmd.endsWith('resp')) {
-      const key = cmd.slice(0, -4);
+      const key = cmd === 'activity_warorderclaimresp'
+        ? 'activity_recyclewarorderrewardclaim'
+        : cmd === 'evotowerinforesp'
+          ? 'evotower_getinfo'
+          : cmd === 'evotowerclaimrewardresp'
+            ? 'evotower_claimreward'
+          : cmd === 'bosstower_startbossreso'
+            ? 'bosstower_startboss'
+            : cmd.slice(0, -4);
       const queue = this.pending.get(key);
       if (queue && queue.length) {
         const p = queue.shift();
         if (!queue.length) this.pending.delete(key);
         clearTimeout(p.timer);
         p.resolve(res);
+        return;
+      }
+    }
+    if (!cmd && res.raw && res.raw.resp != null) {
+      for (const [pendingKey, queue] of this.pending) {
+        const index = queue.findIndex((item) => item.reqSeq === Number(res.raw.resp));
+        if (index < 0) continue;
+        const pending = queue.splice(index, 1)[0];
+        if (!queue.length) this.pending.delete(pendingKey);
+        clearTimeout(pending.timer);
+        pending.resolve(res);
         return;
       }
     }
@@ -467,7 +486,7 @@ export class Agent {
     return new Promise((resolve, reject) => {
       if (!this.connected) { reject(new Error('WebSocket 未连接')); return; }
       const queue = this.pending.get(key) || [];
-      const w = { resolve, reject, timer: null };
+      const w = { resolve, reject, timer: null, reqSeq: null };
       const drop = () => {
         const q = this.pending.get(key);
         if (!q) return;
@@ -479,6 +498,7 @@ export class Agent {
       queue.push(w);
       this.pending.set(key, queue);
       try {
+        w.reqSeq = this.seq + 1;
         this._raw({ ack: this.ack, seq: ++this.seq, time: Date.now(), cmd, body: BON.encode(body) });
       } catch (e) {
         clearTimeout(w.timer);
@@ -609,38 +629,28 @@ const PARAM_HINT = /param|argument|missing|require|invalid|illegal|参数|缺少
 export async function taskEvotowerClimb(agent, opt = {}, log = () => {}) {
   const o = { ...DEFAULT_OPT, ...opt };
 
-  let layer = null;
   try {
     const info = await evoTowerInfo(agent, log);
-    layer = findLayer(info.body);
+    const layer = findLayer(info.body);
     if (layer !== null) log('info', `识别到当前层数: ${layer}`);
   } catch (e) {
     log('warn', '取塔信息失败: ' + e.message);
   }
 
-  const variants = [{}, { type: 1 }, { isSweep: false }];
-  if (layer !== null) variants.unshift({ layer }, { floor: layer });
-
   let win = 0;
-  let using = null; // 记住可用的参数变体
   for (let i = 1; i <= o.maxFloors; i++) {
-    let res = null, lastErr = null;
-    const tryList = using ? [using] : variants;
-    for (const v of tryList) {
-      try {
-        res = await agent.send('evotower_fight', v, 20000);
-        lastErr = null;
-        if (!isFail(res)) { using = v; break; }
-        // 失败：若是参数类错误，换下一个变体；否则认定为真实失败，直接停
-        if (!PARAM_HINT.test(String(res.error || ''))) break;
-        log('info', `参数变体 ${JSON.stringify(v)} 被拒（${res.error}），尝试下一个`);
-        res = null;
-      } catch (e) {
-        lastErr = e;
+    let res = null;
+    try {
+      const ready = await agent.send('evotower_readyfight', {}, 12000);
+      if (isFail(ready)) {
+        log('warn', `第 ${i} 次准备战斗失败 code=${ready.code} ${ready.error || ''}`, ready.body);
+        break;
       }
+      res = await agent.send('evotower_fight', { battleNum: 1, winNum: 1, isSkip: false, isAuto: false }, 20000);
+    } catch (e) {
+      log('warn', `第 ${i} 次挑战无响应: ${e.message}`);
+      break;
     }
-    if (lastErr) { log('warn', `第 ${i} 次挑战无响应: ${lastErr.message}`); break; }
-    if (!res) { log('warn', `第 ${i} 次挑战：所有参数变体均被拒绝，停止`); break; }
     if (isFail(res)) {
       log('warn', `第 ${i} 次挑战未通过，停止爬塔 code=${res.code} ${res.error || ''}`, res.body);
       break;

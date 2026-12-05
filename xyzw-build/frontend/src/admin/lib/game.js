@@ -1,0 +1,1436 @@
+import { Agent, CLIENT_VERSION, normalizeToken } from '../../../../xyzw-proto.js';
+import ANSWER_BANK from '../../../../answer.json' assert { type: 'json' };
+
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export function createAgent(account) {
+  return new Agent(normalizeToken(account.token), { onLog: () => {} });
+}
+
+export async function withRole(account, callback, timeout = 20000) {
+  const agent = createAgent(account);
+  try {
+    await agent.connect(timeout);
+    const response = await agent.send(
+      'role_getroleinfo',
+      { clientVersion: CLIENT_VERSION, inviteUid: 0, platform: 'hortor', platformExt: 'mix', scene: '' },
+      timeout,
+    );
+    if (response.code !== 0) throw new Error(`读取角色失败 code=${response.code} ${response.error || ''}`);
+    return await callback(agent, (response.body && response.body.role) || response.body || {});
+  } finally {
+    agent.close();
+  }
+}
+
+export async function sendCommand(agent, command, body = {}, timeout = 15000) {
+  const response = await agent.send(command, body, timeout);
+  const code = response && response.code != null ? Number(response.code) : 0;
+  if (!response || response.error || code !== 0) {
+    throw new Error((response && (response.error || `code=${code}`)) || '请求失败');
+  }
+  return response.body || {};
+}
+
+function isRateLimitError(error) {
+  return /操作太快|稍后再试|too fast|rate.?limit/i.test(String(error?.message || ''));
+}
+
+async function sendCommandWithRateLimitRetry(agent, command, body = {}, timeout = 15000, retries = 3) {
+  for (let attempt = 0; attempt < retries; attempt += 1) {
+    try {
+      return await sendCommand(agent, command, body, timeout);
+    } catch (error) {
+      if (!isRateLimitError(error) || attempt >= retries - 1) throw error;
+      await sleep(1800 + attempt * 600);
+    }
+  }
+  throw new Error(`发送失败: ${command}`);
+}
+
+export async function testAccount(account) {
+  return withRole(account, async (_agent, role) => role);
+}
+
+export async function renewSalt(agent, role) {
+  const helpers = role.bottleHelpers || {};
+  const pots = Object.values(helpers.bottleHelper || {});
+  const running = pots.length > 0 && pots.every((pot) => pot.helperState === 1);
+  const remain = (helpers.helperStopTime || 0) - Math.floor(Date.now() / 1000);
+  if (running && remain > 30 * 60) return { skipped: true, remain };
+  const before = helpers.helperStopTime || 0;
+  const response = await sendCommand(agent, 'bottlehelper_start', { bottleType: -1 }, 15000);
+  const after = (((response.role || {}).bottleHelpers || {}).helperStopTime) || before;
+  return { skipped: false, before, after };
+}
+
+export async function runHangup(agent) {
+  await sendCommand(agent, 'system_claimhangupreward', {}, 10000);
+  return true;
+}
+
+async function readLegacyState(agent) {
+  const body = await sendCommand(agent, 'legacy_getinfo', {}, 15000);
+  return body.roleLegacy || body || null;
+}
+
+export async function runLegacyAutoClaim(agent) {
+  const roleLegacy = await readLegacyState(agent);
+  if (!roleLegacy?.scheduleId) return { ok: true, skipped: true, message: '当前没有开放的功法活动' };
+
+  if (Number(roleLegacy.hangUpBeginTime || 0) <= 0) {
+    await sendCommandWithRateLimitRetry(agent, 'legacy_beginhangup', {}, 12000);
+    return { ok: true, skipped: false, claimed: false, message: '功法探索已启动' };
+  }
+
+  try {
+    await sendCommandWithRateLimitRetry(agent, 'legacy_claimhangup', {}, 12000);
+  } catch (error) {
+    if (/200020|出了点小问题|时间|奖励/.test(String(error.message || ''))) {
+      return { ok: true, skipped: true, claimed: false, message: '功法探索奖励尚未满足领取条件' };
+    }
+    throw error;
+  }
+
+  await sleep(500);
+  const latest = await readLegacyState(agent);
+  if (latest && Number(latest.hangUpBeginTime || 0) <= 0) {
+    await sendCommandWithRateLimitRetry(agent, 'legacy_beginhangup', {}, 12000);
+  }
+  return { ok: true, skipped: false, claimed: true, message: '功法探索奖励已领取并重新开始计时' };
+}
+
+function activeHangupHelpers(role) {
+  return (role?.hangUp?.helpFriend || []).filter(Boolean);
+}
+
+export async function runHangupWithHelpers(agent, role) {
+  let currentRole = role;
+  await sendCommandWithRateLimitRetry(agent, 'system_claimhangupreward', {}, 12000);
+  await sleep(500);
+
+  let helpers = activeHangupHelpers(currentRole);
+  let added = 0;
+  for (let index = helpers.length; index < 4; index += 1) {
+    const result = await sendNoReply(agent, 'system_mysharecallback', { isSkipShareCard: true, type: 2 }, 2800);
+    added += 1;
+    if (result.role) currentRole = result.role;
+    helpers = activeHangupHelpers(currentRole);
+    await sleep(350);
+  }
+
+  await sendCommandWithRateLimitRetry(agent, 'system_claimhangupreward', {}, 12000);
+  await sleep(450);
+  try { currentRole = await readRole(agent); } catch {}
+  helpers = activeHangupHelpers(currentRole);
+  return {
+    ok: true,
+    added,
+    helperCount: helpers.length,
+    message: `已领取挂机奖励，好友加钟 ${helpers.length}/4 人${added ? `（本次发送 ${added} 次）` : ''}`,
+    role: currentRole,
+  };
+}
+
+export async function resetSaltTimer(agent, role) {
+  let currentRole = role;
+  try {
+    const body = await sendCommandWithRateLimitRetry(agent, 'bottlehelper_stop', { bottleType: -1 }, 12000);
+    if (body?.role) currentRole = { ...currentRole, ...body.role };
+  } catch (error) {
+    if (!/未|没有|不存在|not/i.test(String(error.message || ''))) throw error;
+  }
+  await sleep(700);
+  const body = await sendCommandWithRateLimitRetry(agent, 'bottlehelper_start', { bottleType: -1 }, 15000);
+  if (body?.role) currentRole = { ...currentRole, ...body.role };
+  await sleep(500);
+  try { currentRole = await readRole(agent); } catch {}
+  const stopTime = Number(currentRole?.bottleHelpers?.helperStopTime || 0);
+  const remain = Math.max(0, stopTime - Math.floor(Date.now() / 1000));
+  return {
+    ok: remain > 0,
+    remain,
+    message: remain > 0 ? `盐罐计时已重置，剩余 ${formatDuration(remain)}` : '盐罐启动后未返回有效剩余时间',
+    role: currentRole,
+  };
+}
+
+export async function runDailyMaintenance(agent, role) {
+  const items = [];
+  let currentRole = role;
+
+  try {
+    const result = await runLegacyAutoClaim(agent);
+    items.push({ key: 'legacy', label: '功法探索领取', ok: result.ok, message: result.message });
+  } catch (error) {
+    items.push({ key: 'legacy', label: '功法探索领取', ok: false, message: error.message });
+  }
+
+  try {
+    const result = await runHangupWithHelpers(agent, currentRole);
+    currentRole = result.role || currentRole;
+    items.push({ key: 'hangup', label: '挂机奖励与好友加钟', ok: result.ok, message: result.message });
+  } catch (error) {
+    items.push({ key: 'hangup', label: '挂机奖励与好友加钟', ok: false, message: error.message });
+  }
+
+  try {
+    const result = await resetSaltTimer(agent, currentRole);
+    currentRole = result.role || currentRole;
+    items.push({ key: 'salt', label: '盐罐重置计时', ok: result.ok, message: result.message });
+  } catch (error) {
+    items.push({ key: 'salt', label: '盐罐重置计时', ok: false, message: error.message });
+  }
+
+  const failed = items.filter((item) => !item.ok);
+  return {
+    ok: failed.length === 0,
+    status: failed.length ? '部分完成' : '成功',
+    detail: items.map((item) => item.message).join('；'),
+    items,
+    role: currentRole,
+  };
+}
+
+export async function runArena(agent, count = 1) {
+  const hour = new Date().getHours();
+  if (hour < 6 || hour >= 22) {
+    throw new Error('竞技场仅在 06:00–22:00 开放，当前时段无法挑战');
+  }
+  let battleVersion = null;
+  let selfRoleId = null;
+  try {
+    const battle = await sendCommand(agent, 'fight_startlevel', {}, 15000);
+    battleVersion = battle?.battleData?.version || battle?.version || null;
+    selfRoleId = battle?.battleData?.leftTeam?.roleId || null;
+  } catch {
+    // 部分账号可以直接挑战；拿不到战斗版本时继续使用基础参数。
+  }
+  let completed = 0;
+  for (let index = 0; index < count; index += 1) {
+    await sendCommand(agent, 'arena_startarea', battleVersion ? { battleVersion } : {}, 10000);
+    let targets = null;
+    try {
+      targets = await sendCommand(agent, 'arena_getareatarget', {}, 6000);
+    } catch {
+      // 部分时段目标接口不回包，改用竞技场排行榜中的相邻目标。
+      targets = await sendCommand(agent, 'arena_getarearank', {}, 8000);
+    }
+    const candidates = targets?.rankList || targets?.roleList || targets?.targets || targets?.list || [];
+    const selfRank = Number(candidates.find((item) => Number(item.roleId) === Number(selfRoleId))?.rank || 0);
+    const candidate = selfRank
+      ? candidates.find((item) => Number(item.rank) > selfRank) || candidates.at(-1)
+      : candidates[0];
+    const targetId = candidate?.roleId || candidate?.id || targets?.targetId;
+    if (!targetId) break;
+    try {
+      await sendCommand(agent, 'fight_startareaarena', { ...(battleVersion ? { battleVersion } : {}), targetId }, 15000);
+      completed += 1;
+    } catch (error) {
+      const latest = await readRole(agent).catch(() => null);
+      if (Number(latest?.dailyTask?.complete?.[13] || 0) > 0 || Number(latest?.dailyTask?.complete?.['13'] || 0) > 0) completed += 1;
+      else throw error;
+    }
+  }
+  return completed;
+}
+
+export async function runTower(agent, role, limit = 50) {
+  let currentRole = role;
+  let energy = Number(currentRole?.tower?.energy || 0);
+  let climbed = 0;
+  while (energy > 0 && climbed < limit) {
+    const towerId = Number(currentRole?.tower?.id || 0);
+    const rewardId = Math.floor(Math.max(0, towerId - 1) / 10) + 1;
+    if (towerId > 0 && towerId % 10 === 0 && !currentRole?.tower?.reward?.[rewardId]) {
+      await sendNoReply(agent, 'tower_claimreward', { rewardId }, 1800);
+      await sleep(350);
+      const body = await sendCommand(agent, 'role_getroleinfo', ROLE_REQUEST, 15000);
+      currentRole = body.role || currentRole;
+      energy = Number(currentRole?.tower?.energy || 0);
+      if (!currentRole?.tower?.reward?.[rewardId]) throw new Error(`咸将塔第 ${rewardId} 座奖励领取失败`);
+      if (energy <= 0) break;
+      await sleep(1200);
+    }
+    const body = await sendCommandWithRateLimitRetry(agent, 'fight_starttower', {}, 15000);
+    climbed += 1;
+    if (body?.role) {
+      currentRole = {
+        ...currentRole,
+        ...body.role,
+        tower: { ...(currentRole?.tower || {}), ...(body.role.tower || {}) },
+      };
+      energy = Number(currentRole?.tower?.energy || 0);
+    } else {
+      energy = Math.max(0, energy - 1);
+    }
+    await sleep(1200);
+  }
+  return climbed;
+}
+
+function evotowerFromBody(body) {
+  return body?.evoTower || body?.evotower || body?.tower || (body?.energy != null ? body : null);
+}
+
+function evotowerNeedsReward(evoTower) {
+  const towerId = Number(evoTower?.towerId || 0);
+  if (towerId <= 0 || towerId % 10 !== 0) return false;
+  return Math.floor(Math.max(0, towerId - 1) / 10) >= Number(evoTower?.rewardTowerId || 0);
+}
+
+async function claimEvotowerRewardIfNeeded(agent, snapshot) {
+  if (!snapshot?.evoTower || !evotowerNeedsReward(snapshot.evoTower)) return snapshot;
+  await sendCommandWithRateLimitRetry(agent, 'evotower_claimreward', {}, 12000);
+  await sleep(800);
+  return getEvotowerState(agent);
+}
+
+export async function getEvotowerState(agent) {
+  try {
+    const body = await sendCommand(agent, 'evotower_getinfo', {}, 12000);
+    const evoTower = evotowerFromBody(body);
+    return {
+      available: Boolean(evoTower),
+      evoTower: evoTower || null,
+      energy: Math.max(0, Number(evoTower?.energy || 0)),
+      towerId: Number(evoTower?.towerId ?? evoTower?.clientTowerId ?? 0),
+    };
+  } catch (error) {
+    return { available: false, evoTower: null, energy: 0, towerId: 0, error: error.message };
+  }
+}
+
+export async function runEvotower(agent, limit = 50) {
+  let snapshot = await getEvotowerState(agent);
+  if (!snapshot.available) {
+    return {
+      ok: true,
+      skipped: true,
+      available: false,
+      climbed: 0,
+      message: '怪异咸将塔本周未开放，已跳过',
+    };
+  }
+
+  let energy = snapshot.energy;
+  if (energy <= 0) {
+    return {
+      ok: true,
+      skipped: true,
+      available: true,
+      climbed: 0,
+      energy,
+      message: '怪异咸将塔当前没有可用体力',
+    };
+  }
+
+  let climbed = 0;
+  while (energy > 0 && climbed < limit) {
+    snapshot = await claimEvotowerRewardIfNeeded(agent, snapshot);
+    energy = snapshot.available ? snapshot.energy : energy;
+    if (!energy) break;
+    const before = energy;
+    let completed = false;
+    try {
+      await sendCommandWithRateLimitRetry(agent, 'evotower_readyfight', {}, 12000);
+      await sendCommandWithRateLimitRetry(agent, 'evotower_fight', {
+        battleNum: 1,
+        winNum: 1,
+        isSkip: false,
+        isAuto: false,
+      }, 20000);
+      completed = true;
+    } catch (error) {
+      await sleep(650);
+      const next = await getEvotowerState(agent);
+      if (next.available && next.energy < before) {
+        completed = true;
+        snapshot = next;
+        energy = next.energy;
+      } else {
+        return {
+          ok: false,
+          skipped: false,
+          available: true,
+          climbed,
+          energy,
+          message: error.message,
+        };
+      }
+    }
+
+    if (completed) climbed += 1;
+    await sleep(1000);
+    snapshot = await getEvotowerState(agent);
+    energy = snapshot.available ? snapshot.energy : Math.max(0, before - 1);
+  }
+
+  return {
+    ok: true,
+    skipped: false,
+    available: true,
+    climbed,
+    energy,
+    towerId: snapshot.towerId,
+    message: `怪异咸将塔完成 ${climbed} 次，剩余体力 ${energy}`,
+  };
+}
+
+export async function runTowers(agent, role) {
+  const items = [];
+  try {
+    const climbed = await runTower(agent, role);
+    items.push({ key: 'normalTower', label: '咸将塔', ok: true, climbed, message: `咸将塔完成 ${climbed} 次` });
+  } catch (error) {
+    items.push({ key: 'normalTower', label: '咸将塔', ok: false, message: error.message });
+  }
+  try {
+    const result = await runEvotower(agent);
+    items.push({ key: 'evoTower', label: '怪异咸将塔', ok: result.ok, message: result.message });
+  } catch (error) {
+    items.push({ key: 'evoTower', label: '怪异咸将塔', ok: false, message: error.message });
+  }
+
+  const failed = items.filter((item) => !item.ok);
+  let latestRole = role;
+  try { latestRole = await readRole(agent); } catch {}
+  return {
+    ok: failed.length === 0,
+    status: failed.length ? '部分完成' : '成功',
+    detail: items.map((item) => item.message).join('；'),
+    items,
+    role: latestRole,
+  };
+}
+
+export async function runFreeFishing(agent, count = 3) {
+  let completed = 0;
+  for (let index = 0; index < count; index += 1) {
+    await sendNoReply(agent, 'artifact_lottery', { type: 1, lotteryNumber: 1, newFree: true }, 2000);
+    completed += 1;
+    await sleep(180);
+  }
+  return completed;
+}
+
+const DAILY_BOSS_IDS = [9904, 9905, 9901, 9902, 9903, 9904, 9905];
+
+export async function runDailyBoss(agent, count = 1) {
+  const bossId = DAILY_BOSS_IDS[new Date().getDay()];
+  let completed = 0;
+  for (let index = 0; index < count; index += 1) {
+    try {
+      await sendCommand(agent, 'fight_startboss', { bossId }, 15000);
+      completed += 1;
+      await sleep(350);
+    } catch {
+      break;
+    }
+  }
+  return { completed, bossId };
+}
+
+export async function claimBattlePassRewards(agent, actId = 1) {
+  try {
+    const response = await sendCommand(agent, 'activity_recyclewarorderrewardclaim', { actId }, 10000);
+    const reward = Array.isArray(response.reward) ? response.reward : [];
+    return { actId, rewardCount: reward.length, reward };
+  } catch (error) {
+    if (String(error.message).includes('没有可领取')) return { actId, rewardCount: 0, reward: [] };
+    throw error;
+  }
+}
+
+export async function runGenieDaily(agent, role, options = {}) {
+  let claimedTickets = 0;
+  if (options.claimTickets !== false) {
+    const buyKey = 'genie:sweep:buy';
+    const dayStart = Math.floor(new Date().setHours(0, 0, 0, 0) / 1000);
+    const used = Math.floor(new Date(Number(role?.statisticsTime?.[buyKey] || 0) * 1000).getTime() >= dayStart * 1000)
+      ? Number(role?.statistics?.[buyKey] || 0)
+      : 0;
+    for (let index = used; index < 3; index += 1) {
+      try {
+        await sendNoReply(agent, 'genie_buysweep', {}, 2000);
+        claimedTickets += 1;
+        await sleep(180);
+      } catch {
+        break;
+      }
+    }
+  }
+
+  const swept = [];
+  const failed = [];
+  const skipped = [];
+  for (const genieId of [1, 2, 3, 4]) {
+    const key = `genie:daily:free:${genieId}`;
+    const dayStart = Math.floor(new Date().setHours(0, 0, 0, 0) / 1000);
+    const freeTime = Number(role?.statisticsTime?.[key] || 0);
+    const used = freeTime >= dayStart ? Number(role?.statistics?.[key] || 0) : 0;
+    if (used >= 1) {
+      skipped.push(genieId);
+      continue;
+    }
+    try {
+      await sendCommand(agent, 'genie_sweep', { genieId, sweepCnt: 1 }, 6000);
+      swept.push(genieId);
+      await sleep(220);
+    } catch (error) {
+      failed.push(`${genieId}: ${error.message}`);
+    }
+  }
+  return { claimedTickets, swept, failed, skipped };
+}
+
+export const CHALLENGE_ACTIONS = Object.freeze([
+  { key: 'normalTower', label: '咸将塔自动爬塔' },
+  { key: 'evoTower', label: '怪异咸将塔（开放时自动爬塔）' },
+  { key: 'dailyBoss', label: '每日咸王挑战 1 次' },
+  { key: 'arena', label: '竞技场挑战 3 场' },
+  { key: 'battlePass', label: '通行证奖励领取' },
+  { key: 'genieSweep', label: '灯神四阵营免费扫荡' },
+  { key: 'genieTickets', label: '领取 3 次免费扫荡魔毯' },
+  { key: 'legionBossFree', label: '俱乐部 BOSS 免费 2 次' },
+]);
+
+export function createDefaultChallengeActions() {
+  return Object.fromEntries(CHALLENGE_ACTIONS.map((item) => [item.key, true]));
+}
+
+const LEGION_FREE_BOSS_ATTACKS = 2;
+
+function startOfLocalDay() {
+  return Math.floor(new Date().setHours(0, 0, 0, 0) / 1000);
+}
+
+function todayStatistics(role, key) {
+  const dayStart = startOfLocalDay();
+  const touchedAt = Number(role?.statisticsTime?.[key] || 0);
+  return touchedAt >= dayStart ? Math.max(0, Number(role?.statistics?.[key] || 0)) : 0;
+}
+
+async function readLegionInfo(agent) {
+  const body = await sendCommand(agent, 'legion_getinfo', {}, 12000);
+  return body.info || {};
+}
+
+export async function runLegionSignIn(agent, role) {
+  const info = await readLegionInfo(agent);
+  if (!info.id) return { ok: true, skipped: true, message: '当前角色未加入俱乐部' };
+  const signedAt = Number(role?.statisticsTime?.['legion:sign:in'] || 0);
+  if (signedAt >= startOfLocalDay()) {
+    return { ok: true, skipped: true, message: '今天已签到' };
+  }
+  try {
+    await sendCommand(agent, 'legion_signin', {}, 12000);
+    return { ok: true, skipped: false, message: '俱乐部签到完成' };
+  } catch (error) {
+    // 部分服务器完成签到后不回 legion_signinresp，只同步角色状态。
+    try {
+      const latest = await readRole(agent);
+      if (Number(latest?.statisticsTime?.['legion:sign:in'] || 0) >= startOfLocalDay()) {
+        return { ok: true, skipped: false, message: '俱乐部签到完成' };
+      }
+    } catch {}
+    throw error;
+  }
+}
+
+export async function runLegionFreeBoss(agent, role, limit = LEGION_FREE_BOSS_ATTACKS) {
+  const info = await readLegionInfo(agent);
+  if (!info.id) return { ok: true, skipped: true, attacks: 0, message: '当前角色未加入俱乐部' };
+
+  const used = Math.min(LEGION_FREE_BOSS_ATTACKS, todayStatistics(role, 'legion:boss'));
+  const remaining = Math.max(0, Math.min(LEGION_FREE_BOSS_ATTACKS, limit) - used);
+  if (!remaining) return { ok: true, skipped: true, attacks: 0, used, message: '今天的 2 次免费挑战已完成' };
+  if (!info.currentBoss?.bossId) return { ok: true, skipped: true, attacks: 0, used, message: '当前没有可挑战的俱乐部 BOSS' };
+
+  let attacks = 0;
+  let latestRole = role;
+  for (let index = 0; index < remaining; index += 1) {
+    const before = todayStatistics(latestRole, 'legion:boss');
+    try {
+      await sendCommand(agent, 'fight_startlegionboss', {}, 15000);
+      attacks += 1;
+    } catch (error) {
+      await sleep(700);
+      try { latestRole = await readRole(agent); } catch {}
+      if (todayStatistics(latestRole, 'legion:boss') <= before) throw error;
+      attacks += 1;
+    }
+    await sleep(450);
+    try { latestRole = await readRole(agent); } catch {}
+  }
+
+  const usedAfter = Math.min(LEGION_FREE_BOSS_ATTACKS, todayStatistics(latestRole, 'legion:boss'));
+  return {
+    ok: true,
+    skipped: false,
+    attacks,
+    used: usedAfter,
+    message: `免费挑战完成 ${attacks} 次，今日进度 ${usedAfter}/${LEGION_FREE_BOSS_ATTACKS}`,
+  };
+}
+
+export async function runLegionDaily(agent, role) {
+  const items = [];
+  try {
+    const result = await runLegionSignIn(agent, role);
+    items.push({ key: 'legionSignIn', label: '俱乐部签到', ok: result.ok, message: result.message });
+  } catch (error) {
+    items.push({ key: 'legionSignIn', label: '俱乐部签到', ok: false, message: error.message });
+  }
+  try {
+    const result = await runLegionFreeBoss(agent, role);
+    items.push({ key: 'legionBossFree', label: '俱乐部免费 BOSS', ok: result.ok, message: result.message });
+  } catch (error) {
+    items.push({ key: 'legionBossFree', label: '俱乐部免费 BOSS', ok: false, message: error.message });
+  }
+
+  const failed = items.filter((item) => !item.ok);
+  let latestRole = role;
+  try { latestRole = await readRole(agent); } catch {}
+  return {
+    ok: failed.length === 0,
+    status: failed.length ? '部分完成' : '成功',
+    detail: failed.length ? `俱乐部日常失败 ${failed.length} 项` : items.map((item) => item.message).join('；'),
+    items,
+    role: latestRole,
+  };
+}
+
+export async function runChallengeActions(agent, role, options = {}) {
+  const settings = { ...createDefaultChallengeActions(), ...options };
+  const items = [];
+
+  if (settings.normalTower) {
+    try {
+      const climbed = await runTower(agent, role);
+      items.push({ key: 'normalTower', label: '咸将塔', ok: true, message: `自动完成 ${climbed} 次` });
+    } catch (error) {
+      items.push({ key: 'normalTower', label: '咸将塔', ok: false, message: error.message });
+    }
+  }
+
+  if (settings.evoTower) {
+    try {
+      const result = await runEvotower(agent);
+      items.push({ key: 'evoTower', label: '怪异咸将塔', ok: result.ok, message: result.message });
+    } catch (error) {
+      items.push({ key: 'evoTower', label: '怪异咸将塔', ok: false, message: error.message });
+    }
+  }
+
+  if (settings.legionBossFree) {
+    try {
+      const result = await runLegionFreeBoss(agent, role);
+      items.push({ key: 'legionBossFree', label: '俱乐部 BOSS', ok: result.ok, message: result.message });
+    } catch (error) {
+      items.push({ key: 'legionBossFree', label: '俱乐部 BOSS', ok: false, message: error.message });
+    }
+  }
+
+  if (settings.dailyBoss) {
+    try {
+      const result = await runDailyBoss(agent, 1);
+      items.push({
+        key: 'dailyBoss',
+        label: '每日咸王挑战',
+        ok: result.completed > 0,
+        message: `完成 ${result.completed}/1 次（BOSS ${result.bossId}）`,
+      });
+    } catch (error) {
+      items.push({ key: 'dailyBoss', label: '每日咸王挑战', ok: false, message: error.message });
+    }
+  }
+
+  if (settings.arena) {
+    try {
+      const completed = await runArena(agent, 3);
+      items.push({ key: 'arena', label: '竞技场挑战', ok: completed === 3, message: `完成 ${completed}/3 场` });
+    } catch (error) {
+      items.push({ key: 'arena', label: '竞技场挑战', ok: false, message: error.message });
+    }
+  }
+
+  if (settings.battlePass) {
+    try {
+      const result = await claimBattlePassRewards(agent, 1);
+      items.push({
+        key: 'battlePass',
+        label: '通行证奖励',
+        ok: true,
+        message: result.rewardCount ? `领取 ${result.rewardCount} 项奖励` : '当前没有可领取奖励',
+      });
+    } catch (error) {
+      items.push({ key: 'battlePass', label: '通行证奖励', ok: false, message: error.message });
+    }
+  }
+
+  if (settings.genieSweep || settings.genieTickets) {
+    try {
+      const result = await runGenieDaily(agent, role, { claimTickets: settings.genieTickets });
+      if (settings.genieTickets) {
+        items.push({ key: 'genieTickets', label: '扫荡魔毯', ok: true, message: result.claimedTickets ? `领取 ${result.claimedTickets} 次` : '今天的免费次数已领取' });
+      }
+      if (settings.genieSweep) {
+        items.push({
+          key: 'genieSweep',
+          label: '灯神四阵营扫荡',
+          ok: result.failed.length === 0,
+          message: result.swept.length || result.failed.length
+            ? `完成 ${result.swept.length}/4 个阵营${result.failed.length ? `，${result.failed.length} 个失败` : ''}`
+            : '四个阵营今天的免费扫荡已完成',
+        });
+      }
+    } catch (error) {
+      items.push({ key: 'genie', label: '灯神挑战', ok: false, message: error.message });
+    }
+  }
+
+  let latestRole = role;
+  try {
+    latestRole = await readRole(agent);
+  } catch {
+    // 保留执行前的角色快照。
+  }
+  const failed = items.filter((item) => !item.ok);
+  return {
+    ok: failed.length === 0,
+    status: failed.length ? '部分完成' : '成功',
+    detail: failed.length ? `完成 ${items.length - failed.length} 项，失败 ${failed.length} 项` : `完成 ${items.length} 项活动挑战`,
+    items,
+    role: latestRole,
+  };
+}
+
+function answerForStudyQuestion(questionId) {
+  // 游戏题库 ID 与 answer.json 下标固定相差 2，和旧版答题代码使用同一套题库。
+  const entry = ANSWER_BANK[Number(questionId) + 2];
+  return entry && Number(entry.value) > 0 ? Number(entry.value) : null;
+}
+
+export async function runTriviaChallenge(agent, role) {
+  let currentRole = role;
+  const study = currentRole?.study || {};
+  const taskStates = Object.values(study.taskComplete || {});
+  const needsPlay = taskStates.some((value) => value === 'not') || !taskStates.length;
+  let answered = 0;
+  let started = false;
+
+  if (needsPlay) {
+    agent.sendNoWait('study_startgame', {});
+    started = true;
+    await sleep(900);
+    currentRole = await readRole(agent);
+    const studyId = currentRole.study?.id;
+    const questions = (currentRole.study?.question || []).filter((item) => item.state === 'init');
+    if (!studyId) throw new Error('没有获取到答题场次');
+    for (const question of questions) {
+      const answer = answerForStudyQuestion(question.id);
+      if (!answer) continue;
+      agent.sendNoWait('study_answer', { id: studyId, option: [answer], questionId: [question.id] });
+      answered += 1;
+      await sleep(320);
+    }
+    await sleep(1000);
+    currentRole = await readRole(agent);
+  }
+
+  let claimed = 0;
+  for (let rewardId = 1; rewardId <= 10; rewardId += 1) {
+    agent.sendNoWait('study_claimreward', { rewardId });
+    claimed += 1;
+    await sleep(120);
+  }
+  await sleep(500);
+  currentRole = await readRole(agent);
+  const correct = Number(currentRole.study?.maxCorrectNum || 0);
+  const completed = correct >= 10 || Object.values(currentRole.study?.taskComplete || {}).every((value) => value === 'claimed');
+  return {
+    ok: completed,
+    started,
+    answered,
+    claimed,
+    correct,
+    dailyMaxCorrectNum: Number(currentRole.study?.dailyMaxCorrectNum || 0),
+    detail: completed ? `答题完成 ${correct}/10，已领取 ${claimed} 项奖励` : `答题完成 ${correct}/10`,
+    role: currentRole,
+  };
+}
+
+export const DAILY_TASKS = Object.freeze([
+  {
+    id: 1,
+    label: '登录 1 次游戏',
+    target: 1,
+    unit: '次',
+    automatic: true,
+    executable: false,
+    cost: '自动完成',
+    description: '连接角色后由游戏自动记录，无需额外操作。',
+  },
+  {
+    id: 2,
+    label: '分享 1 次游戏',
+    target: 1,
+    unit: '次',
+    executable: true,
+    cost: '无物资消耗',
+    description: '发送游戏分享回调，不领取分享卡片。',
+    quantityLabel: '分享次数',
+    defaultQuantity: 1,
+    maxQuantity: 1,
+  },
+  {
+    id: 3,
+    label: '赠送好友 3 次金币',
+    target: 3,
+    unit: '次',
+    executable: true,
+    batch: true,
+    cost: '会消耗金币',
+    description: '一次批量赠送命令通常可完成整项；请确认愿意消耗金币。',
+    quantityLabel: '赠送命令次数',
+    defaultQuantity: 1,
+    maxQuantity: 1,
+  },
+  {
+    id: 4,
+    label: '进行 2 次招募',
+    target: 2,
+    unit: '次',
+    executable: true,
+    cost: '第 1 次免费，第 2 次会消耗招募令',
+    description: '补齐模式也只执行 1 次免费招募；只有主动把自定义次数设为 2，才会尝试消耗自己的招募令。',
+    quantityLabel: '招募次数',
+    defaultQuantity: 1,
+    maxQuantity: 2,
+    safeFillQuantity: 1,
+  },
+  {
+    id: 5,
+    label: '领取 5 次挂机收获',
+    target: 5,
+    unit: '次',
+    executable: true,
+    cost: '无物资消耗',
+    description: '按缺口重复领取挂机奖励，可完成度由游戏当前可领次数决定。',
+    quantityLabel: '领取次数',
+    defaultQuantity: 1,
+    maxQuantity: 5,
+  },
+  {
+    id: 6,
+    label: '每日点金 3 次',
+    target: 3,
+    unit: '次',
+    executable: true,
+    noReply: true,
+    cost: '使用免费点金次数',
+    description: '使用免费点金指令，服务器只回状态同步、不回命令回执。',
+    quantityLabel: '点金次数',
+    defaultQuantity: 1,
+    maxQuantity: 3,
+  },
+  {
+    id: 7,
+    label: '开启每日宝箱',
+    target: 1,
+    unit: '项',
+    executable: true,
+    cost: '消耗宝箱',
+    description: '每次默认开启 10 个宝箱；自定义模式可直接填写本次开箱数量。',
+    quantityLabel: '本次开箱数量',
+    quantityUnit: '个',
+    defaultQuantity: 10,
+    maxQuantity: 99,
+    quantityIsResourceAmount: true,
+  },
+  {
+    id: 12,
+    label: '按黑市规则购买',
+    target: 1,
+    unit: '次',
+    executable: true,
+    cost: '按黑市规则消耗货币',
+    description: '使用任务页中配置的黑市购买与免费刷新规则。',
+    quantityLabel: '执行轮次',
+    defaultQuantity: 1,
+    maxQuantity: 1,
+  },
+  {
+    id: 13,
+    label: '竞技场挑战',
+    target: 3,
+    unit: '场',
+    executable: true,
+    cost: '会消耗竞技场次数',
+    description: '逐场挑战竞技场，按角色当前缺口计算场次。',
+    quantityLabel: '挑战场次',
+    defaultQuantity: 1,
+    maxQuantity: 3,
+  },
+  {
+    id: 14,
+    label: '领取盐罐奖励',
+    target: 1,
+    unit: '次',
+    executable: true,
+    cost: '无物资消耗',
+    description: '领取盐罐机器人当前可领取的奖励。',
+    quantityLabel: '领取次数',
+    defaultQuantity: 1,
+    maxQuantity: 1,
+  },
+]);
+
+const DAILY_TASK_BY_ID = new Map(DAILY_TASKS.map((task) => [task.id, task]));
+const ROLE_REQUEST = { clientVersion: CLIENT_VERSION, inviteUid: 0, platform: 'hortor', platformExt: 'mix', scene: '' };
+
+export const BLACK_MARKET_GOODS = Object.freeze([
+  { id: 1, name: '青铜宝箱', basePrice: 400, amount: 2 },
+  { id: 2, name: '黄金宝箱', basePrice: 375, amount: 1 },
+  { id: 3, name: '铂金宝箱', basePrice: 625, amount: 1 },
+  { id: 6, name: '黄金鱼竿', basePrice: 2500, amount: 10 },
+  { id: 12, name: '黄金鱼竿', basePrice: 2500, amount: 5 },
+]);
+
+export function createDefaultBlackMarketConfig() {
+  return {
+    storeId: 1,
+    refreshAfterPurchase: true,
+    refreshTimes: 1,
+    rules: {
+      1: { enabled: true, condition: 'always', maxPrice: 0, discountPercent: 0 },
+      2: { enabled: true, condition: 'price', maxPrice: 250, discountPercent: 0 },
+      3: { enabled: true, condition: 'always', maxPrice: 0, discountPercent: 0 },
+      6: { enabled: true, condition: 'discount', maxPrice: 0, discountPercent: 70 },
+      12: { enabled: true, condition: 'discount', maxPrice: 0, discountPercent: 70 },
+    },
+  };
+}
+
+export function normalizeBlackMarketConfig(value) {
+  const defaults = createDefaultBlackMarketConfig();
+  const source = value && typeof value === 'object' ? value : {};
+  const rules = {};
+  for (const goods of BLACK_MARKET_GOODS) {
+    const fallback = defaults.rules[goods.id];
+    const rule = source.rules?.[goods.id] || {};
+    rules[goods.id] = {
+      enabled: rule.enabled == null ? fallback.enabled : Boolean(rule.enabled),
+      condition: ['always', 'price', 'discount'].includes(rule.condition) ? rule.condition : fallback.condition,
+      maxPrice: Math.max(0, Number(rule.maxPrice ?? fallback.maxPrice) || 0),
+      discountPercent: Math.max(0, Math.min(100, Number(rule.discountPercent ?? fallback.discountPercent) || 0)),
+    };
+  }
+  return {
+    storeId: 1,
+    refreshAfterPurchase: source.refreshAfterPurchase == null ? defaults.refreshAfterPurchase : Boolean(source.refreshAfterPurchase),
+    refreshTimes: Math.max(0, Math.min(1, Math.floor(Number(source.refreshTimes ?? defaults.refreshTimes) || 0))),
+    rules,
+  };
+}
+
+export function blackMarketOfferPrice(goods, offer) {
+  const discount = Number(offer?.discount);
+  const rate = discount > 0 ? discount : 1;
+  return Math.max(0, Math.round(Number(goods.basePrice) * rate));
+}
+
+export function evaluateBlackMarketRule(goods, offer, rule) {
+  if (!rule?.enabled || !offer) return false;
+  if (Number(offer.buy_quantity || offer.buyQuantity || 0) > 0) return false;
+  const discountPercent = (Number(offer.discount) > 0 ? Number(offer.discount) : 1) * 100;
+  const price = blackMarketOfferPrice(goods, offer);
+  if (rule.condition === 'price') return price < Number(rule.maxPrice || 0);
+  if (rule.condition === 'discount') return discountPercent <= Number(rule.discountPercent || 0) + 0.0001;
+  return true;
+}
+
+export function describeBlackMarketRule(rule) {
+  if (!rule?.enabled) return '不购买';
+  if (rule.condition === 'price') return `价格 < ${Number(rule.maxPrice || 0)}`;
+  if (rule.condition === 'discount') return `折扣不高于 ${Number(rule.discountPercent || 0)}%`;
+  return '每次购买';
+}
+
+function mapBlackMarketOffers(raw = {}) {
+  return BLACK_MARKET_GOODS
+    .map((goods) => {
+      const offer = raw[goods.id] || raw[String(goods.id)];
+      if (!offer) return null;
+      return {
+        ...goods,
+        discount: Number(offer.discount) > 0 ? Number(offer.discount) : 1,
+        discountPercent: Math.round((Number(offer.discount) > 0 ? Number(offer.discount) : 1) * 100),
+        buyQuantity: Number(offer.buy_quantity ?? offer.buyQuantity ?? 0),
+        price: blackMarketOfferPrice(goods, offer),
+      };
+    })
+    .filter(Boolean);
+}
+
+export async function loadBlackMarketOffers(agent, storeId = 1) {
+  const body = await sendCommand(agent, 'store_goodslist', { storeId }, 15000);
+  return mapBlackMarketOffers(body.goodsList || {});
+}
+
+function buildBlackMarketPlan(offers, config) {
+  const normalized = normalizeBlackMarketConfig(config);
+  return BLACK_MARKET_GOODS.map((goods) => {
+    const offer = offers.find((item) => item.id === goods.id) || null;
+    const rule = normalized.rules[goods.id];
+    const purchased = Number(offer?.buyQuantity || 0) > 0;
+    return {
+      goods,
+      offer,
+      rule,
+      purchased,
+      buy: !purchased && evaluateBlackMarketRule(goods, offer, rule),
+    };
+  });
+}
+
+export async function runBlackMarketPlan(agent, config) {
+  const settings = normalizeBlackMarketConfig(config);
+  let offers = await loadBlackMarketOffers(agent, settings.storeId);
+  const purchased = [];
+  const failures = [];
+  const warnings = [];
+  let refreshed = 0;
+  let rounds = 0;
+
+  while (rounds <= settings.refreshTimes) {
+    rounds += 1;
+    const plan = buildBlackMarketPlan(offers, settings);
+    const buyNow = plan.filter((item) => item.buy);
+    for (const entry of buyNow) {
+      try {
+        await sendCommand(agent, 'store_buy', { goodsId: entry.goods.id }, 12000);
+        purchased.push(entry);
+        await sleep(300);
+      } catch (error) {
+        failures.push(`${entry.goods.name}：${error.message}`);
+      }
+    }
+
+    if (!buyNow.length) break;
+    if (!settings.refreshAfterPurchase || refreshed >= settings.refreshTimes) break;
+
+    try {
+      const response = await sendCommand(agent, 'store_refresh', { storeId: settings.storeId }, 5000);
+      refreshed += 1;
+      if (response.goodsList) offers = mapBlackMarketOffers(response.goodsList);
+      else offers = await loadBlackMarketOffers(agent, settings.storeId);
+      await sleep(300);
+    } catch (error) {
+      const unavailable = /请求超时/.test(error.message) ? '免费刷新不可用，可能今天已经使用过' : error.message;
+      warnings.push(`免费刷新 ${refreshed + 1}：${unavailable}`);
+      break;
+    }
+  }
+
+  try {
+    offers = await loadBlackMarketOffers(agent, settings.storeId);
+  } catch {
+    // 购买与刷新已经完成时，列表刷新失败不影响本次结果。
+  }
+
+  const purchaseText = purchased.length
+    ? purchased.map((entry) => `${entry.goods.name} ${entry.offer?.price ?? '—'}`).join('、')
+    : '没有符合规则的商品';
+  const detail = `购买 ${purchased.length} 件：${purchaseText}${refreshed ? `；免费刷新 ${refreshed} 次，并继续购买` : ''}${failures.length ? `；${failures.length} 项失败` : ''}${warnings.length ? `；${warnings.join('；')}` : ''}`;
+
+  return {
+    ok: failures.length === 0,
+    status: failures.length ? '部分完成' : '成功',
+    detail,
+    purchased,
+    failures,
+    warnings,
+    refreshed,
+    offers,
+    plan: buildBlackMarketPlan(offers, settings),
+    config: settings,
+  };
+}
+
+function dailyProgressValue(role, task) {
+  const complete = role?.dailyTask?.complete || {};
+  const raw = complete[task.id] ?? complete[String(task.id)];
+  if (raw === -1 || raw === '-1') return task.target;
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(task.target, value));
+}
+
+export function getDailyTaskProgress(role, taskId) {
+  const task = DAILY_TASK_BY_ID.get(Number(taskId));
+  if (!task) return null;
+  return { current: dailyProgressValue(role, task), target: task.target, complete: dailyProgressValue(role, task) >= task.target };
+}
+
+export function getAdditionalDailyTasks(role) {
+  const knownIds = new Set(DAILY_TASKS.map((task) => task.id));
+  return Object.keys(role?.dailyTask?.complete || {})
+    .map(Number)
+    .filter((id) => Number.isFinite(id) && !knownIds.has(id))
+    .sort((left, right) => left - right)
+    .map((id) => ({
+      id,
+      label: `每日任务 #${id}`,
+      target: 1,
+      unit: '项',
+      executable: false,
+      cost: '暂不支持自动执行',
+      description: '游戏返回了这个任务，但当前工具还没有对应的安全执行命令。',
+    }));
+}
+
+async function readRole(agent, timeout = 20000) {
+  const body = await sendCommand(agent, 'role_getroleinfo', ROLE_REQUEST, timeout);
+  return body.role || {};
+}
+
+async function sendNoReply(agent, command, body = {}, waitMs = 3000) {
+  const result = await agent.sendNoReply(command, body, waitMs);
+  if (!result || result.error || Number(result.code) !== 0) {
+    throw new Error(result?.error || `发送失败: ${command}`);
+  }
+  return result;
+}
+
+async function executeDailyTask(agent, task, quantity, options = {}) {
+  if (task.id === 2) {
+    await sendNoReply(agent, 'system_mysharecallback', { isSkipShareCard: true, type: 2 });
+    return { performed: 1, quantity: 1 };
+  }
+  if (task.id === 3) {
+    await sendCommand(agent, 'friend_batch', {}, 10000);
+    return { performed: 1, quantity: 1 };
+  }
+  if (task.id === 4) {
+    for (let index = 0; index < quantity; index += 1) {
+      await sendCommand(agent, 'hero_recruit', { recruitType: 3, recruitNumber: 1 }, 10000);
+      if (index < quantity - 1) await sleep(180);
+    }
+    return { performed: quantity, quantity };
+  }
+  if (task.id === 5) {
+    for (let index = 0; index < quantity; index += 1) {
+      await sendCommand(agent, 'system_claimhangupreward', {}, 10000);
+      if (index < quantity - 1) await sleep(180);
+    }
+    return { performed: quantity, quantity };
+  }
+  if (task.id === 6) {
+    for (let index = 0; index < quantity; index += 1) {
+      await sendNoReply(agent, 'system_buygold', { buyNum: 1 });
+      if (index < quantity - 1) await sleep(180);
+    }
+    return { performed: quantity, quantity };
+  }
+  if (task.id === 7) {
+    await sendCommand(agent, 'item_openbox', { itemId: 2001, number: quantity }, 10000);
+    return { performed: 1, quantity };
+  }
+  if (task.id === 12) {
+    const market = await runBlackMarketPlan(agent, options.blackMarket);
+    if (!market.ok) throw new Error(market.detail);
+    return { performed: market.purchased.length, quantity: market.purchased.length, detail: market.detail };
+  }
+  if (task.id === 13) {
+    const performed = await runArena(agent, quantity);
+    if (performed < quantity) throw new Error(`只完成 ${performed}/${quantity} 场，可能没有可挑战目标或次数不足`);
+    return { performed, quantity };
+  }
+  if (task.id === 14) {
+    await sendCommand(agent, 'bottlehelper_claim', {}, 10000);
+    return { performed: 1, quantity: 1 };
+  }
+  throw new Error('当前任务暂不支持自动执行');
+}
+
+async function claimDailyTaskRewards(agent, role) {
+  let claimed = 0;
+  const complete = role?.dailyTask?.complete || {};
+  // 游戏返回的 complete 以完成条件编号为键，而 claimDailyPoint 要的是 DailyTaskConf 的任务 ID。
+  const taskIdByCondition = { 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8, 9: 9, 10: 10, 12: 9, 13: 8, 14: 10 };
+  const targets = { 1: 1, 2: 1, 3: 3, 4: 2, 5: 5, 6: 3, 7: 3, 8: 1, 9: 1, 10: 1, 12: 1, 13: 1, 14: 1 };
+  const conditions = Object.entries(complete)
+    .filter(([condition, value]) => value === -1 || Number(value) >= Number(targets[condition] || 1))
+    .map(([condition]) => Number(condition))
+    .filter((condition) => Number.isFinite(condition) && taskIdByCondition[condition])
+    .sort((left, right) => left - right);
+  for (const condition of conditions) {
+    const taskId = taskIdByCondition[condition];
+    try {
+      await sendNoReply(agent, 'task_claimdailypoint', { taskId }, 1200);
+      claimed += 1;
+    } catch {
+      // 未达到领取条件时游戏会拒绝，这里只领取已满足条件的奖励。
+    }
+  }
+  for (const command of ['task_claimdailyreward', 'task_claimweekreward']) {
+    try {
+      await sendNoReply(agent, command, { rewardId: 0 }, 1800);
+      claimed += 1;
+    } catch {
+      // 没有可领取的总奖励时继续，不影响已经完成的日常任务。
+    }
+  }
+  return claimed;
+}
+
+export const BENEFIT_CLAIM_OPTIONS = Object.freeze([
+  { key: 'renewSalt', label: '盐罐机器人续期' },
+  { key: 'hangUp', label: '领取挂机奖励' },
+  { key: 'arena', label: '竞技场挑战 3 场' },
+  { key: 'freeFishing', label: '每日 3 次免费钓鱼' },
+  { key: 'studyChallenge', label: '咸鱼大冲关自动答题' },
+  { key: 'taskRewards', label: '任务奖励（单项任务、日活跃、周活跃）' },
+  { key: 'signIn', label: '福利活动签到' },
+  { key: 'legionSignIn', label: '俱乐部每日签到' },
+  { key: 'dailySpecial', label: '每日特惠免费礼包' },
+  { key: 'privilegeCard', label: '尊享特权福利卡' },
+  { key: 'mail', label: '全部邮件附件' },
+]);
+
+export function createDefaultBenefitClaimOptions() {
+  return Object.fromEntries(BENEFIT_CLAIM_OPTIONS.map((item) => [item.key, true]));
+}
+
+export async function runBenefitClaims(agent, role, options = {}) {
+  const settings = { ...createDefaultBenefitClaimOptions(), ...options };
+  const items = [];
+
+  if (settings.legionSignIn) {
+    try {
+      const result = await runLegionSignIn(agent, role);
+      items.push({ key: 'legionSignIn', label: '俱乐部签到', ok: result.ok, message: result.message });
+    } catch (error) {
+      items.push({ key: 'legionSignIn', label: '俱乐部签到', ok: false, message: error.message });
+    }
+  }
+
+  if (settings.renewSalt) {
+    try {
+      const renewed = await renewSalt(agent, role);
+      items.push({
+        key: 'renewSalt',
+        label: '盐罐续期',
+        ok: true,
+        message: renewed.skipped ? '盐罐时间充足，无需续期' : '盐罐机器人已续期',
+      });
+    } catch (error) {
+      items.push({ key: 'renewSalt', label: '盐罐续期', ok: false, message: error.message });
+    }
+  }
+
+  if (settings.hangUp) {
+    try {
+      await runHangup(agent);
+      items.push({ key: 'hangUp', label: '挂机奖励', ok: true, message: '挂机奖励已领取' });
+    } catch (error) {
+      items.push({ key: 'hangUp', label: '挂机奖励', ok: false, message: error.message });
+    }
+  }
+
+  if (settings.arena) {
+    try {
+      const completed = await runArena(agent, 3);
+      items.push({ key: 'arena', label: '竞技场', ok: completed === 3, message: `已完成 ${completed}/3 场` });
+    } catch (error) {
+      items.push({ key: 'arena', label: '竞技场', ok: false, message: error.message });
+    }
+  }
+
+  if (settings.freeFishing) {
+    try {
+      const count = await runFreeFishing(agent, 3);
+      items.push({ key: 'freeFishing', label: '免费钓鱼', ok: true, message: `已完成 ${count}/3 次` });
+    } catch (error) {
+      items.push({ key: 'freeFishing', label: '免费钓鱼', ok: false, message: error.message });
+    }
+  }
+
+  if (settings.studyChallenge) {
+    try {
+      const study = await runTriviaChallenge(agent, role);
+      items.push({ key: 'studyChallenge', label: '咸鱼大冲关', ok: study.ok, message: study.detail });
+      if (study.role) role = study.role;
+    } catch (error) {
+      items.push({ key: 'studyChallenge', label: '咸鱼大冲关', ok: false, message: error.message });
+    }
+  }
+
+  try {
+    role = await readRole(agent);
+  } catch {
+    // 后续领取沿用动作执行前读取到的角色快照。
+  }
+
+  if (settings.taskRewards) {
+    const claimed = await claimDailyTaskRewards(agent, role);
+    items.push({
+      key: 'taskRewards',
+      label: '任务奖励',
+      ok: true,
+      message: claimed ? `已发送 ${claimed} 项领取请求` : '没有可领取的任务奖励',
+    });
+  }
+
+  const noReplyClaims = [];
+  if (settings.signIn) noReplyClaims.push(['signIn', '福利签到', 'system_signinreward', {}]);
+  if (settings.dailySpecial) noReplyClaims.push(['dailySpecial', '每日特惠免费礼包', 'discount_claimreward', { discountId: 1 }]);
+  if (settings.privilegeCard) noReplyClaims.push(['privilegeCard', '尊享特权福利卡', 'card_claimreward', { cardId: 1 }]);
+  for (const [key, label, command, body] of noReplyClaims) {
+    try {
+      await sendNoReply(agent, command, body, 1500);
+      items.push({ key, label, ok: true, message: '已发送领取请求' });
+    } catch (error) {
+      items.push({ key, label, ok: false, message: error.message });
+    }
+    await sleep(150);
+  }
+
+  if (settings.mail) {
+    try {
+      for (const category of [0, 4, 5]) {
+        await sendCommand(agent, 'mail_claimallattachment', { category }, 10000);
+      }
+      items.push({ key: 'mail', label: '邮件附件', ok: true, message: '已领取系统邮件、日常邮件和游戏公告附件' });
+    } catch (error) {
+      items.push({ key: 'mail', label: '邮件附件', ok: false, message: error.message });
+    }
+  }
+
+  const failed = items.filter((item) => !item.ok);
+  return {
+    ok: failed.length === 0,
+    status: failed.length ? '部分完成' : '成功',
+    detail: failed.length ? `完成 ${items.length - failed.length} 项，失败 ${failed.length} 项` : `完成 ${items.length} 项目常与福利操作`,
+    items,
+    role,
+  };
+}
+
+export async function runDailyPlan(agent, role, options = {}) {
+  const mode = options.mode === 'custom' ? 'custom' : 'fill';
+  const selectedIds = new Set((options.selectedIds || []).map(Number));
+  const counts = options.counts || {};
+  const items = [];
+
+  for (const task of DAILY_TASKS) {
+    if (!selectedIds.has(task.id)) continue;
+    if (!task.executable) {
+      items.push({ id: task.id, label: task.label, ok: false, skipped: true, message: '该任务为自动完成或暂不支持执行' });
+      continue;
+    }
+
+    const progress = getDailyTaskProgress(role, task.id);
+    if (progress.complete) {
+      items.push({
+        id: task.id,
+        label: task.label,
+        ok: true,
+        skipped: true,
+        current: progress.current,
+        target: progress.target,
+        message: '已完成，无需重复执行',
+      });
+      continue;
+    }
+
+    let quantity;
+    if (mode === 'custom') {
+      quantity = Math.floor(Number(counts[task.id] ?? task.defaultQuantity));
+      quantity = Math.max(1, Math.min(task.maxQuantity || 99, quantity));
+    } else if (task.id === 7) {
+      quantity = task.defaultQuantity;
+    } else if (task.safeFillQuantity) {
+      quantity = Math.min(progress.target - progress.current, task.safeFillQuantity);
+    } else if (task.batch) {
+      quantity = 1;
+    } else {
+      quantity = Math.max(1, progress.target - progress.current);
+    }
+
+    try {
+      const result = await executeDailyTask(agent, task, quantity, options);
+      items.push({
+        id: task.id,
+        label: task.label,
+        ok: true,
+        skipped: false,
+        current: progress.current,
+        target: progress.target,
+        performed: result.performed,
+        quantity: result.quantity,
+        message: result.detail || `已执行 ${result.performed} 次${task.quantityIsResourceAmount ? `，共 ${result.quantity} ${task.quantityUnit || '个'}` : ''}`,
+      });
+    } catch (error) {
+      items.push({
+        id: task.id,
+        label: task.label,
+        ok: false,
+        skipped: false,
+        current: progress.current,
+        target: progress.target,
+        message: error.message,
+      });
+    }
+    await sleep(180);
+  }
+
+  const claimedRewards = options.claimRewards ? await claimDailyTaskRewards(agent, role) : 0;
+  let nextRole = role;
+  try {
+    nextRole = await readRole(agent);
+  } catch {
+    // 任务命令已经完成时，即使刷新失败也保留本次逐项结果。
+  }
+
+  const executed = items.filter((item) => item.ok && !item.skipped);
+  const failed = items.filter((item) => !item.ok);
+  const skipped = items.filter((item) => item.ok && item.skipped);
+  const performed = executed.reduce((total, item) => total + Number(item.performed || 0), 0);
+  const detail = failed.length
+    ? `完成 ${executed.length} 项，失败 ${failed.length} 项${claimedRewards ? `，领取奖励 ${claimedRewards} 项` : ''}`
+    : `完成 ${executed.length} 项，跳过 ${skipped.length} 项${performed ? `，执行 ${performed} 次` : ''}${claimedRewards ? `，领取奖励 ${claimedRewards} 项` : ''}`;
+
+  return {
+    ok: failed.length === 0,
+    status: failed.length ? '部分完成' : '成功',
+    detail,
+    items,
+    role: nextRole,
+    claimedRewards,
+  };
+}
+
+// 兼容控制台里旧的调用方式：默认按缺口补齐全部可执行任务。
+export async function runDailyTasks(agent, role) {
+  const report = await runDailyPlan(agent, role, {
+    selectedIds: DAILY_TASKS.filter((task) => task.executable).map((task) => task.id),
+    mode: 'fill',
+    claimRewards: true,
+    blackMarket: createDefaultBlackMarketConfig(),
+  });
+  return report.items.map((item) => ({
+    label: item.label,
+    ok: item.ok,
+    error: item.ok ? undefined : item.message,
+  }));
+}
+
+export function formatDuration(seconds) {
+  if (!seconds || seconds <= 0) return '已到期';
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  return `${hours}h${String(minutes).padStart(2, '0')}m`;
+}

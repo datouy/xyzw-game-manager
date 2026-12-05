@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>重置 XYZW 数据</title>
+  <style>
+    :root { --paper:#f5f4f0;--raised:#fff;--ink:#20221f;--sub:#63655f;--line:#e5e3dc;--ok:#397553;--danger:#a44d43; }
+    * { box-sizing: border-box; }
+    body { margin:0;min-height:100vh;display:grid;place-items:center;background:var(--paper);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif; }
+    main { width:min(520px,calc(100% - 32px));padding:24px;border:1px solid var(--line);border-radius:16px;background:var(--raised);box-shadow:0 18px 60px rgb(35 39 34 / 6%); }
+    h1 { margin:0;font-size:24px; }
+    p { color:var(--sub);font-size:13px;line-height:1.7; }
+    button { min-height:38px;padding:0 14px;border:1px solid var(--line);border-radius:9px;background:#fff;color:var(--sub);cursor:pointer; }
+    button.primary { border-color:var(--ink);background:var(--ink);color:#fff; }
+    button.danger { border-color:#d8b7b3;background:#f6e8e5;color:var(--danger); }
+    .row { display:flex;gap:8px;flex-wrap:wrap;margin-top:16px; }
+    #result { margin-top:14px;padding:12px;border:1px solid var(--line);border-radius:9px;background:#fbfaf7;color:var(--sub);font-size:12px;line-height:1.7;white-space:pre-wrap; }
+    .ok { color:var(--ok); }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>重置 XYZW 本机数据</h1>
+    <p>会清空浏览器中保存的账号、Token、抓号 bin 缓存，并卸载当前 Windows 用户的抓包证书。微信和游戏中的真实角色不会被删除。</p>
+    <div class="row">
+      <button class="danger" id="clear-accounts">清空账号数据</button>
+      <button class="danger" id="uninstall-cert">卸载安全证书</button>
+      <button class="primary" id="reset-all">全部重置</button>
+    </div>
+    <div id="result">等待操作…</div>
+  </main>
+  <script>
+    const result = document.getElementById('result');
+
+    async function clearAccounts() {
+      ['gameTokens','selectedGameToken','gameRoles','selectedRole'].forEach((key) => localStorage.removeItem(key));
+      await new Promise((resolve) => {
+        const request = indexedDB.open('xyzw_token_db', 1);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv', { keyPath: 'key' });
+          if (!db.objectStoreNames.contains('gameTokens')) db.createObjectStore('gameTokens', { keyPath: 'roleId' });
+        };
+        request.onerror = resolve;
+        request.onsuccess = () => {
+          const db = request.result;
+          const stores = [];
+          if (db.objectStoreNames.contains('gameTokens')) stores.push('gameTokens');
+          if (db.objectStoreNames.contains('kv')) stores.push('kv');
+          const tx = db.transaction(stores, 'readwrite');
+          if (db.objectStoreNames.contains('gameTokens')) tx.objectStore('gameTokens').clear();
+          if (db.objectStoreNames.contains('kv')) {
+            const cursorRequest = tx.objectStore('kv').openCursor();
+            cursorRequest.onsuccess = () => {
+              const cursor = cursorRequest.result;
+              if (!cursor) return;
+              if (cursor.value && cursor.value.key !== 'userToken') cursor.delete();
+              cursor.continue();
+            };
+          }
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => { db.close(); resolve(); };
+        };
+      });
+      await fetch('/api/capture/clear', { method: 'POST' });
+      return '账号、Token 和抓号缓存已清空';
+    }
+
+    async function uninstallCert() {
+      const response = await fetch('/api/system/uninstall-certificate', { method: 'POST' });
+      const data = await response.json();
+      if (!response.ok || data.ok === false) throw new Error(data.error || '证书卸载失败');
+      return data.output || '安全证书已卸载';
+    }
+
+    async function runAll() {
+      result.textContent = '正在清理…';
+      try {
+        const accounts = await clearAccounts();
+        const cert = await uninstallCert();
+        result.textContent = `✅ ${accounts}\n✅ ${cert}`;
+        result.className = 'ok';
+        document.body.dataset.complete = '1';
+      } catch (error) {
+        result.textContent = `清理失败：${error.message}`;
+      }
+    }
+
+    document.getElementById('clear-accounts').onclick = async () => {
+      try { result.textContent = `✅ ${await clearAccounts()}`; } catch (error) { result.textContent = error.message; }
+    };
+    document.getElementById('uninstall-cert').onclick = async () => {
+      try { result.textContent = `✅ ${await uninstallCert()}`; } catch (error) { result.textContent = error.message; }
+    };
+    document.getElementById('reset-all').onclick = runAll;
+
+    if (new URLSearchParams(location.search).get('run') === '1') runAll();
+  </script>
+</body>
+</html>

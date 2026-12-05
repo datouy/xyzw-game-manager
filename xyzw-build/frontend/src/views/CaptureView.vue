@@ -6,7 +6,7 @@ import { nowTime, requestJson } from '../lib/api.js';
 import { saveCapturedAccount } from '../lib/tokens.js';
 
 const links = [
-  { href: '/', label: '← 主程序' },
+  { href: '/admin/dashboard', label: '← 控制台' },
   { href: '/clean-tokens.html', label: 'Token 清理' },
   { href: '/xyzw-batch.html', label: '批量工具' },
 ];

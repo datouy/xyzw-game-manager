@@ -541,6 +541,17 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
     return res.body || {};
   }
 
+  async function sendCommandRetry(agent, cmd, body = {}, timeout = 15000, retries = 3) {
+    for (let attempt = 0; attempt < retries; attempt++) {
+      try {
+        return await sendCommand(agent, cmd, body, timeout);
+      } catch (e) {
+        if (!/操作太快|稍后再试|too fast|rate.?limit/i.test(String(e.message || '')) || attempt >= retries - 1) throw e;
+        await sleep(1800 + attempt * 600);
+      }
+    }
+  }
+
   /**
    * 服务器对这几条命令不返回 <cmd>resp，只回一条 syncresp（增量 role）。
    * 用 await send(...) 等它们必然空转到超时 —— 日志里那句
@@ -589,7 +600,8 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
   }
 
   async function runTower(agent, initialRole) {
-    const energy = Number(initialRole?.tower?.energy || 0);
+    let role = initialRole;
+    let energy = Number(role?.tower?.energy || 0);
     if (energy <= 0) {
       log('warn', '爬塔体力不足');
       return 'empty';
@@ -604,15 +616,31 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
         break;
       }
       setActionState('爬塔 ' + (climbed + 1) + ' 次');
-      await sendCommand(agent, 'fight_starttower', battleBody(battleVersion), 15000);
+      const towerId = Number(role?.tower?.id || 0);
+      const rewardId = Math.floor(Math.max(0, towerId - 1) / 10) + 1;
+      if (towerId > 0 && towerId % 10 === 0 && !role?.tower?.reward?.[rewardId]) {
+        setActionState('领取咸将塔奖励 ' + rewardId);
+        await sendNoReply(agent, 'tower_claimreward', { rewardId }, 1800);
+        await sleep(350);
+        role = await refreshRole(agent);
+        energy = Number(role?.tower?.energy || 0);
+        if (!role?.tower?.reward?.[rewardId]) throw new Error('咸将塔奖励领取失败');
+        if (energy <= 0) break;
+        await sleep(1200);
+      }
+      const fight = await sendCommandRetry(agent, 'fight_starttower', battleBody(battleVersion), 15000);
       climbed++;
-      await sleep(1400);
+      if (fight?.role) {
+        role = { ...role, ...fight.role, tower: { ...(role?.tower || {}), ...(fight.role.tower || {}) } };
+        remaining = Number(role?.tower?.energy || 0);
+      } else {
+        remaining = Math.max(0, remaining - 1);
+      }
+      await sleep(1600);
       if (towerStopRequested) {
         stopped = true;
         break;
       }
-      const next = await refreshRole(agent);
-      remaining = Number(next?.tower?.energy || 0);
     }
     if (stopped) {
       log('warn', '爬塔已停止，已完成 ' + climbed + ' 次');
@@ -620,6 +648,80 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
     }
     log('ok', '爬塔完成 ' + climbed + ' 次');
     if (remaining > 0) log('warn', '爬塔停止，剩余体力 ' + remaining);
+    return 'completed';
+  }
+
+  function evotowerFromBody(body) {
+    return body?.evoTower || body?.evotower || body?.tower || (body?.energy != null ? body : null);
+  }
+
+  function evotowerNeedsReward(info) {
+    const towerId = Number(info?.towerId || 0);
+    return towerId > 0 && towerId % 10 === 0 && Math.floor(Math.max(0, towerId - 1) / 10) >= Number(info?.rewardTowerId || 0);
+  }
+
+  async function runEvotower(agent) {
+    let info;
+    try {
+      info = evotowerFromBody(await sendCommand(agent, 'evotower_getinfo', {}, 12000));
+    } catch (e) {
+      log('warn', '怪异咸将塔状态读取失败，已跳过：' + e.message);
+      return 'closed';
+    }
+    if (!info) {
+      log('info', '怪异咸将塔本周未开放，已跳过');
+      return 'closed';
+    }
+
+    let energy = Math.max(0, Number(info.energy || 0));
+    if (!energy) {
+      log('info', '怪异咸将塔当前没有可用体力');
+      return 'empty';
+    }
+
+    let climbed = 0;
+    while (energy > 0 && climbed < 50 && !towerStopRequested) {
+      setActionState('怪异咸将塔 ' + (climbed + 1) + ' 次');
+      const before = energy;
+      try {
+        if (evotowerNeedsReward(info)) {
+          await sendCommandRetry(agent, 'evotower_claimreward', {}, 12000);
+          await sleep(800);
+          info = evotowerFromBody(await sendCommand(agent, 'evotower_getinfo', {}, 12000));
+          energy = Math.max(0, Number(info?.energy || 0));
+          if (!energy) break;
+        }
+        await sendCommandRetry(agent, 'evotower_readyfight', {}, 12000);
+        await sendCommandRetry(agent, 'evotower_fight', {
+          battleNum: 1,
+          winNum: 1,
+          isSkip: false,
+          isAuto: false,
+        }, 20000);
+        climbed += 1;
+      } catch (e) {
+        await sleep(650);
+        const next = evotowerFromBody(await sendCommand(agent, 'evotower_getinfo', {}, 12000).catch(() => ({})));
+        if (next && Number(next.energy || 0) < before) {
+          energy = Number(next.energy || 0);
+          climbed += 1;
+          continue;
+        }
+        log('warn', '怪异咸将塔停止：' + e.message);
+        break;
+      }
+      await sleep(1000);
+      const next = evotowerFromBody(await sendCommand(agent, 'evotower_getinfo', {}, 12000).catch(() => ({})));
+      energy = next ? Math.max(0, Number(next.energy || 0)) : Math.max(0, before - 1);
+    }
+    log('ok', `怪异咸将塔完成 ${climbed} 次，剩余体力 ${energy}`);
+    return 'completed';
+  }
+
+  async function runAllTowers(agent, initialRole) {
+    const outcome = await runTower(agent, initialRole);
+    if (outcome !== 'completed' || towerStopRequested) return outcome;
+    await runEvotower(agent);
     return 'completed';
   }
 
@@ -747,6 +849,78 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
     if (!isDone(12)) await step('黑市购买', () =>
       sendCommand(agent, 'store_purchase', { goodsId: 1 }, 10000));
 
+    setActionState('俱乐部签到与免费 BOSS');
+    try {
+      const dayStart = Math.floor(new Date().setHours(0, 0, 0, 0) / 1000);
+      const legion = await sendCommand(agent, 'legion_getinfo', {}, 12000);
+      const info = legion.info || {};
+      if (!info.id) {
+        log('info', '俱乐部：当前角色未加入俱乐部，已跳过');
+      } else {
+        let current = await refreshRole(agent);
+        const signedAt = Number(current?.statisticsTime?.['legion:sign:in'] || 0);
+        if (signedAt >= dayStart) {
+          log('info', '俱乐部签到：今天已完成');
+        } else {
+          try {
+            await sendCommand(agent, 'legion_signin', {}, 12000);
+            log('ok', '俱乐部签到完成');
+          } catch (e) {
+            current = await refreshRole(agent).catch(() => current);
+            if (Number(current?.statisticsTime?.['legion:sign:in'] || 0) >= dayStart) log('ok', '俱乐部签到完成');
+            else log('warn', '俱乐部签到失败 ' + e.message);
+          }
+        }
+
+        current = await refreshRole(agent).catch(() => current);
+        const lastBossAt = Number(current?.statisticsTime?.['legion:boss'] || 0);
+        const used = lastBossAt >= dayStart ? Math.max(0, Number(current?.statistics?.['legion:boss'] || 0)) : 0;
+        const remaining = Math.max(0, 2 - Math.min(2, used));
+        if (!info.currentBoss?.bossId) {
+          log('info', '俱乐部 BOSS：当前没有可挑战 BOSS');
+        } else if (!remaining) {
+          log('info', '俱乐部 BOSS：今天的 2 次免费挑战已完成');
+        } else {
+          let attacks = 0;
+          for (let i = 0; i < remaining; i++) {
+            await step(`俱乐部免费 BOSS ${attacks + 1}/${remaining}`, () =>
+              sendCommand(agent, 'fight_startlegionboss', {}, 15000));
+            attacks += 1;
+            await sleep(450);
+          }
+          current = await refreshRole(agent).catch(() => current);
+          const latestUsed = Number(current?.statistics?.['legion:boss'] || 0);
+          log('ok', `俱乐部 BOSS 免费挑战完成，今日进度 ${Math.min(2, latestUsed)}/2`);
+        }
+      }
+    } catch (e) {
+      log('warn', '俱乐部日常失败 ' + e.message);
+    }
+
+    setActionState('功法探索领取');
+    try {
+      const legacy = (await sendCommand(agent, 'legacy_getinfo', {}, 15000)).roleLegacy || null;
+      if (!legacy?.scheduleId) {
+        log('info', '功法：当前活动未开放，已跳过');
+      } else if (Number(legacy.hangUpBeginTime || 0) <= 0) {
+        await sendCommandRetry(agent, 'legacy_beginhangup', {}, 12000);
+        log('ok', '功法探索已启动');
+      } else {
+        try {
+          await sendCommandRetry(agent, 'legacy_claimhangup', {}, 12000);
+          await sleep(500);
+          const latest = (await sendCommand(agent, 'legacy_getinfo', {}, 15000)).roleLegacy || {};
+          if (Number(latest.hangUpBeginTime || 0) <= 0) await sendCommandRetry(agent, 'legacy_beginhangup', {}, 12000);
+          log('ok', '功法探索奖励已领取并重新开始计时');
+        } catch (e) {
+          if (/200020|出了点小问题|时间|奖励/.test(String(e.message || ''))) log('info', '功法探索奖励尚未满足领取条件');
+          else log('warn', '功法探索领取失败 ' + e.message);
+        }
+      }
+    } catch (e) {
+      log('warn', '功法探索读取失败 ' + e.message);
+    }
+
     for (let taskId = 1; taskId <= 10; taskId++) {
       setActionState('领取任务奖励 ' + taskId + '/10');
       try {
@@ -809,9 +983,9 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
       let outcome = 'completed';
       await withRole(acc, async (agent, role) => {
         switch (kind) {
-          case 'tower': outcome = await runTower(agent, role); break;
+          case 'tower': outcome = await runAllTowers(agent, role); break;
           case 'salt': await runSalt(agent); break;
-          case 'arena': await runArena(agent, 1); break;
+          case 'arena': await runArena(agent, 3); break;
           case 'hangup': await runHangUp(agent); break;
           case 'daily': await runDaily(agent, role); break;
           default: throw new Error('未知操作');

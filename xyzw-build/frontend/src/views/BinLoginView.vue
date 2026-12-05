@@ -8,7 +8,7 @@ import { AUTH_URL, binToToken, parseBinName, verifyToken } from '../lib/binTool.
 import { readTokens, saveImportedAccount } from '../lib/tokens.js';
 
 const links = [
-  { href: '/', label: '← 返回主程序' },
+  { href: '/admin/dashboard', label: '← 返回控制台' },
   { href: '/xyzw-batch.html', label: '批量工具 →' },
   { href: '/clean-tokens.html', label: 'Token 清理' },
 ];
@@ -420,7 +420,7 @@ onMounted(() => {
         </table>
       </div>
       <div class="button-row mt12 no-margin">
-        <a class="nav-link" href="/">打开主程序 Token 管理 →</a>
+        <a class="nav-link" href="/tokens">打开 Token 管理 →</a>
         <button @click="reloadSaved">重新读取已保存账号</button>
       </div>
     </section>

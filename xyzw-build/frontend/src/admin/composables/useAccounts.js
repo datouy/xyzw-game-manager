@@ -1,0 +1,70 @@
+import { computed, ref } from 'vue';
+import { readTokens, roleIdOf, writeTokens } from '../../lib/tokens.js';
+
+const selectedKey = 'selectedGameToken';
+
+export function useAccounts() {
+  const accounts = ref([]);
+  const selected = ref(localStorage.getItem(selectedKey) || '');
+
+  const selectedAccount = computed(() => {
+    return accounts.value.find((item) => accountKey(item) === selected.value) || accounts.value[0] || null;
+  });
+
+  function accountKey(account) {
+    return String(account?.id || account?.name || roleIdOf(account?.token) || '');
+  }
+
+  function refresh() {
+    accounts.value = readTokens().filter((item) => item && item.token);
+    if (!accounts.value.some((item) => accountKey(item) === selected.value)) {
+      selected.value = accounts.value[0] ? accountKey(accounts.value[0]) : '';
+      if (selected.value) localStorage.setItem(selectedKey, selected.value);
+      else localStorage.removeItem(selectedKey);
+    }
+    return accounts.value;
+  }
+
+  function select(account) {
+    selected.value = accountKey(account);
+    localStorage.setItem(selectedKey, selected.value);
+  }
+
+  function add(account) {
+    const list = readTokens();
+    const key = roleIdOf(account.token) || account.id;
+    const now = new Date().toISOString();
+    const index = list.findIndex((item) => item && (item.name === account.name || item.id === key));
+    const record = {
+      id: index >= 0 ? list[index].id : account.id || `token_${Date.now()}`,
+      name: account.name,
+      token: account.token,
+      wsUrl: account.wsUrl || null,
+      server: account.server || '',
+      level: account.level || 1,
+      profession: account.profession || '',
+      createdAt: index >= 0 ? list[index].createdAt || now : now,
+      updatedAt: now,
+      lastUsed: now,
+      isActive: true,
+      sourceUrl: null,
+      importMethod: account.importMethod || 'manual',
+    };
+    if (index >= 0) list[index] = { ...list[index], ...record };
+    else list.push(record);
+    writeTokens(list);
+    refresh();
+    select(record);
+    return record;
+  }
+
+  function remove(account) {
+    const key = accountKey(account);
+    writeTokens(readTokens().filter((item) => accountKey(item) !== key));
+    refresh();
+  }
+
+  refresh();
+
+  return { accounts, selected, selectedAccount, refresh, select, add, remove, accountKey };
+}

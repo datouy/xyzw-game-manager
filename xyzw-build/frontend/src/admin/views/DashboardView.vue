@@ -1,0 +1,324 @@
+<script setup>
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
+import SetupGuide from '../components/SetupGuide.vue';
+import { useAccounts } from '../composables/useAccounts.js';
+import { requestJson, nowTime } from '../../lib/api.js';
+import { saveCapturedAccount } from '../../lib/tokens.js';
+import {
+  formatDuration,
+  getEvotowerState,
+  renewSalt,
+  runArena,
+  runHangupWithHelpers,
+  runTowers,
+  withRole,
+} from '../lib/game.js';
+
+const HEROES = {
+  101: ['司马懿', '/team/simayi.png'], 102: ['郭嘉', '/team/guojia.png'], 103: ['关羽', '/team/guanyu.png'],
+  104: ['诸葛亮', '/team/zhugeliang.png'], 105: ['周瑜', '/team/zhouyu.png'], 106: ['太史慈', '/team/taishici.png'],
+  107: ['吕布', '/team/lvbu.png'], 108: ['华佗', '/team/huatuo.png'], 109: ['甄姬', '/team/zhenji.png'],
+  110: ['黄月英', '/team/huangyueying.png'], 111: ['孙策', '/team/sunce.png'], 112: ['贾诩', '/team/jiaxu.png'],
+  113: ['曹仁', '/team/caoren.png'], 114: ['姜维', '/team/jiangwei.png'], 118: ['赵云', '/team/zhaoyun.png'],
+  119: ['大乔', '/team/daqiao.png'], 120: ['张角', '/team/zhangjiao.png'], 204: ['张飞', '/team/zhangfei.png'],
+  205: ['赵云', '/team/xiaozhaoyun.png'], 209: ['甘宁', '/team/ganning.png'], 219: ['马超', '/team/machao.png'],
+  304: ['张星彩', '/team/zhangxingcai.png'], 314: ['孟获', '/team/menghuo.png'],
+};
+
+const { accounts, selected, selectedAccount, refresh: refreshAccounts, select } = useAccounts();
+const router = useRouter();
+const role = ref(null);
+const loading = ref(false);
+const action = ref('');
+const logs = ref([]);
+const capture = ref({ running: false, certTrusted: false, pendingIdentity: 0, accounts: [], startedAt: '' });
+let captureTimer = null;
+let logId = 0;
+
+const team = computed(() => {
+  const slots = Object.values(role.value?.battleTeam || {}).map((item) => item.heroId).filter(Boolean);
+  return slots.map((id) => {
+    const [name, avatar] = HEROES[id] || [`#${id}`, ''];
+    return { id, name, avatar, star: role.value?.heroes?.[id]?.star || '' };
+  });
+});
+
+const saltRemain = computed(() => {
+  const helpers = role.value?.bottleHelpers || {};
+  const pots = Object.values(helpers.bottleHelper || {});
+  const running = pots.length > 0 && pots.every((pot) => pot.helperState === 1);
+  return running ? formatDuration((helpers.helperStopTime || 0) - Math.floor(Date.now() / 1000)) : '已停止';
+});
+
+const evoTowerSummary = computed(() => {
+  const state = role.value?.evoTowerState;
+  if (!state?.available) return '本周未开放';
+  return `${state.towerId ? `第 ${state.towerId} 层` : '已开放'} · 体力 ${state.energy}`;
+});
+
+const dailySummary = computed(() => {
+  const task = role.value?.dailyTask || {};
+  const values = Object.values(task.complete || {});
+  const done = values.filter((value) => value === -1).length;
+  return `${done}/${values.length || 0} · ${task.weekPoint ?? '—'} / ${task.monthPoint ?? '—'}`;
+});
+
+function log(level, message) {
+  logs.value.push({ id: ++logId, level, message: `${nowTime()}  ${message}` });
+  if (logs.value.length > 200) logs.value.splice(0, logs.value.length - 200);
+}
+
+function formatNumber(value) {
+  const number = Number(value || 0);
+  if (number >= 1e8) return `${(number / 1e8).toFixed(1)}亿`;
+  if (number >= 1e4) return `${(number / 1e4).toFixed(1)}万`;
+  return String(number);
+}
+
+async function loadRole() {
+  if (!selectedAccount.value || loading.value) return;
+  loading.value = true;
+  try {
+    role.value = await withRole(selectedAccount.value, async (agent, data) => ({
+      ...data,
+      evoTowerState: await getEvotowerState(agent),
+    }));
+    log('ok', `${selectedAccount.value.name} 已加载`);
+  } catch (error) {
+    role.value = null;
+    log('err', `${selectedAccount.value.name} 加载失败：${error.message}`);
+  } finally {
+    loading.value = false;
+  }
+}
+
+function selectAccount(account) {
+  select(account);
+}
+
+function openDailyTaskPicker() {
+  router.push({ path: '/admin/daily-tasks', query: { task: 'daily' } });
+}
+
+async function runQuick(kind) {
+  if (!selectedAccount.value) {
+    log('warn', '没有可用角色，请先添加账号');
+    return;
+  }
+  if (action.value) {
+    log('warn', '已有任务正在执行');
+    return;
+  }
+  action.value = kind;
+  try {
+    await withRole(selectedAccount.value, async (agent, currentRole) => {
+      if (kind === 'salt') {
+        const result = await renewSalt(agent, currentRole);
+        log('ok', result.skipped ? `盐罐剩余 ${formatDuration(result.remain)}，无需续期` : '盐罐机器人已续期');
+      } else if (kind === 'tower') {
+        const report = await runTowers(agent, currentRole);
+        for (const item of report.items) {
+          log(item.ok ? 'ok' : 'warn', `${item.label}：${item.message}`);
+        }
+      } else if (kind === 'arena') {
+        const count = await runArena(agent, 3);
+        log('ok', `竞技场完成 ${count} 场`);
+      } else if (kind === 'hangup') {
+        const result = await runHangupWithHelpers(agent, currentRole);
+        log(result.ok ? 'ok' : 'warn', result.message);
+      }
+    });
+    await loadRole();
+  } catch (error) {
+    log('err', `${kind} 执行失败：${error.message}`);
+  } finally {
+    action.value = '';
+  }
+}
+
+async function pollCapture() {
+  try {
+    capture.value = await requestJson('/api/capture/status');
+    const raw = localStorage.getItem('gameTokens') || '[]';
+    if (raw !== lastAccountsRaw) {
+      lastAccountsRaw = raw;
+      refreshAccounts();
+    }
+  } catch {
+    log('warn', '本地抓号服务未响应');
+  }
+}
+
+let lastAccountsRaw = localStorage.getItem('gameTokens') || '[]';
+
+async function installCertificate() {
+  if (capture.value.certTrusted) return;
+  if (!window.confirm('安装安全证书后，本机会信任这个本地抓号工具签发的证书。只影响当前 Windows 用户，是否继续？')) return;
+  const result = await requestJson('/api/system/install-certificate', { method: 'POST' });
+  if (result.ok === false) log('err', result.error || '证书安装失败');
+  else log('ok', '安全证书已安装');
+  await pollCapture();
+}
+
+async function startCapture() {
+  if (!capture.value.certTrusted) await installCertificate();
+  if (!capture.value.certTrusted) return;
+  const result = await requestJson('/api/capture/start', { method: 'POST' });
+  if (result.ok === false) log('err', result.error || '抓号开启失败');
+  else log('info', '抓号已开始，请打开游戏并确认角色');
+  await pollCapture();
+}
+
+async function finishCapture() {
+  if (capture.value.running) {
+    await requestJson('/api/capture/stop', { method: 'POST' });
+    log('info', '抓号已停止，网络代理已恢复');
+  }
+  if (!window.confirm('识别角色时会连接游戏服务器。请确认小游戏已关闭，避免出现“账号重复登录”。继续吗？')) {
+    await pollCapture();
+    return;
+  }
+  const result = await requestJson('/api/capture/identify', { method: 'POST' });
+  if (result.ok === false) {
+    log('err', result.error || '角色识别失败');
+  } else {
+    log('ok', `角色识别完成，共 ${result.accounts?.length || 0} 个角色`);
+    await importCapturedAccounts(result.accounts || []);
+  }
+  await pollCapture();
+}
+
+async function importCapturedAccounts(list = null) {
+  const source = list || (await requestJson('/api/capture/accounts')).accounts || [];
+  if (!source.length) {
+    log('warn', '没有可写入的角色');
+    return 0;
+  }
+  for (const account of source) await saveCapturedAccount(account);
+  refreshAccounts();
+  if (accounts.value.length) await loadRole();
+  log('ok', `已将 ${source.length} 个角色写入账号列表`);
+  return source.length;
+}
+
+watch(selected, () => loadRole());
+
+onMounted(() => {
+  refreshAccounts();
+  loadRole();
+  pollCapture();
+  captureTimer = window.setInterval(pollCapture, 2000);
+});
+
+onUnmounted(() => {
+  if (captureTimer) window.clearInterval(captureTimer);
+});
+</script>
+
+<template>
+  <div class="page-stack">
+    <SetupGuide
+      :account-count="accounts.length"
+      :cert-trusted="Boolean(capture.certTrusted)"
+      :capture-running="Boolean(capture.running)"
+      :captured-count="capture.accounts?.length || 0"
+      :pending-count="capture.pendingIdentity || 0"
+      @install="installCertificate"
+      @start="startCapture"
+      @finish="finishCapture"
+      @import="importCapturedAccounts()"
+    />
+
+    <section class="surface id-card">
+      <img class="id-avatar" :src="'/icons/xiaoyugan.png'" alt="" />
+      <div class="id-main">
+        <div class="id-name-line">
+          <span class="id-name">{{ role?.name || selectedAccount?.name || '未选择角色' }}</span>
+          <span v-if="role?.level" class="id-level">Lv.{{ role.level }}</span>
+        </div>
+        <div class="id-meta">战力 {{ role ? formatNumber(role.power) : '—' }}</div>
+      </div>
+      <div class="id-stats">
+        <div><div class="label">金币</div><div class="value">{{ role ? formatNumber(role.gold) : '—' }}</div></div>
+        <div><div class="label">钻石</div><div class="value">{{ role ? formatNumber(role.diamond) : '—' }}</div></div>
+        <div><div class="label">关卡</div><div class="value">{{ role?.levelId || '—' }}</div></div>
+      </div>
+    </section>
+
+    <section class="quick-grid" aria-label="游戏快捷操作">
+      <button class="quick-action" :disabled="!!action" @click="runQuick('tower')">⌁ 自动爬塔</button>
+      <button class="quick-action" :disabled="!!action" @click="runQuick('salt')">◇ 盐罐机器人</button>
+      <button class="quick-action" :disabled="!!action" @click="runQuick('arena')">⚔ 竞技场</button>
+      <button class="quick-action" :disabled="!!action" @click="runQuick('hangup')">◷ 挂机加钟</button>
+      <button class="quick-action primary" :disabled="!!action" @click="openDailyTaskPicker">✓ 选择日常任务</button>
+    </section>
+
+    <section class="metric-grid">
+      <div class="surface metric-card">
+        <h3>阵容</h3>
+        <div v-if="team.length" class="team-grid">
+          <div v-for="member in team" :key="member.id" class="team-member">
+            <img :src="member.avatar" :alt="member.name" />
+            <div class="team-name">{{ member.name }}</div>
+            <div class="team-star">{{ member.star ? `${member.star}星` : '' }}</div>
+          </div>
+        </div>
+        <div v-else class="empty">—</div>
+      </div>
+      <div class="surface metric-card">
+        <h3>爬塔</h3>
+        <div class="metric-big">{{ role?.tower?.id ? `${role.tower.id} 层` : '—' }}</div>
+        <div class="metric-foot"><span>咸将塔体力</span><span>{{ role?.tower?.energy ?? '—' }}</span></div>
+        <div class="metric-foot"><span>怪异塔</span><span>{{ evoTowerSummary }}</span></div>
+      </div>
+      <div class="surface metric-card">
+        <h3>盐罐机器人</h3>
+        <div class="metric-big">{{ saltRemain }}</div>
+        <div class="metric-foot"><span>已领取</span><span>{{ Object.values(role?.bottleHelpers?.bottleHelper || {}).map((pot) => pot.obtainCnt ?? 0).join(' / ') || '—' }}</span></div>
+      </div>
+      <div class="surface metric-card">
+        <h3>挂机</h3>
+        <div class="metric-big">{{ formatDuration(Number(role?.hangUp?.hangUpTime || 0)) }}</div>
+        <div class="metric-foot"><span>加钟位</span><span>{{ role?.hangUp?.helpFriend?.length || 0 }}</span></div>
+      </div>
+      <div class="surface metric-card">
+        <h3>每日任务</h3>
+        <div class="metric-big">{{ role?.dailyTask?.dailyPoint != null ? `${role.dailyTask.dailyPoint} 分` : '—' }}</div>
+        <div class="metric-foot"><span>进度</span><span>{{ dailySummary }}</span></div>
+      </div>
+    </section>
+
+    <section class="surface card">
+      <div class="section-head">
+        <h2 class="section-title">账号</h2>
+        <div class="button-row">
+          <button class="btn small" type="button" @click="refreshAccounts">刷新</button>
+          <RouterLink class="btn small" to="/tokens">管理 Token</RouterLink>
+        </div>
+      </div>
+      <div v-if="accounts.length" class="account-list">
+        <div
+          v-for="account in accounts"
+          :key="account.id || account.name"
+          class="account-item"
+          :class="{ active: selected === (account.id || account.name) }"
+          @click="selectAccount(account)"
+        >
+          <span class="account-dot" :class="{ on: account === selectedAccount && role }"></span>
+          <span>{{ account.name || '未命名角色' }}</span>
+          <span class="account-meta">{{ account.server || '' }}</span>
+        </div>
+      </div>
+      <div v-else class="empty">还没有角色，请先抓号或添加 Token</div>
+    </section>
+
+    <section class="surface card">
+      <div class="section-head"><h2 class="section-title">日志</h2><span class="muted">{{ loading ? '正在读取角色…' : '' }}</span></div>
+      <div class="log" role="log" aria-live="polite">
+        <div v-if="!logs.length" class="log-line muted">等待操作…</div>
+        <div v-for="item in logs" :key="item.id" class="log-line" :class="item.level">{{ item.message }}</div>
+      </div>
+    </section>
+  </div>
+</template>

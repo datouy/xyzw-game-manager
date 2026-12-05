@@ -20,6 +20,7 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       input: {
+        console: fileURLToPath(new URL('./frontend/console.html', import.meta.url)),
         capture: fileURLToPath(new URL('./frontend/capture.html', import.meta.url)),
         renewal: fileURLToPath(new URL('./frontend/xyzw-batch.html', import.meta.url)),
         binLogin: fileURLToPath(new URL('./frontend/bin-login.html', import.meta.url)),

@@ -4,7 +4,7 @@ import path from 'node:path';
 
 const buildDir = fileURLToPath(new URL('../.vue-dist/', import.meta.url));
 const targetDir = fileURLToPath(new URL('../', import.meta.url));
-const pages = ['capture.html', 'xyzw-batch.html', 'bin-login.html', 'clean-tokens.html'];
+const pages = ['console.html', 'capture.html', 'xyzw-batch.html', 'bin-login.html', 'clean-tokens.html'];
 
 await mkdir(path.join(targetDir, 'assets'), { recursive: true });
 await Promise.all(pages.map((page) => copyFile(path.join(buildDir, page), path.join(targetDir, page))));

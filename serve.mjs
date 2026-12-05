@@ -178,6 +178,23 @@ async function installCaptureCertificate() {
   return { ok: true, trusted: captureCertificateTrusted(), output };
 }
 
+async function uninstallCaptureCertificate() {
+  const script = path.join(CAPTURE_DIR, 'uninstall-certs.ps1');
+  if (!fs.existsSync(script)) throw new Error('找不到证书卸载脚本');
+  const output = await new Promise((resolve, reject) => {
+    execFile('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], {
+      cwd: CAPTURE_DIR,
+      timeout: 60000,
+      windowsHide: true,
+    }, (error, stdout, stderr) => {
+      if (error) reject(new Error(String(stderr || stdout || error.message).trim()));
+      else resolve(String(stdout || '').trim());
+    });
+  });
+  certificateTrustCache.at = 0;
+  return { ok: true, trusted: captureCertificateTrusted(), output };
+}
+
 async function identifyPendingAccounts() {
   if (capture.running) throw new Error('请先停止抓号，并关闭小游戏后再识别角色');
   const list = loadAccounts();
@@ -347,6 +364,10 @@ const server = http.createServer(async (req, res) => {
       try { return j(res, 200, await installCaptureCertificate()); }
       catch (error) { return j(res, 500, { ok: false, error: error.message }); }
     }
+    if (pathname === '/api/system/uninstall-certificate' && req.method === 'POST') {
+      try { return j(res, 200, await uninstallCaptureCertificate()); }
+      catch (error) { return j(res, 500, { ok: false, error: error.message }); }
+    }
     if (pathname === '/api/capture/launch-wechat' && req.method === 'POST') {
       return launchWeChat((result) => j(res, 200, result));
     }
@@ -380,8 +401,14 @@ const server = http.createServer(async (req, res) => {
   }
 
   const normalizedPath = (pathname.replace(/\/+$/, '') || '/').toLowerCase();
-  const standaloneConsole = ['/admin/dashboard', '/dashboard', '/home'].includes(normalizedPath);
-  let rel = pathname === '/' ? '/index.html' : standaloneConsole ? '/console.html' : pathname;
+  const consoleRoutes = [
+    '/', '/admin/dashboard', '/dashboard', '/home', '/admin/game-features',
+    '/tokens', '/admin/daily-tasks', '/admin/message-test', '/admin/profile',
+    '/admin/websocket-test', '/admin/websocket-tester', '/message-tester',
+    '/login', '/register', '/index.html',
+  ];
+  const standaloneConsole = consoleRoutes.includes(normalizedPath);
+  let rel = standaloneConsole ? '/console.html' : pathname;
   let file = path.join(ROOT, rel);
   if (!file.startsWith(ROOT)) { res.writeHead(403); res.end('forbidden'); return finish(403); }
 
@@ -394,7 +421,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (!stat || !stat.isFile()) {
       if (!path.extname(pathname)) {
-        file = path.join(ROOT, 'index.html');
+        file = path.join(ROOT, 'console.html');
         try { stat = await fsp.stat(file); } catch (_) { stat = null; }
       }
       if (!stat || !stat.isFile()) {
