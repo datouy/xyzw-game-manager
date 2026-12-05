@@ -1,5 +1,19 @@
 # Runtime logs
 logs/*.log
 _capture/**/*.log
+
+# Local account credentials and captured runtime data
+_capture/accounts.json
+_capture/bins/
+_capture/testbins/
+xyzw-build/_bins/
+*.bin
+*.dmp
+
+# Temporary probing scripts created during local protocol debugging
+_capture/probe-*.mjs
+_capture/smoke-*.mjs
+
+# Build and dependency output
 xyzw-build/.vue-dist/
 xyzw-build/node_modules/
