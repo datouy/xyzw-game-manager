@@ -320,7 +320,8 @@ export class Agent {
     this.ack = 0;
     this.seq = 0;
     this.connected = false;
-    this.pending = new Map(); // cmd -> {resolve, reject, timer}
+    this.pending = new Map(); // cmd -> [{resolve, reject, timer}]（同一命令并发时排队，不再互相覆盖）
+    this.noReplyWaiters = []; // "无回执命令" 等 syncresp 的地方
     this._hb = null;
     this._closed = false;
   }
@@ -378,8 +379,12 @@ export class Agent {
   _stopHeartbeat() { if (this._hb) { clearInterval(this._hb); this._hb = null; } }
 
   _failAll(reason) {
-    for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error(reason)); }
+    for (const [, queue] of this.pending) {
+      for (const p of queue) { clearTimeout(p.timer); p.reject(new Error(reason)); }
+    }
     this.pending.clear();
+    for (const w of this.noReplyWaiters) { clearTimeout(w.timer); w.resolve({ cmd: w.cmd, code: -1, error: reason, synced: false }); }
+    this.noReplyWaiters = [];
   }
 
   _raw(packet) {
@@ -417,12 +422,29 @@ export class Agent {
 
     if (cmd === '_sys/ack') return;
 
+    // 服务器对「只上报、不回执」的命令（分享/加钟、点金等）不会回 <cmd>resp，
+    // 而是回一条 syncresp，body 里带一份增量 role。这里把 syncresp 也当作回执处理，
+    // 否则调用方会干等到超时（这就是"请求超时：system_mysharecallback"的来源）。
+    if (cmd === 'syncresp') {
+      // 优先按序号对齐（syncresp 的 seq 会回带请求的 seq），对不上再按先来先到
+      let idx = this.noReplyWaiters.findIndex((w) => w.reqSeq != null && w.reqSeq === res.seq);
+      if (idx < 0 && this.noReplyWaiters.length) idx = 0;
+      const w = idx >= 0 ? this.noReplyWaiters.splice(idx, 1)[0] : null;
+      if (w) {
+        clearTimeout(w.timer);
+        w.resolve({ cmd: w.cmd, code: res.code, error: res.error, body: res.body, role: res.body && res.body.role, synced: true });
+      }
+      this.onPush(res);
+      return;
+    }
+
     if (cmd.endsWith('resp')) {
       const key = cmd.slice(0, -4);
-      const p = this.pending.get(key);
-      if (p) {
+      const queue = this.pending.get(key);
+      if (queue && queue.length) {
+        const p = queue.shift();
+        if (!queue.length) this.pending.delete(key);
         clearTimeout(p.timer);
-        this.pending.delete(key);
         p.resolve(res);
         return;
       }
@@ -444,17 +466,50 @@ export class Agent {
     const key = cmd.toLowerCase();
     return new Promise((resolve, reject) => {
       if (!this.connected) { reject(new Error('WebSocket 未连接')); return; }
-      const timer = setTimeout(() => {
-        this.pending.delete(key);
-        reject(new Error(`请求超时: ${cmd} (${timeoutMs}ms)`));
-      }, timeoutMs);
-      this.pending.set(key, { resolve, reject, timer });
+      const queue = this.pending.get(key) || [];
+      const w = { resolve, reject, timer: null };
+      const drop = () => {
+        const q = this.pending.get(key);
+        if (!q) return;
+        const i = q.indexOf(w);
+        if (i >= 0) q.splice(i, 1);
+        if (!q.length) this.pending.delete(key);
+      };
+      w.timer = setTimeout(() => { drop(); reject(new Error(`请求超时: ${cmd} (${timeoutMs}ms)`)); }, timeoutMs);
+      queue.push(w);
+      this.pending.set(key, queue);
       try {
         this._raw({ ack: this.ack, seq: ++this.seq, time: Date.now(), cmd, body: BON.encode(body) });
       } catch (e) {
-        clearTimeout(timer);
-        this.pending.delete(key);
+        clearTimeout(w.timer);
+        drop();
         reject(e);
+      }
+    });
+  }
+
+  /**
+   * 发送「无回执」命令：服务器不会回 <cmd>resp，只会回一条 syncresp（带增量 role）。
+   * 最多等 waitMs 抓那条 syncresp；抓到/没抓到都算发送成功，绝不报超时。
+   * @returns {Promise<{cmd,code,synced,role?,body?,error?}>}
+   */
+  sendNoReply(cmd, body = {}, waitMs = 3000) {
+    if (!this.connected) throw new Error('WebSocket 未连接');
+    return new Promise((resolve) => {
+      const w = { cmd, resolve, timer: null, reqSeq: null };
+      const drop = () => {
+        const i = this.noReplyWaiters.indexOf(w);
+        if (i >= 0) this.noReplyWaiters.splice(i, 1);
+      };
+      w.timer = setTimeout(() => { drop(); resolve({ cmd, code: 0, synced: false }); }, waitMs);
+      this.noReplyWaiters.push(w);
+      try {
+        w.reqSeq = this.seq + 1;
+        this._raw({ ack: this.ack, seq: ++this.seq, time: Date.now(), cmd, body: BON.encode(body) });
+      } catch (e) {
+        clearTimeout(w.timer);
+        drop();
+        resolve({ cmd, code: -1, error: e.message, synced: false });
       }
     });
   }

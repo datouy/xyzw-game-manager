@@ -13,6 +13,10 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
   const LS_KEY = 'gameTokens';
   const THRESHOLD = 30 * 60;
   const HOME = ['/', '/admin/dashboard', '/Dashboard', '/Home'];
+  const isHomePath = () => {
+    const path = (location.pathname.replace(/\/+$/, '') || '/').toLowerCase();
+    return HOME.some((item) => item.toLowerCase() === path);
+  };
 
   /* ---------------- 工具 ---------------- */
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -61,6 +65,11 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
   .dashboard-nav .nav-item.active{background:var(--xzh-accent-soft)!important;color:var(--xzh-accent-ink)!important}
   .dashboard-nav .user-info:hover{background:var(--xzh-line)!important}
   .dashboard-nav .username{color:var(--xzh-ink)!important;font-weight:500!important}
+  html[data-xyzw-ready="1"] .n-config-provider,
+  html[data-xyzw-ready="1"] .n-config-provider > #app{display:block!important}
+  html[data-xyzw-ready="1"] .n-message-container,
+  html[data-xyzw-ready="1"] .n-notification-container,
+  html[data-xyzw-ready="1"] .n-toast-container{display:none!important}
   #xzh{max-width:1120px;margin:0 auto;padding:32px 28px 96px;color:var(--xzh-ink);
       font:14px/1.5 -apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC','Microsoft YaHei',sans-serif;
       -webkit-font-smoothing:antialiased}
@@ -72,6 +81,27 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
   #xzh .btn:hover{background:var(--xzh-surface);border-color:var(--xzh-line-strong);color:var(--xzh-ink)}
   #xzh .btn.primary{background:var(--xzh-ink);border-color:var(--xzh-ink);color:var(--xzh-raised)}
   #xzh .btn[disabled]{opacity:.42;cursor:default}
+
+  #xzh .guide{border:1px solid var(--xzh-line);border-radius:14px;background:var(--xzh-raised);overflow:hidden}
+  #xzh .guide-head{display:flex;align-items:center;gap:12px;padding:14px 16px}
+  #xzh .guide-mark{display:grid;width:34px;height:34px;flex:none;place-items:center;border-radius:10px;
+      background:var(--xzh-accent-soft);color:var(--xzh-accent-ink);font-size:14px;font-weight:700}
+  #xzh .guide-copy{min-width:0;flex:1}
+  #xzh .guide-title{font-size:14px;font-weight:600;color:var(--xzh-ink)}
+  #xzh .guide-summary{margin-top:2px;font-size:11px;color:var(--xzh-muted)}
+  #xzh .guide-body{display:none;padding:0 16px 16px;border-top:1px solid var(--xzh-line)}
+  #xzh .guide.open .guide-body{display:block}
+  #xzh .guide-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:14px 0}
+  #xzh .guide-step{padding:11px;border:1px solid var(--xzh-line);border-radius:10px;background:var(--xzh-surface)}
+  #xzh .guide-step .n{font-size:10px;color:var(--xzh-muted);letter-spacing:.04em}
+  #xzh .guide-step .t{margin-top:3px;font-size:12px;font-weight:600}
+  #xzh .guide-step .d{margin-top:3px;font-size:11px;line-height:1.55;color:var(--xzh-sub)}
+  #xzh .guide-step.ok{border-color:#bfd5c8;background:var(--xzh-accent-soft)}
+  #xzh .guide-step.ok .n,#xzh .guide-step.ok .d{color:var(--xzh-accent-ink)}
+  #xzh .guide-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  #xzh .guide-status{margin-top:10px;padding:9px 11px;border-radius:9px;background:var(--xzh-surface);
+      border:1px solid var(--xzh-line);font-size:11px;line-height:1.65;color:var(--xzh-sub)}
+  #xzh .guide-status strong{color:var(--xzh-ink);font-weight:600}
 
   #xzh .idcard{display:flex;align-items:center;gap:16px;padding:18px 20px;border:1px solid var(--xzh-line);
       border-radius:14px;background:var(--xzh-raised);box-shadow:0 1px 2px rgba(31,33,30,.035)}
@@ -148,6 +178,9 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
     #xzh .quick-actions{grid-template-columns:repeat(2,minmax(0,1fr))}
     #xzh .action.primary{grid-column:span 2}
     #xzh .team{grid-template-columns:repeat(5,minmax(0,1fr))}
+    #xzh .guide-head{align-items:flex-start;flex-wrap:wrap}
+    #xzh .guide-head .btn{margin-left:46px}
+    #xzh .guide-steps{grid-template-columns:1fr}
   }
   `;
   document.head.appendChild(style);
@@ -156,6 +189,39 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
   const root = document.createElement('div');
   root.id = 'xzh';
   root.innerHTML = `
+    <section class="guide" id="xzh-guide" aria-label="新手使用向导">
+      <div class="guide-head">
+        <span class="guide-mark" id="xzh-guide-mark">1</span>
+        <div class="guide-copy">
+          <div class="guide-title" id="xzh-guide-title">新手向导</div>
+          <div class="guide-summary" id="xzh-guide-summary">检查运行环境并读取游戏角色</div>
+        </div>
+        <button class="btn" data-act="guide-toggle" id="xzh-guide-toggle">查看步骤</button>
+      </div>
+      <div class="guide-body" id="xzh-guide-body">
+        <div class="guide-steps">
+          <div class="guide-step" id="xzh-step-ready">
+            <div class="n">第 1 步</div><div class="t">检查环境</div>
+            <div class="d" id="xzh-step-ready-desc">确认证书和本地服务正常</div>
+          </div>
+          <div class="guide-step" id="xzh-step-capture">
+            <div class="n">第 2 步</div><div class="t">读取角色</div>
+            <div class="d">打开游戏，确认一个角色；需要更多角色时点顶部头像切换</div>
+          </div>
+          <div class="guide-step" id="xzh-step-save">
+            <div class="n">第 3 步</div><div class="t">识别并保存</div>
+            <div class="d">停止抓号并关闭游戏后，识别真实角色并写入账号列表</div>
+          </div>
+        </div>
+        <div class="guide-actions">
+          <button class="btn" data-act="guide-install" id="xzh-guide-install">安装安全证书</button>
+          <button class="btn primary" data-act="guide-start" id="xzh-guide-start">开始读取角色</button>
+          <button class="btn" data-act="guide-finish" id="xzh-guide-finish">完成并识别</button>
+        </div>
+        <div class="guide-status" id="xzh-guide-status">正在检查…</div>
+      </div>
+    </section>
+
     <section>
       <div class="idcard" id="xzh-id">
         <img id="xzh-avatar" src="/icons/xiaoyugan.png" alt="">
@@ -259,13 +325,72 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
   let accounts = [];
   let activeIndex = 0;
   let role = null;
+  let lastAccountsRaw = null;
+  let autoLoadStarted = false;
+  let captureState = { running: false, certTrusted: false, accounts: [], pendingIdentity: 0 };
 
-  function readAccounts() {
+  function readAccounts(force = false) {
+    const raw = localStorage.getItem(LS_KEY) || '[]';
+    if (!force && raw === lastAccountsRaw) return;
+    lastAccountsRaw = raw;
+    autoLoadStarted = false;
     let list = [];
-    try { list = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); } catch (_) { list = []; }
+    try { list = JSON.parse(raw); } catch (_) { list = []; }
     accounts = (Array.isArray(list) ? list : []).filter((t) => t && t.token);
     if (activeIndex >= accounts.length) activeIndex = 0;
     renderAccounts();
+    renderGuide();
+    if (accounts.length && activeIndex < accounts.length && !autoLoadStarted) {
+      autoLoadStarted = true;
+      loadRole();
+    }
+  }
+
+  function roleIdOfAccount(account) {
+    try {
+      const parsed = JSON.parse(account && account.token || '{}');
+      return parsed.roleId || account.id || '';
+    } catch (_) {
+      return account && account.id || '';
+    }
+  }
+
+  function renderGuide(next = captureState) {
+    if (next && typeof next === 'object') captureState = next;
+    const guide = $('xzh-guide');
+    if (!guide) return;
+    const certReady = Boolean(captureState.certTrusted);
+    const accountCount = accounts.length;
+    const pending = Number(captureState.pendingIdentity) || 0;
+    const running = Boolean(captureState.running);
+    const capturedCount = (captureState.accounts || []).length;
+    const ready = certReady && accountCount > 0;
+    $('xzh-guide-mark').textContent = ready ? '✓' : running ? '2' : '1';
+    $('xzh-guide-title').textContent = ready ? '环境已就绪' : running ? '正在读取角色' : '第一次使用？从这里开始';
+    $('xzh-guide-summary').textContent = ready
+      ? `${accountCount} 个角色 · 安全证书已安装 · ${running ? '正在抓号' : '网络代理已关闭'}`
+      : '按 3 步完成证书检查、角色读取和保存';
+    $('xzh-step-ready').classList.toggle('ok', certReady);
+    $('xzh-step-ready-desc').textContent = certReady ? '安全证书已安装，本地服务正常' : '需要先安装一次安全证书';
+    $('xzh-step-capture').classList.toggle('ok', capturedCount > 0);
+    $('xzh-step-save').classList.toggle('ok', accountCount > 0 && pending === 0);
+    $('xzh-guide-install').disabled = certReady;
+    $('xzh-guide-start').disabled = running;
+    $('xzh-guide-finish').disabled = !running && pending === 0;
+    $('xzh-guide-status').innerHTML = running
+      ? `<strong>已收到 ${capturedCount} 个角色。</strong>在游戏里点顶部头像切换角色；全部切换完成后停止并关闭游戏，再点“完成并识别”。`
+      : pending
+        ? `<strong>有 ${pending} 个角色等待识别。</strong>请先关闭小游戏，再点“完成并识别”。`
+        : certReady
+          ? `<strong>准备完成。</strong>点“开始读取角色”，然后打开游戏确认角色；多个角色请依次切换。抓号超过 5 分钟会自动停止并恢复网络。`
+          : `<strong>先安装安全证书。</strong>安装只影响当前 Windows 用户；点击后 Windows 可能弹出确认。`;
+    const wasReady = guide.dataset.readyState === '1';
+    if (!guide.dataset.initialized) {
+      guide.dataset.initialized = '1';
+      if (!ready) guide.classList.add('open');
+    }
+    if (ready && !wasReady) guide.classList.remove('open');
+    guide.dataset.readyState = ready ? '1' : '0';
   }
 
   function renderAccounts() {
@@ -292,7 +417,17 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
 
   /* ---------------- 渲染 ---------------- */
   function paint(r) {
-    role = r;
+    if (!r || typeof r !== 'object') r = {};
+    // 服务器回的 role 有时只是「增量」（只带变化的部分），直接覆盖会把没返回的字段刷成 —
+    const merged = { ...(role || {}), ...r };
+    for (const k of Object.keys(r)) {
+      const nv = r[k], ov = role && role[k];
+      if (nv && ov && typeof nv === 'object' && typeof ov === 'object' && !Array.isArray(nv) && !Array.isArray(ov)) {
+        merged[k] = { ...ov, ...nv };
+      }
+    }
+    role = merged;
+    r = merged;
     $('xzh-name').textContent = r.name || '—';
     $('xzh-lv').textContent = r.level ? 'Lv.' + r.level : '';
     $('xzh-power').textContent = '战力 ' + fmtN(r.power);
@@ -406,6 +541,23 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
     return res.body || {};
   }
 
+  /**
+   * 服务器对这几条命令不返回 <cmd>resp，只回一条 syncresp（增量 role）。
+   * 用 await send(...) 等它们必然空转到超时 —— 日志里那句
+   * 「请求超时：system_mysharecallback (10000ms)」就是这么来的，不是失败。
+   */
+  const NO_REPLY_CMDS = new Set(['system_mysharecallback', 'system_buygold']);
+
+  async function sendAction(agent, cmd, body = {}, timeout = 10000) {
+    if (NO_REPLY_CMDS.has(cmd)) {
+      const r = await agent.sendNoReply(cmd, body, 3000);
+      return { noReply: true, synced: !!r.synced, role: r.role, error: r.error };
+    }
+    return { noReply: false, body: await sendCommand(agent, cmd, body, timeout) };
+  }
+
+  const slotsOf = (r) => (((r || {}).hangUp || {}).helpFriend || []).map((f) => Number(f.helpTime || 0));
+
   async function refreshRole(agent) {
     const body = await sendCommand(agent, 'role_getroleinfo', {
       clientVersion: CLIENT_VERSION, inviteUid: 0, platform: 'hortor', platformExt: 'mix', scene: '',
@@ -506,21 +658,27 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
   }
 
   async function runHangUp(agent) {
-    setActionState('领取挂机奖励');
-    try {
-      await sendCommand(agent, 'system_mysharecallback', { isSkipShareCard: true, type: 2 }, 10000);
-    } catch (e) {
-      log('warn', '挂机加钟跳过 ' + e.message);
+    const before = slotsOf(await refreshRole(agent));
+    setActionState('挂机加钟');
+    for (let i = 1; i <= 4; i++) {
+      try {
+        const r = await sendAction(agent, 'system_mysharecallback', { isSkipShareCard: true, type: 2 });
+        if (!r.synced) log('info', `  加钟 ${i}/4 已发送（无回执命令，不回包属正常）`);
+      } catch (e) {
+        log('warn', `  加钟 ${i}/4 失败 ` + e.message);
+      }
+      await sleep(320);
     }
+    setActionState('领取挂机奖励');
     await sendCommand(agent, 'system_claimhangupreward', {}, 10000);
     await sleep(300);
-    try {
-      await sendCommand(agent, 'system_mysharecallback', { isSkipShareCard: true, type: 2 }, 10000);
-    } catch (e) {
-      log('warn', '挂机加钟跳过 ' + e.message);
-    }
-    await refreshRole(agent);
-    log('ok', '挂机奖励已领取');
+    const role = await refreshRole(agent);
+    const after = slotsOf(role);
+    const grew = after.reduce((a, b) => a + b, 0) - before.reduce((a, b) => a + b, 0);
+    if (!after.length && !before.length) log('info', '挂机奖励已领取 · 加钟位状态未返回，以游戏内挂机页为准');
+    else log(grew > 0 ? 'ok' : 'warn',
+      `挂机奖励已领取 · 加钟位 ${after.filter((s) => s > 0).length}/${after.length}`
+      + `（${before.join('/') || '—'} → ${after.join('/') || '—'}，${grew >= 0 ? '+' : ''}${grew}s）`);
   }
 
   async function runDaily(agent, initialRole) {
@@ -530,14 +688,20 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
       setActionState(label);
       log('info', label);
       try {
-        await fn();
+        const r = await fn();
+        if (r && r.noReply) {
+          log('ok', label + (r.synced ? ' 已发送，服务器已回状态' : ' 已发送（该命令无回执，不回包属正常）'));
+        } else {
+          log('ok', label + ' 完成');
+        }
+        return r;
       } catch (e) {
-        log('warn', label + ' 未完成 ' + e.message);
+        log('warn', label + ' 失败 ' + e.message);
       }
     };
 
     if (!isDone(2)) await step('分享游戏', () =>
-      sendCommand(agent, 'system_mysharecallback', { isSkipShareCard: true, type: 2 }, 10000));
+      sendAction(agent, 'system_mysharecallback', { isSkipShareCard: true, type: 2 }));
     if (!isDone(3)) await step('赠送好友金币', () =>
       sendCommand(agent, 'friend_batch', {}, 10000));
     if (!isDone(4)) await step('免费招募', () =>
@@ -545,16 +709,26 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
     if (!isDone(6)) {
       for (let i = 1; i <= 3; i++) {
         await step('免费点金 ' + i + '/3', () =>
-          sendCommand(agent, 'system_buygold', { buyNum: 1 }, 10000));
+          sendAction(agent, 'system_buygold', { buyNum: 1 }));
+        await sleep(200);
       }
     }
     if (!isDone(5)) {
       await step('领取挂机奖励', () =>
         sendCommand(agent, 'system_claimhangupreward', {}, 10000));
+      const slotBefore = slotsOf(initialRole);
+      let slotAfter = [];
       for (let i = 1; i <= 4; i++) {
-        await step('挂机加钟 ' + i + '/4', () =>
-          sendCommand(agent, 'system_mysharecallback', { isSkipShareCard: true, type: 2 }, 10000));
+        const r = await step('挂机加钟 ' + i + '/4', () =>
+          sendAction(agent, 'system_mysharecallback', { isSkipShareCard: true, type: 2 }));
+        if (r && r.role && slotsOf(r.role).length) slotAfter = slotsOf(r.role);
+        await sleep(320);
       }
+      if (!slotAfter.length) slotAfter = slotsOf(await refreshRole(agent));
+      const grew = slotAfter.reduce((a, b) => a + b, 0) - slotBefore.reduce((a, b) => a + b, 0);
+      if (!slotAfter.length) log('info', '加钟位状态未返回，以游戏内挂机页为准');
+      else log(grew > 0 ? 'ok' : 'warn',
+        `加钟位 ${slotBefore.join('/') || '—'} → ${slotAfter.join('/') || '—'}（${grew >= 0 ? '+' : ''}${grew}s）`);
     }
     if (!isDone(7)) await step('开启宝箱', () =>
       sendCommand(agent, 'item_openbox', { itemId: 2001, number: 10 }, 10000));
@@ -673,26 +847,86 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
   /* ---------------- 抓号 ---------------- */
   const api = async (p, m = 'GET') => (await fetch(p, { method: m, cache: 'no-store' })).json();
   let captured = [];
+  let captureStartedAt = 0;
+
+  const capturedInSession = (a) => {
+    if (!captureStartedAt) return false;
+    const at = Date.parse(a && a.at || '');
+    return Number.isFinite(at) && at >= captureStartedAt;
+  };
 
   async function pollCapture() {
     try {
       const st = await api('/api/capture/status');
+      captureState = st;
       $('xzh-cap-toggle').textContent = st.running ? '停止' : '开始';
       captured = st.accounts || [];
-      $('xzh-cap-import').disabled = !captured.length;
+      captureStartedAt = Date.parse(st.startedAt || '') || 0;
+      const capturable = captured.filter(capturedInSession);
+      $('xzh-cap-import').disabled = !capturable.length;
       const ul = $('xzh-cap-list');
       ul.innerHTML = captured.length
-        ? captured.map((a) => `<li class="acc"><span class="dot on"></span><span>${esc(a.name)}</span><span class="sp">${esc(a.roleId || '')}</span></li>`).join('')
+        ? captured.map((a) => {
+          const historical = !capturedInSession(a);
+          const at = String(a.at || '').replace('T', ' ').slice(0, 19);
+          return `<li class="acc"><span class="dot ${historical ? '' : 'on'}"></span><span>${esc(a.name)}${historical ? '（历史）' : ''}</span><span class="sp">${esc(a.roleId || '')} ${esc(at)}</span></li>`;
+        }).join('')
         : '<li class="empty">—</li>';
+      renderGuide(st);
     } catch (_) { /* 服务未启动时静默 */ }
   }
 
+  async function installCertificate() {
+    if (captureState.certTrusted) return true;
+    if (!confirm('安装安全证书后，本机会信任这个本地抓号工具签发的证书。只影响当前 Windows 用户，是否继续？')) return false;
+    log('info', '正在安装安全证书…');
+    const result = await api('/api/system/install-certificate', 'POST');
+    if (result && result.ok !== false) {
+      log('ok', '安全证书已安装');
+      await pollCapture();
+      return true;
+    }
+    log('warn', result && result.error || '安全证书安装失败');
+    return false;
+  }
+
+  async function startCaptureForUser() {
+    if (!captureState.certTrusted) {
+      const ready = await installCertificate();
+      if (!ready) return;
+    }
+    const result = await api('/api/capture/start', 'POST');
+    if (result && result.ok === false) {
+      log('warn', result.error || '抓号模式开启失败');
+    } else {
+      log('info', '抓号已开始，请打开游戏并确认一个角色');
+    }
+    await pollCapture();
+  }
+
+  async function finishCaptureAndIdentify() {
+    if (captureState.running) {
+      await api('/api/capture/stop', 'POST');
+      log('info', '抓号已停止，系统代理已恢复');
+    }
+    if (!confirm('识别角色时会连接游戏服务器。请确认小游戏已经完全关闭，避免出现“账号重复登录”。继续吗？')) return;
+    log('info', '正在识别真实角色…');
+    const result = await api('/api/capture/identify', 'POST');
+    if (result && result.ok !== false) {
+      log('ok', `角色识别完成，共 ${result.accounts ? result.accounts.length : 0} 个角色`);
+    } else {
+      log('warn', result && result.error || '角色识别失败');
+    }
+    await pollCapture();
+  }
+
   async function importCaptured() {
-    if (!captured.length) return;
+    const importable = captured.filter(capturedInSession);
+    if (!importable.length) { log('warn', '本次抓号还没有新账号'); return; }
     let list = [];
     try { list = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); } catch (_) { list = []; }
     if (!Array.isArray(list)) list = [];
-    for (const a of captured) {
+    for (const a of importable) {
       const now = new Date().toISOString();
       const i = list.findIndex((t) => t && (String(t.id) === String(a.roleId) || t.name === a.name));
       const item = {
@@ -705,7 +939,7 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
     }
     localStorage.setItem(LS_KEY, JSON.stringify(list));
     readAccounts();
-    log('ok', `写入 ${captured.length} 个账号`);
+    log('ok', `写入 ${importable.length} 个账号`);
   }
 
   /* ---------------- 事件 ---------------- */
@@ -718,11 +952,24 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
     const b = e.target.closest('[data-act]');
     if (!b) return;
     switch (b.dataset.act) {
+      case 'guide-toggle': $('xzh-guide').classList.toggle('open'); break;
+      case 'guide-install': await installCertificate(); break;
+      case 'guide-start': await startCaptureForUser(); break;
+      case 'guide-finish': await finishCaptureAndIdentify(); break;
       case 'refresh': await loadRole(); break;
       case 'renew': b.disabled = true; await renew(); b.disabled = false; break;
       case 'cap-toggle': {
         const on = $('xzh-cap-toggle').textContent === '停止';
-        await api(on ? '/api/capture/stop' : '/api/capture/start', 'POST');
+        if (!on && !captureState.certTrusted) {
+          await startCaptureForUser();
+          break;
+        }
+        const result = await api(on ? '/api/capture/stop' : '/api/capture/start', 'POST');
+        if (result && result.ok === false) {
+          log('warn', result.error || '抓号切换失败');
+          pollCapture();
+          break;
+        }
         log('info', on ? '抓号已停止' : '抓号已开始');
         pollCapture();
         break;
@@ -742,9 +989,21 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
   document.body.appendChild(fab);
 
   let hidden = [];
+  let hiddenParent = null;
   function mount() {
     const main = document.querySelector('.main') || document.querySelector('main') || document.querySelector('#app');
     if (!main) return;
+    let ancestor = main.parentElement;
+    while (ancestor && ancestor !== document.body) {
+      if (ancestor.style.display === 'none') ancestor.style.display = '';
+      ancestor = ancestor.parentElement;
+    }
+    if (hiddenParent && hiddenParent !== main) {
+      hidden.forEach((child) => { child.style.display = ''; });
+      hidden = [];
+    }
+    hiddenParent = main;
+    if (root.parentElement !== main) main.appendChild(root);
     [...main.children].forEach((c) => {
       if (c.id === 'xzh') return;
       if (c.style.display !== 'none') { c.style.display = 'none'; if (!hidden.includes(c)) hidden.push(c); }
@@ -753,20 +1012,30 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
       main.appendChild(root);
       if (!root.dataset.ready) {
         root.dataset.ready = '1';
-        readAccounts();
+        readAccounts(true);
         loadRole();
         log('info', '就绪');
       }
     }
+    document.documentElement.dataset.xyzwReady = '1';
+    document.documentElement.dataset.xyzwBootTimeout = '';
   }
   function unmount() {
     if (root.parentNode) root.parentNode.removeChild(root);
     hidden.forEach((c) => { c.style.display = ''; });
     hidden = [];
+    hiddenParent = null;
+    document.documentElement.dataset.xyzwReady = '';
   }
 
+  if (isHomePath()) {
+    mount();
+    pollCapture();
+  } else {
+    unmount();
+  }
   setInterval(() => {
-    if (HOME.includes(location.pathname)) { mount(); pollCapture(); } else unmount();
+    if (isHomePath()) { mount(); readAccounts(); pollCapture(); } else unmount();
   }, 1000);
 
   window.xyzwConsole = {

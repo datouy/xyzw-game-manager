@@ -31,15 +31,61 @@
       color: #63655f;
       font-size: 14px;
     }
+
+    #xyzw-preboot {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483646;
+      display: none;
+      place-items: center;
+      background: #f5f4f0;
+      color: #63655f;
+      font: 14px/1.6 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      transition: opacity .16s ease, visibility .16s ease;
+    }
+    #xyzw-preboot .preboot-card { display: flex; align-items: center; gap: 12px; }
+    #xyzw-preboot .preboot-mark {
+      display: grid;
+      width: 38px;
+      height: 38px;
+      place-items: center;
+      border-radius: 11px;
+      background: #20221f;
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    html[data-xyzw-home="1"] #xyzw-preboot { display: grid; }
+    html[data-xyzw-ready="1"] #xyzw-preboot { opacity: 0; visibility: hidden; pointer-events: none; }
+    html[data-xyzw-boot-timeout="1"] #xyzw-preboot { display: none; }
   </style>
+  <script>
+    (function () {
+      const pathname = (location.pathname.replace(/\/+$/, '') || '/').toLowerCase();
+      if (['/', '/admin/dashboard', '/dashboard', '/home'].includes(pathname)) {
+        document.documentElement.dataset.xyzwHome = '1';
+        window.setTimeout(function () {
+          if (document.documentElement.dataset.xyzwReady !== '1') {
+            document.documentElement.dataset.xyzwBootTimeout = '1';
+          }
+        }, 8000);
+      }
+    })();
+  </script>
   <script type="module" crossorigin src="/assets/index-B2jdO3gh.js"></script>
   <link rel="stylesheet" crossorigin href="/assets/index-B4KE18id.css">
 </head>
 <body>
+  <div id="xyzw-preboot" role="status" aria-live="polite">
+    <div class="preboot-card">
+      <span class="preboot-mark">XY</span>
+      <span>正在打开控制台…</span>
+    </div>
+  </div>
   <div id="app">
     <div class="loading">正在加载应用...</div>
   </div>
   <!-- 助手面板：直接注入原界面，不跳转 -->
-  <script type="module" src="/xyzw-inject.js"></script>
+  <script type="module" src="/xyzw-inject.js?v=20261205-2"></script>
 </body>
 </html>

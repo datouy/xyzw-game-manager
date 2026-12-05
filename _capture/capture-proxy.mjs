@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * capture-proxy.mjs —— 本地 HTTPS 中间人代理，只解密 *.hortorgames.com，其余流量原样转发
+ * capture-proxy.mjs —— 本地 HTTPS 中间人代理，只解密登录接口域名，其余流量原样转发
  *
  * 用法：
  *   node capture-proxy.mjs                     # 默认 127.0.0.1:8899
@@ -22,7 +22,7 @@ const arg = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 ? argv[i
 const has = (n) => argv.includes('--' + n);
 
 const PORT = Number(arg('port', 8899));
-const MITM_SUFFIX = arg('mitm', 'hortorgames.com');
+const MITM_SUFFIX = arg('mitm', 'xxz-xyzw.hortorgames.com');
 const PFX = arg('pfx', path.join(__dirname, 'leaf.pfx'));
 const PASS = arg('pass', 'xyzw123');
 const OUT = arg('out', path.join(__dirname, 'bins'));
@@ -332,7 +332,7 @@ server.on('clientError', (err, socket) => { try { socket.destroy(); } catch (_) 
 
 server.listen(PORT, '127.0.0.1', () => {
   log(`✅ 抓包代理已启动  http://127.0.0.1:${PORT}`);
-  log(`   只解密 *.${MITM_SUFFIX}，其它站点原样直通`);
+  log(`   只解密 ${MITM_SUFFIX}，其它站点和游戏平台域名原样直通`);
   log(`   输出目录 ${OUT}`);
   log('   等待流量……（把系统代理指向本端口，然后打开游戏）');
 });

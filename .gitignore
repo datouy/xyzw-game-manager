@@ -1,3 +1,5 @@
 # Runtime logs
 logs/*.log
 _capture/**/*.log
+xyzw-build/.vue-dist/
+xyzw-build/node_modules/

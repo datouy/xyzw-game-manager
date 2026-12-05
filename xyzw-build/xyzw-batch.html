@@ -1,148 +1,17 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>XYZW · 一键续期</title>
-<link rel="icon" type="image/svg+xml" href="/vite.svg" />
-<style>
-  :root{--bg:#0f1420;--card:#1a2334;--line:#2a3550;--text:#e6ecf7;--sub:#8fa0bd;
-        --pri:#5b8cff;--ok:#33d69f;--warn:#ffb020;--err:#ff5d6c}
-  *{box-sizing:border-box;margin:0;padding:0}
-  body{font-family:'PingFang SC','Microsoft YaHei',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
-       background:radial-gradient(1200px 600px at 10% -10%,#1b2b52 0%,transparent 60%),
-                  radial-gradient(900px 500px at 100% 0%,#2a1c44 0%,transparent 55%),var(--bg);
-       color:var(--text);min-height:100vh;padding:20px 20px 40px}
-  a{color:var(--pri);text-decoration:none}
-  header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:16px}
-  .logo{width:38px;height:38px;border-radius:11px;background:linear-gradient(135deg,#5b8cff,#a06bff);
-        display:flex;align-items:center;justify-content:center;font-weight:800;font-size:17px}
-  h1{font-size:19px}
-  .sub{color:var(--sub);font-size:12.5px;margin-top:3px}
-  .spacer{flex:1}
-  .badge{font-size:12px;color:var(--sub);border:1px solid var(--line);padding:5px 10px;border-radius:999px;background:#131a29}
-  .card{background:linear-gradient(180deg,var(--card),#161e2e);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:16px}
-  .card h2{font-size:13.5px;font-weight:700;color:#cfe0ff;margin-bottom:12px;display:flex;gap:8px;align-items:center}
-  .card h2 .dot{width:7px;height:7px;border-radius:50%;background:var(--pri)}
-  .acc{display:flex;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:11px;background:#141c2b;cursor:pointer;margin-bottom:8px}
-  .acc.on{border-color:var(--pri);background:#182746}
-  .acc .ck{width:16px;height:16px;accent-color:var(--pri)}
-  .acc .nm{font-size:13px;font-weight:600}
-  .acc .sv{font-size:11px;color:var(--sub)}
-  .task{display:flex;gap:12px;align-items:flex-start;padding:12px;border:1px solid var(--line);border-radius:11px;background:#141c2b;margin-bottom:10px}
-  .task .ic{font-size:20px}
-  .task .t{font-size:13px;font-weight:700}
-  .task .d{font-size:11.5px;color:var(--sub);line-height:1.6;margin-top:2px}
-  .task .st{margin-left:auto;font-size:11px;padding:2px 9px;border-radius:999px;border:1px solid var(--line);white-space:nowrap}
-  .st.ok{color:#7cf0c4;border-color:#1f6b4f;background:#123024}
-  .st.no{color:#ffb3bb;border-color:#6b1f28;background:#2e1216}
-  button{font-family:inherit;cursor:pointer;border:1px solid var(--line);background:#1c2638;color:var(--text);
-         padding:10px 16px;border-radius:11px;font-size:13px;transition:.15s}
-  button:hover{border-color:#3f568a;background:#22304a}
-  button:disabled{opacity:.45;cursor:not-allowed}
-  button.pri{background:linear-gradient(135deg,#4d7dff,#7a5bff);border:none;font-weight:700}
-  button.mini{padding:5px 10px;font-size:12px;border-radius:9px}
-  table{width:100%;border-collapse:collapse;font-size:12.5px}
-  th,td{padding:9px 8px;text-align:left;border-bottom:1px solid #212c42}
-  th{color:var(--sub);font-weight:600;font-size:11.5px}
-  .log{height:240px;overflow:auto;background:#0c121e;border:1px solid var(--line);border-radius:12px;padding:10px;
-       font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;line-height:1.6;white-space:pre-wrap}
-  .log .ok{color:#6ff0bd}.log .warn{color:#ffcc55}.log .err{color:#ff7b88}.log .info{color:#c9d6ee}
-  .hint{font-size:11.5px;color:var(--sub);line-height:1.8}
-  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-  .mt8{margin-top:8px}.mt12{margin-top:12px}
-  code{font-family:ui-monospace,monospace;font-size:11.5px;color:#9fc0ff}
-</style>
-</head>
-<body>
-<header>
-  <div class="logo">XY</div>
-  <div>
-    <h1>一键续期</h1>
-    <div class="sub">只做已验证可用的两件事：盐罐续期 · 账号管理</div>
-  </div>
-  <div class="spacer"></div>
-  <a class="badge" href="/capture.html">抓号</a>
-  <a class="badge" href="/clean-tokens.html">清理</a>
-  <a class="badge" href="/">主程序</a>
-</header>
-
-<div class="card">
-  <h2><span class="dot"></span>账号</h2>
-  <div class="row" style="margin-bottom:10px">
-    <button class="mini" id="btnAll">全选</button>
-    <button class="mini" id="btnNone">取消</button>
-    <button class="mini" id="btnReload">重新读取</button>
-  </div>
-  <div id="accList"><div class="hint">读取中…</div></div>
-</div>
-
-<div class="card">
-  <h2><span class="dot"></span>任务</h2>
-
-  <div class="task">
-    <div class="ic">🏺</div>
-    <div>
-      <div class="t">盐罐机器人续期</div>
-      <div class="d">剩余 &lt; 30 分钟 → <code>bottlehelper_start</code> 续到最长；<b>不领罐</b></div>
-    </div>
-    <div class="st ok">已验证可用</div>
-  </div>
-
-  <div class="task">
-    <div class="ic">⏳</div>
-    <div>
-      <div class="t">挂机加钟</div>
-      <div class="d">原版 <code>system_mysharecallback</code> 已失效（3 次重试全超时）；需在 <a href="/capture.html">抓号模式</a> 下点一次「加钟」录到真实命令</div>
-    </div>
-    <div class="st no">命令待抓</div>
-  </div>
-
-  <div class="task">
-    <div class="ic">🗼</div>
-    <div>
-      <div class="t">爬塔 / 怪异塔</div>
-      <div class="d"><code>fight_starttower</code> 存在，但只在游戏端停在塔界面时生效，外部连接时好时坏 → 已移除</div>
-    </div>
-    <div class="st no">场景依赖</div>
-  </div>
-
-  <div class="task">
-    <div class="ic">🌙</div>
-    <div>
-      <div class="t">梦境购买 / 领钥匙 / 合成 / 竞技场</div>
-      <div class="d">原版命令（<code>nightmare_*</code>、<code>evotower_*</code>、<code>arena_*</code>）在本服全部超时 → 已移除</div>
-    </div>
-    <div class="st no">已失效</div>
-  </div>
-
-  <div class="row mt12">
-    <button class="pri" id="btnRun">⚡ 对选中账号执行续期</button>
-    <button id="btnClearLog">清空日志</button>
-  </div>
-</div>
-
-<div class="card">
-  <h2><span class="dot"></span>结果</h2>
-  <table>
-    <thead><tr><th>账号</th><th>盐罐剩余</th><th>操作</th><th>结果</th></tr></thead>
-    <tbody id="resultBody"><tr><td colspan="4" class="hint">还没有执行</td></tr></tbody>
-  </table>
-</div>
-
-<div class="card">
-  <h2><span class="dot"></span>日志</h2>
-  <div class="log" id="log"></div>
-</div>
-
-<div class="card">
-  <h2><span class="dot"></span>常驻自动（不用点）</h2>
-  <div class="hint">
-    已经装了 Windows 计划任务 <code>XYZW-Salt-KeepAlive</code>：<b>每 30 分钟</b>静默跑一次检查，剩余 &lt; 30 分钟就自动续，开机也在。<br>
-    查看：<code>Get-ScheduledTaskInfo -TaskName 'XYZW-Salt-KeepAlive'</code>　日志：<code>logs\salt-daemon.log</code>
-  </div>
-</div>
-
-<script type="module" src="./xyzw-batch.js"></script>
-</body>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f1420" />
+    <title>XYZW · 一键续期</title>
+    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <script type="module" crossorigin src="/assets/vue-renewal-BiOpRZiO.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/vue-styles-D1xn-96R.js">
+    <link rel="modulepreload" crossorigin href="/assets/vue-xyzw-proto-CwEEr-aw.js">
+    <link rel="stylesheet" crossorigin href="/assets/vue-styles-BIXFZcOD.css">
+  </head>
+  <body>
+    <div id="app"></div>
+  </body>
 </html>

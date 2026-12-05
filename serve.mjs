@@ -11,7 +11,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { spawn, execFile } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { X509Certificate } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -50,6 +51,7 @@ const capture = {
   running: false,
   proxy: null,
   watcher: null,
+  timeout: null,
   seen: new Set(),
   startedAt: 0,
   log: [],
@@ -79,8 +81,39 @@ function runPs(script, cb) {
     });
 }
 
+let certificateTrustCache = { at: 0, trusted: false };
+function captureCertificateTrusted(force = false) {
+  if (!force && Date.now() - certificateTrustCache.at < 30000) return certificateTrustCache.trusted;
+  const caFile = path.join(CAPTURE_DIR, 'ca.cer');
+  if (!fs.existsSync(caFile)) {
+    certificateTrustCache = { at: Date.now(), trusted: false };
+    return false;
+  }
+  let thumbprint = '';
+  try {
+    thumbprint = new X509Certificate(fs.readFileSync(caFile)).fingerprint.replaceAll(':', '');
+  } catch (_) {
+    certificateTrustCache = { at: Date.now(), trusted: false };
+    return false;
+  }
+  for (const args of [['-user', '-store', 'Root', thumbprint], ['-store', 'Root', thumbprint]]) {
+    try {
+      execFileSync('certutil.exe', args, { windowsHide: true, stdio: 'ignore', timeout: 15000 });
+      certificateTrustCache = { at: Date.now(), trusted: true };
+      return true;
+    } catch (_) {}
+  }
+  certificateTrustCache = { at: Date.now(), trusted: false };
+  return false;
+}
+
 function startCapture() {
   if (capture.running) return { ok: true, already: true };
+  if (!captureCertificateTrusted()) {
+    const message = '抓包证书未安装到 Windows 受信任根存储。请先运行 _capture\\make-certs.ps1，再重新开始抓号。';
+    pushLog(message);
+    return { ok: false, error: message };
+  }
   fs.mkdirSync(BINS_DIR, { recursive: true });
 
   // 1) 起 MITM 代理
@@ -106,6 +139,11 @@ function startCapture() {
   capture.startedAt = Date.now();
   capture.seen = new Set(fs.existsSync(BINS_DIR) ? fs.readdirSync(BINS_DIR) : []);
   capture.watcher = setInterval(scanBins, 1500);
+  capture.timeout = setTimeout(() => {
+    if (!capture.running) return;
+    pushLog('抓号已超过 5 分钟，自动停止并恢复网络代理');
+    stopCapture();
+  }, 5 * 60 * 1000);
   capture.running = true;
   pushLog('抓号模式已开启：去游戏里登录 / 切换账号，这里会自动收');
   return { ok: true };
@@ -114,12 +152,84 @@ function startCapture() {
 function stopCapture() {
   if (!capture.running) return { ok: true, already: true };
   if (capture.watcher) { clearInterval(capture.watcher); capture.watcher = null; }
+  if (capture.timeout) { clearTimeout(capture.timeout); capture.timeout = null; }
   runPs('disable-proxy.ps1');
   try { capture.proxy && capture.proxy.kill(); } catch (_) {}
   capture.proxy = null;
   capture.running = false;
   pushLog('抓号模式已关闭，系统代理已恢复');
   return { ok: true };
+}
+
+async function installCaptureCertificate() {
+  const script = path.join(CAPTURE_DIR, 'make-certs.ps1');
+  if (!fs.existsSync(script)) throw new Error('找不到证书安装脚本');
+  const output = await new Promise((resolve, reject) => {
+    execFile('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], {
+      cwd: CAPTURE_DIR,
+      timeout: 120000,
+      windowsHide: true,
+    }, (error, stdout, stderr) => {
+      if (error) reject(new Error(String(stderr || stdout || error.message).trim()));
+      else resolve(String(stdout || '').trim());
+    });
+  });
+  certificateTrustCache.at = 0;
+  return { ok: true, trusted: captureCertificateTrusted(), output };
+}
+
+async function identifyPendingAccounts() {
+  if (capture.running) throw new Error('请先停止抓号，并关闭小游戏后再识别角色');
+  const list = loadAccounts();
+  const pending = list.filter((item) => item && item.binFile && String(item.roleId || '').startsWith('pending:'));
+  if (!pending.length) return { ok: true, already: true, accounts: list };
+
+  const identified = [];
+  for (const item of pending) {
+    const binPath = path.join(BINS_DIR, item.binFile);
+    if (!fs.existsSync(binPath)) continue;
+    const output = path.join(BINS_DIR, `identify-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`);
+    try {
+      await new Promise((resolve, reject) => {
+        execFile(process.execPath, [path.join(__dirname, 'bin-tool.mjs'), binPath, '--save', output], {
+          cwd: __dirname,
+          timeout: 45000,
+          windowsHide: true,
+        }, (error, stdout, stderr) => {
+          if (error) reject(new Error(String(stderr || stdout || error.message).trim()));
+          else resolve();
+        });
+      });
+      const rows = JSON.parse(fs.readFileSync(output, 'utf8'));
+      for (const row of Array.isArray(rows) ? rows : [rows]) {
+        if (!row || !row.token || !row.verified || !row.roleId) continue;
+        identified.push({
+          name: row.name || '未命名角色',
+          server: row.server || '',
+          roleId: String(row.roleId),
+          token: row.token,
+          binFile: item.binFile,
+          at: item.at || new Date().toISOString(),
+        });
+      }
+    } catch (error) {
+      pushLog(`角色识别失败 ${item.binFile}: ${error.message}`);
+    } finally {
+      try { fs.unlinkSync(output); } catch (_) {}
+    }
+  }
+
+  const pendingFiles = new Set(pending.map((item) => item.binFile));
+  const kept = list.filter((item) => !pendingFiles.has(item.binFile));
+  const deduped = new Map();
+  for (const item of [...kept, ...identified]) {
+    const key = String(item.roleId || item.binFile || item.name);
+    deduped.set(key, item);
+  }
+  const accounts = [...deduped.values()];
+  saveAccounts(accounts);
+  pushLog(`角色识别完成：${accounts.length} 个角色`);
+  return { ok: true, identified: identified.length, accounts };
 }
 
 let converting = false;
@@ -147,7 +257,7 @@ async function scanBins() {
 function convertBin(binPath) {
   return new Promise((resolve) => {
     const outJson = path.join(BINS_DIR, 'tokens-' + Date.now() + '.json');
-    execFile(process.execPath, [path.join(__dirname, 'bin-tool.mjs'), binPath, '--save', outJson, '--print-token'],
+    execFile(process.execPath, [path.join(__dirname, 'bin-tool.mjs'), binPath, '--save', outJson, '--print-token', '--no-verify'],
       { timeout: 120000, windowsHide: true }, (err, stdout, stderr) => {
         const out = String(stdout || '') + String(stderr || '');
         const line = out.split('\n').find((l) => l.includes('登录成功')) || out.split('\n').find((l) => l.includes('已转换'));
@@ -158,9 +268,8 @@ function convertBin(binPath) {
         const list = loadAccounts();
         for (const it of arr) {
           if (!it || !it.token) continue;
-          let roleId = it.roleId || '';
-          try { roleId = JSON.parse(it.token).roleId || roleId; } catch (_) {}
-          const exist = list.findIndex((x) => x.roleId && String(x.roleId) === String(roleId));
+          let roleId = it.verified ? it.roleId || '' : `pending:${path.basename(binPath)}`;
+          const exist = list.findIndex((x) => x && x.binFile === path.basename(binPath));
           const rec = {
             name: it.name || '未命名',
             server: it.server || '',
@@ -214,6 +323,9 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/capture/status') {
       return j(res, 200, {
         running: capture.running,
+        startedAt: capture.startedAt ? new Date(capture.startedAt).toISOString() : '',
+        certTrusted: captureCertificateTrusted(),
+        pendingIdentity: loadAccounts().filter((item) => String(item && item.roleId || '').startsWith('pending:')).length,
         proxyPort: PROXY_PORT,
         accounts: loadAccounts(),
         log: capture.log.slice(-40),
@@ -226,6 +338,14 @@ const server = http.createServer(async (req, res) => {
       let list = [];
       try { list = JSON.parse(fs.readFileSync(path.join(BINS_DIR, 'ws-cmds.json'), 'utf8')); } catch (_) {}
       return j(res, 200, { commands: Array.isArray(list) ? list : [] });
+    }
+    if (pathname === '/api/capture/identify' && req.method === 'POST') {
+      try { return j(res, 200, await identifyPendingAccounts()); }
+      catch (error) { return j(res, 409, { ok: false, error: error.message }); }
+    }
+    if (pathname === '/api/system/install-certificate' && req.method === 'POST') {
+      try { return j(res, 200, await installCaptureCertificate()); }
+      catch (error) { return j(res, 500, { ok: false, error: error.message }); }
     }
     if (pathname === '/api/capture/launch-wechat' && req.method === 'POST') {
       return launchWeChat((result) => j(res, 200, result));
@@ -259,7 +379,9 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('ok'); return finish(200);
   }
 
-  let rel = pathname === '/' ? '/index.html' : pathname;
+  const normalizedPath = (pathname.replace(/\/+$/, '') || '/').toLowerCase();
+  const standaloneConsole = ['/admin/dashboard', '/dashboard', '/home'].includes(normalizedPath);
+  let rel = pathname === '/' ? '/index.html' : standaloneConsole ? '/console.html' : pathname;
   let file = path.join(ROOT, rel);
   if (!file.startsWith(ROOT)) { res.writeHead(403); res.end('forbidden'); return finish(403); }
 
@@ -284,9 +406,10 @@ const server = http.createServer(async (req, res) => {
   }
 
   const ext = path.extname(file).toLowerCase();
+  const dynamicRootFile = pathname === '/xyzw-inject.js' || pathname === '/xyzw-proto.js';
   const headers = {
     'Content-Type': MIME[ext] || 'application/octet-stream',
-    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+    'Cache-Control': ext === '.html' || dynamicRootFile ? 'no-cache' : 'public, max-age=3600',
     'Accept-Ranges': 'bytes',
     'Content-Length': stat.size,
   };

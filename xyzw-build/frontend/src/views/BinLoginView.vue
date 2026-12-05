@@ -1,0 +1,433 @@
+<script setup>
+import { onMounted, ref } from 'vue';
+import { normalizeToken } from '../../../xyzw-proto.js';
+import PageHeader from '../components/PageHeader.vue';
+import LogPanel from '../components/LogPanel.vue';
+import { nowTime } from '../lib/api.js';
+import { AUTH_URL, binToToken, parseBinName, verifyToken } from '../lib/binTool.js';
+import { readTokens, saveImportedAccount } from '../lib/tokens.js';
+
+const links = [
+  { href: '/', label: '← 返回主程序' },
+  { href: '/xyzw-batch.html', label: '批量工具 →' },
+  { href: '/clean-tokens.html', label: 'Token 清理' },
+];
+
+const activeTab = ref('bin');
+const dragging = ref(false);
+const fileInput = ref(null);
+const tokenInput = ref('');
+const tokenName = ref('');
+const tokenServer = ref('');
+const rows = ref([]);
+const logs = ref([]);
+const envBadge = ref('检测中…');
+const envTone = ref('');
+let logId = 0;
+
+function log(level, message, data) {
+  let extra = '';
+  if (data !== undefined) {
+    if (typeof data === 'string') {
+      extra = ` ${data}`;
+    } else {
+      try {
+        const serialized = JSON.stringify(data);
+        extra = ` ${serialized.length > 800 ? `${serialized.slice(0, 800)}…` : serialized}`;
+      } catch {
+        extra = ` ${String(data)}`;
+      }
+    }
+  }
+  logs.value.push({ id: `log-${++logId}`, time: nowTime(true), level, message: `${message}${extra}` });
+}
+
+function upsertRow(key, patch) {
+  const index = rows.value.findIndex((row) => row.key === key);
+  if (index >= 0) {
+    rows.value[index] = { ...rows.value[index], ...patch };
+    return;
+  }
+  rows.value.push({
+    key,
+    name: key,
+    server: '',
+    status: '等待',
+    detail: '',
+    token: '',
+    ...patch,
+  });
+}
+
+function pillClass(status) {
+  if (status === '成功' || status === '已保存') return 'ok';
+  if (status === '失败') return 'err';
+  return 'run';
+}
+
+async function copyToken(row) {
+  if (!row.token) return;
+  try {
+    await navigator.clipboard.writeText(row.token);
+    log('ok', 'Token 已复制到剪贴板');
+  } catch {
+    log('warn', '复制失败，请手动选择');
+  }
+}
+
+async function processBinBuffer({ filename, size, arrayBuffer }) {
+  const meta = parseBinName(filename);
+  const key = filename;
+  upsertRow(key, { name: meta.displayName, server: meta.server, status: '转换中', detail: '' });
+  log('info', `读取 ${filename} (${size} 字节)`);
+
+  try {
+    const buffer = await arrayBuffer();
+    const converted = await binToToken(buffer);
+    upsertRow(key, {
+      token: converted.token,
+      status: '验证中',
+      detail: '已换到 Token，正在连服务器…',
+    });
+    log('ok', `${filename} → Token 成功（${converted.token.length} 字符）`);
+
+    let info = null;
+    try {
+      info = await verifyToken(converted.token);
+      log('ok', `登录成功：${info.name || '(无昵称)'}${info.level ? ` Lv.${info.level}` : ''}`);
+    } catch (error) {
+      log('warn', `连接验证失败（Token 仍已保存）: ${error.message}`);
+    }
+
+    const name = meta.displayName || info?.name || filename;
+    const server = meta.server || info?.server || '';
+    await saveImportedAccount({
+      name,
+      server,
+      token: converted.token,
+      roleId: meta.roleId,
+      binBuffer: buffer,
+      onWarning: (message) => log('warn', message),
+    });
+    upsertRow(key, {
+      name,
+      server,
+      status: '成功',
+      detail: info ? `登录成功 ${info.name || ''} Lv.${info.level || '-'}` : '已保存（连接未验证）',
+    });
+    log('ok', `${name} 已写入账号列表`);
+  } catch (error) {
+    upsertRow(key, { status: '失败', detail: error.message });
+    log('error', `${filename} 失败: ${error.message}`);
+  }
+}
+
+async function handleFiles(files) {
+  for (const file of files) {
+    await processBinBuffer({
+      filename: file.name,
+      size: file.size,
+      arrayBuffer: () => file.arrayBuffer(),
+    });
+  }
+}
+
+function chooseFiles() {
+  fileInput.value?.click();
+}
+
+async function onFileChange(event) {
+  const input = event.target;
+  await handleFiles(Array.from(input.files || []));
+  input.value = '';
+}
+
+function onDragOver() {
+  dragging.value = true;
+}
+
+function onDragLeave() {
+  dragging.value = false;
+}
+
+async function onDrop(event) {
+  dragging.value = false;
+  await handleFiles(Array.from(event.dataTransfer?.files || []));
+}
+
+async function handleToken() {
+  const raw = tokenInput.value.trim();
+  if (!raw) {
+    log('warn', '请先粘贴 Token');
+    return;
+  }
+  const token = normalizeToken(raw);
+  if (!token || token.length < 10) {
+    log('error', 'Token 看起来不合法');
+    return;
+  }
+
+  const name = tokenName.value.trim() || `Token_${new Date().toLocaleString('zh-CN').replace(/[/:\s]/g, '')}`;
+  const server = tokenServer.value.trim();
+  const key = `token:${name}`;
+  upsertRow(key, { name, server, status: '验证中', detail: '正在连服务器…' });
+
+  let info = null;
+  try {
+    info = await verifyToken(token);
+    log('ok', `登录成功：${info.name || '(无昵称)'}${info.level ? ` Lv.${info.level}` : ''}`);
+  } catch (error) {
+    log('warn', `连接验证失败: ${error.message}`);
+  }
+
+  try {
+    await saveImportedAccount({
+      name,
+      server: server || info?.server || '',
+      token,
+      roleId: '',
+      binBuffer: null,
+      onWarning: (message) => log('warn', message),
+    });
+    upsertRow(key, {
+      token,
+      status: info ? '成功' : '已保存',
+      detail: info ? `登录成功 ${info.name || ''} Lv.${info.level || '-'}` : '已保存（未验证）',
+    });
+    log('ok', `${name} 已写入账号列表`);
+  } catch (error) {
+    upsertRow(key, { status: '失败', detail: error.message });
+    log('error', `保存失败: ${error.message}`);
+  }
+}
+
+async function checkEnvironment() {
+  const isHttp = location.protocol === 'http:' || location.protocol === 'https:';
+  const hasIndexedDb = typeof indexedDB !== 'undefined';
+  if (!isHttp) {
+    envBadge.value = '⚠ 请用 http:// 打开（file:// 存不进账号）';
+    envTone.value = 'warn';
+    return;
+  }
+
+  envBadge.value = `同源 ${location.origin} · IndexedDB ${hasIndexedDb ? '可用' : '不可用'}`;
+  envTone.value = hasIndexedDb ? 'ok' : 'warn';
+  try {
+    const response = await fetch(AUTH_URL, {
+      method: 'OPTIONS',
+      headers: {
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'content-type',
+      },
+    });
+    const allow = response.headers.get('access-control-allow-origin');
+    if (allow) log('ok', `authuser 允许跨域：${allow}`);
+    else log('warn', 'authuser 未返回 CORS 头，浏览器直连可能被拦；可用 node bin-tool.mjs 兜底');
+  } catch {
+    log('warn', 'CORS 预检失败，浏览器直连可能被拦；可用 node bin-tool.mjs 兜底');
+  }
+}
+
+function reloadSaved() {
+  const list = readTokens();
+  rows.value = list.map((token, index) => ({
+    key: `saved:${index}`,
+    name: token.name || '未命名',
+    server: token.server || '',
+    status: '已保存',
+    detail: `${(token.token || '').slice(0, 24)}…`,
+    token: token.token || '',
+  }));
+  log('info', `已保存账号 ${rows.value.length} 个`);
+}
+
+async function importTokenUrl(tokenUrl) {
+  log('info', `检测到 ?token= 参数，自动导入: ${tokenUrl}`);
+  try {
+    const response = await fetch(tokenUrl);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const raw = await response.json();
+    const list = Array.isArray(raw) ? raw : [raw];
+    for (const item of list) {
+      const token = typeof item === 'string' ? normalizeToken(item) : item.token || normalizeToken(item);
+      if (!token) continue;
+      const name = item.name || '导入账号';
+      const key = `token:${name}`;
+      upsertRow(key, { name, server: item.server || '', status: '验证中', detail: '正在连服务器…' });
+      let info = null;
+      try {
+        info = await verifyToken(token);
+        log('ok', `登录成功：${info.name || '(无昵称)'}${info.level ? ` Lv.${info.level}` : ''}`);
+      } catch (error) {
+        log('warn', `连接验证失败: ${error.message}`);
+      }
+      await saveImportedAccount({
+        name,
+        server: item.server || info?.server || '',
+        token,
+        roleId: item.roleId || '',
+        binBuffer: null,
+        onWarning: (message) => log('warn', message),
+      });
+      upsertRow(key, {
+        token,
+        status: info ? '成功' : '已保存',
+        detail: info ? `登录成功 ${info.name || ''} Lv.${info.level || '-'}` : '已保存（未验证）',
+      });
+      log('ok', `${name} 已写入账号列表`);
+      try {
+        fetch(`/_bins/saved?name=${encodeURIComponent(name)}&lv=${encodeURIComponent(info?.level || '')}`, {
+          cache: 'no-store',
+        });
+      } catch {
+        // Receipt logging is best effort.
+      }
+    }
+  } catch (error) {
+    log('error', `自动导入失败: ${error.message}`);
+  }
+}
+
+async function importBinUrl(binUrl) {
+  log('info', `检测到 ?bin= 参数，自动导入：${binUrl}`);
+  try {
+    const response = await fetch(binUrl);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const buffer = await response.arrayBuffer();
+    if (!buffer.byteLength) throw new Error('bin 文件是 0 字节（抓包抓空了）');
+    const filename = decodeURIComponent(binUrl.split('/').pop() || 'captured.bin');
+    await processBinBuffer({ filename, size: buffer.byteLength, arrayBuffer: async () => buffer });
+  } catch (error) {
+    log('error', `自动导入失败: ${error.message}`);
+  }
+}
+
+async function runQueryImport() {
+  const params = new URLSearchParams(location.search);
+  const tokenUrl = params.get('token');
+  if (tokenUrl) {
+    await importTokenUrl(tokenUrl);
+    return;
+  }
+  const binUrl = params.get('bin');
+  if (binUrl) await importBinUrl(binUrl);
+}
+
+onMounted(() => {
+  checkEnvironment();
+  log('info', '选择或拖入 bin 文件即可自动换 Token、验证登录并写入账号列表');
+  runQueryImport();
+});
+</script>
+
+<template>
+  <main class="page">
+    <PageHeader
+      title="bin → Token → 登录账号"
+      subtitle="把 bin 文件换成 Token，验证连接成功并写入主程序账号列表"
+      :links="links"
+      :badge="envBadge"
+      :badge-tone="envTone"
+    />
+
+    <section class="card">
+      <div class="tabs" role="tablist" aria-label="导入方式">
+        <button
+          class="tab-button"
+          :class="{ active: activeTab === 'bin' }"
+          role="tab"
+          :aria-selected="activeTab === 'bin'"
+          @click="activeTab = 'bin'"
+        >
+          ① 我有 bin 文件
+        </button>
+        <button
+          class="tab-button"
+          :class="{ active: activeTab === 'token' }"
+          role="tab"
+          :aria-selected="activeTab === 'token'"
+          @click="activeTab = 'token'"
+        >
+          ② 我只有 Token
+        </button>
+      </div>
+
+      <div v-if="activeTab === 'bin'" role="tabpanel">
+        <input
+          ref="fileInput"
+          class="invisible-input"
+          type="file"
+          multiple
+          hidden
+          accept=".bin,application/octet-stream"
+          @change="onFileChange"
+        />
+        <button
+          type="button"
+          class="dropzone"
+          :class="{ dragging }"
+          @click="chooseFiles"
+          @dragenter.prevent="onDragOver"
+          @dragover.prevent="onDragOver"
+          @dragleave.prevent="onDragLeave"
+          @drop.prevent="onDrop"
+        >
+          <span class="dropzone-title">把 bin 文件拖到这里，或点击选择</span>
+          支持多选；文件名格式
+          <span class="dropzone-code">bin-&lt;服名&gt;服-&lt;0|1|2&gt;-&lt;roleId&gt;-&lt;角色名&gt;.bin</span><br />
+          文件名不规范也能用，稍后可手动改角色名
+        </button>
+        <div class="hint mt8">
+          没有 bin？bin 就是游戏客户端登录时发给 <code>POST /login/authuser</code> 的原始请求体，
+          必须在已登录的客户端上抓包拿到，安装包里没有（详见 <code>抓包与登录说明.md</code>）。
+        </div>
+      </div>
+
+      <div v-else role="tabpanel">
+        <label class="field mb12">
+          <span class="field-label">粘贴 Token（JSON / base64 / 纯字符串都行）</span>
+          <textarea v-model="tokenInput" placeholder='例如 {&quot;token&quot;:&quot;...&quot;} 或直接粘贴一长串 token'></textarea>
+        </label>
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">角色名（可留空自动生成）</span>
+            <input v-model="tokenName" type="text" placeholder="例如 主号" />
+          </label>
+          <label class="field">
+            <span class="field-label">服务器（可留空）</span>
+            <input v-model="tokenServer" type="text" placeholder="例如 101服" />
+          </label>
+          <button class="primary" @click="handleToken">验证并保存</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 class="card-heading"><span class="dot"></span>处理结果</h2>
+      <div v-if="!rows.length" class="hint">还没有任务</div>
+      <div v-else class="table-scroll">
+        <table>
+          <thead><tr><th>角色</th><th>服务器</th><th>状态</th><th>详情</th><th>Token</th></tr></thead>
+          <tbody>
+            <tr v-for="row in rows" :key="row.key">
+              <td>{{ row.name }}</td>
+              <td>{{ row.server || '-' }}</td>
+              <td><span class="pill" :class="pillClass(row.status)">{{ row.status }}</span></td>
+              <td class="hint" style="max-width: 320px">{{ row.detail || '' }}</td>
+              <td><button class="small" :disabled="!row.token" @click="copyToken(row)">复制</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="button-row mt12 no-margin">
+        <a class="nav-link" href="/">打开主程序 Token 管理 →</a>
+        <button @click="reloadSaved">重新读取已保存账号</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 class="card-heading"><span class="dot"></span>日志</h2>
+      <LogPanel :entries="logs" :show-time="true" />
+    </section>
+  </main>
+</template>

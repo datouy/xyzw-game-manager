@@ -1,129 +1,17 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>XYZW · bin 转 Token 并登录</title>
-<link rel="icon" type="image/svg+xml" href="/vite.svg" />
-<style>
-  :root{--bg:#0f1420;--card:#1a2334;--line:#2a3550;--text:#e6ecf7;--sub:#8fa0bd;
-        --pri:#5b8cff;--ok:#33d69f;--warn:#ffb020;--err:#ff5d6c}
-  *{box-sizing:border-box;margin:0;padding:0}
-  body{font-family:'PingFang SC','Microsoft YaHei',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
-       background:radial-gradient(1200px 600px at 10% -10%,#1b2b52 0%,transparent 60%),
-                  radial-gradient(900px 500px at 100% 0%,#2a1c44 0%,transparent 55%),var(--bg);
-       color:var(--text);min-height:100vh;padding:18px 18px 40px}
-  a{color:var(--pri);text-decoration:none}
-  header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:16px}
-  .logo{width:38px;height:38px;border-radius:11px;background:linear-gradient(135deg,#5b8cff,#a06bff);
-        display:flex;align-items:center;justify-content:center;font-weight:800;font-size:17px}
-  h1{font-size:19px}
-  .sub{color:var(--sub);font-size:12.5px;margin-top:3px}
-  .spacer{flex:1}
-  .badge{font-size:12px;color:var(--sub);border:1px solid var(--line);padding:5px 10px;border-radius:999px;background:#131a29}
-  .card{background:linear-gradient(180deg,var(--card),#161e2e);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:16px}
-  .card h2{font-size:13.5px;font-weight:700;color:#cfe0ff;margin-bottom:12px;display:flex;gap:8px;align-items:center}
-  .card h2 .dot{width:7px;height:7px;border-radius:50%;background:var(--pri)}
-  .tabs{display:flex;gap:8px;margin-bottom:12px}
-  .tab{padding:7px 14px;border-radius:9px;border:1px solid var(--line);background:#141c2b;cursor:pointer;font-size:12.5px}
-  .tab.on{border-color:var(--pri);background:#182746;color:#cfe0ff;font-weight:600}
-  .drop{border:2px dashed #33415f;border-radius:14px;padding:34px 18px;text-align:center;color:var(--sub);
-        cursor:pointer;transition:.18s;background:#121a29}
-  .drop:hover,.drop.over{border-color:var(--pri);background:#16203a;color:#cfe0ff}
-  .drop b{color:#cfe0ff;font-size:14px;display:block;margin-bottom:6px}
-  .drop .k{font-family:ui-monospace,monospace;font-size:11.5px;background:#101827;border:1px solid var(--line);
-           border-radius:5px;padding:1px 5px}
-  button{font-family:inherit;cursor:pointer;border:1px solid var(--line);background:#1c2638;color:var(--text);
-         padding:8px 13px;border-radius:10px;font-size:12.5px;transition:.15s}
-  button:hover{border-color:#3f568a;background:#22304a}
-  button:disabled{opacity:.45;cursor:not-allowed}
-  button.pri{background:linear-gradient(135deg,#4d7dff,#7a5bff);border:none;font-weight:700}
-  input[type=text],textarea{font-family:inherit;font-size:12.5px;color:var(--text);background:#101827;
-      border:1px solid var(--line);border-radius:9px;padding:9px 11px;outline:none;width:100%}
-  input:focus,textarea:focus{border-color:var(--pri)}
-  textarea{min-height:96px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;resize:vertical}
-  label.f{display:flex;flex-direction:column;gap:6px;font-size:11.5px;color:var(--sub);margin-bottom:10px}
-  table{width:100%;border-collapse:collapse;font-size:12px}
-  th,td{padding:8px;text-align:left;border-bottom:1px solid #212c42;vertical-align:middle}
-  th{color:var(--sub);font-weight:600;font-size:11.5px}
-  .pill{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);white-space:nowrap}
-  .pill.ok{color:#7cf0c4;border-color:#1f6b4f;background:#123024}
-  .pill.err{color:#ff8b96;border-color:#6b1f28;background:#2e1216}
-  .pill.run{color:#ffcc55;border-color:#6b551f;background:#2e2712}
-  .log{height:200px;overflow:auto;background:#0c121e;border:1px solid var(--line);border-radius:12px;padding:10px;
-       font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;line-height:1.65}
-  .log .row{display:flex;gap:8px;white-space:pre-wrap;word-break:break-word}
-  .log .ts{color:#4d5c78}
-  .log .ok .msg{color:#6ff0bd}.log .warn .msg{color:#ffcc55}.log .error .msg{color:#ff7b88}.log .info .msg{color:#c9d6ee}
-  .hint{font-size:11.5px;color:var(--sub);line-height:1.75}
-  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-  .mt8{margin-top:8px}.mt12{margin-top:12px}
-  .kbd{font-family:ui-monospace,monospace;background:#101827;border:1px solid var(--line);border-radius:5px;padding:1px 5px;font-size:11px}
-  code{font-family:ui-monospace,monospace;font-size:11.5px;color:#9fc0ff}
-</style>
-</head>
-<body>
-<header>
-  <div class="logo">XY</div>
-  <div>
-    <h1>bin → Token → 登录账号</h1>
-    <div class="sub">把 bin 文件换成 Token，验证连接成功并写入主程序账号列表</div>
-  </div>
-  <div class="spacer"></div>
-  <span class="badge" id="envBadge">检测中…</span>
-  <a class="badge" href="/">← 返回主程序</a>
-  <a class="badge" href="/xyzw-batch.html">批量工具 →</a>
-</header>
-
-<div class="card">
-  <div class="tabs">
-    <div class="tab on" data-tab="bin">① 我有 bin 文件</div>
-    <div class="tab" data-tab="token">② 我只有 Token</div>
-  </div>
-
-  <div id="pane-bin">
-    <div class="drop" id="drop">
-      <b>把 bin 文件拖到这里，或点击选择</b>
-      支持多选；文件名格式 <span class="k">bin-&lt;服名&gt;服-&lt;0|1|2&gt;-&lt;roleId&gt;-&lt;角色名&gt;.bin</span><br>
-      文件名不规范也能用，稍后可手动改角色名
-      <input type="file" id="file" multiple accept=".bin,application/octet-stream" style="display:none">
-    </div>
-    <div class="hint mt8">
-      没有 bin？bin 就是游戏客户端登录时发给 <code>POST /login/authuser</code> 的原始请求体，
-      必须在**已登录的客户端**上抓包拿到，安装包里没有（详见 <code>抓包与登录说明.md</code>）。
-    </div>
-  </div>
-
-  <div id="pane-token" style="display:none">
-    <label class="f">粘贴 Token（JSON / base64 / 纯字符串都行）
-      <textarea id="tokenInput" placeholder='例如 {"token":"..."} 或直接粘贴一长串 token'></textarea>
-    </label>
-    <div class="row">
-      <label class="f" style="flex:1;margin:0">角色名（可留空自动生成）
-        <input type="text" id="tokenName" placeholder="例如 主号">
-      </label>
-      <label class="f" style="flex:1;margin:0">服务器（可留空）
-        <input type="text" id="tokenServer" placeholder="例如 101服">
-      </label>
-      <button class="pri" id="btnTokenSave" style="margin-top:16px">验证并保存</button>
-    </div>
-  </div>
-</div>
-
-<div class="card">
-  <h2><span class="dot"></span>处理结果</h2>
-  <div id="results"><div class="hint">还没有任务</div></div>
-  <div class="row mt12">
-    <button id="btnOpenApp">打开主程序 Token 管理 →</button>
-    <button id="btnReload">重新读取已保存账号</button>
-  </div>
-</div>
-
-<div class="card">
-  <h2><span class="dot"></span>日志</h2>
-  <div class="log" id="log"></div>
-</div>
-
-<script type="module" src="./bin-login.js"></script>
-</body>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f1420" />
+    <title>XYZW · bin 转 Token 并登录</title>
+    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <script type="module" crossorigin src="/assets/vue-binLogin-C1tsP8UU.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/vue-styles-D1xn-96R.js">
+    <link rel="modulepreload" crossorigin href="/assets/vue-xyzw-proto-CwEEr-aw.js">
+    <link rel="stylesheet" crossorigin href="/assets/vue-styles-BIXFZcOD.css">
+  </head>
+  <body>
+    <div id="app"></div>
+  </body>
 </html>

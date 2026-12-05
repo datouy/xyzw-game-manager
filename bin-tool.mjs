@@ -18,7 +18,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import https from 'node:https';
+import { createRequire } from 'node:module';
 import { BON, decryptAny, Agent, CLIENT_VERSION } from './xyzw-build/xyzw-proto.js';
+
+if (typeof globalThis.WebSocket === 'undefined') {
+  const requireFromFrontend = createRequire(new URL('./xyzw-build/package.json', import.meta.url));
+  globalThis.WebSocket = requireFromFrontend('ws');
+}
 
 const DEFAULT_URL = 'https://xxz-xyzw.hortorgames.com/login/authuser?_seq=1';
 
@@ -128,7 +134,13 @@ async function verify(token) {
     if (r.error) throw new Error('服务端: ' + r.error);
     const b = r.body || {};
     const role = b.role || b;
-    return { name: role.name || role.roleName || '', level: role.level || role.lv || '', raw: b };
+    return {
+      name: role.name || role.roleName || '',
+      roleId: role.roleId || role.id || '',
+      level: role.level || role.lv || '',
+      server: role.serverName || role.server || '',
+      raw: b,
+    };
   } finally { agent.close(); }
 }
 
@@ -151,12 +163,14 @@ async function verify(token) {
       const { token } = await binToToken(buf);
       let note = `token ${token.length} 字符`;
       let status = '已转换';
-      let roleName = '', serverName = '', roleId = meta.roleId, level = '';
+      let roleName = '', serverName = '', roleId = meta.roleId, level = '', verified = false;
       if (flags.verify) {
         try {
           const info = await verify(token);
+          verified = true;
           status = '登录成功';
           roleName = info.name || '';
+          roleId = String(info.roleId || roleId || '');
           serverName = info.server || '';
           level = info.level || '';
           note = `${roleName || '(无昵称)'} Lv.${level || '-'}${serverName ? ' @' + serverName : ''}`;
@@ -167,7 +181,7 @@ async function verify(token) {
       }
       if (!roleId) { try { roleId = String(JSON.parse(token).roleId || ''); } catch (_) {} }
       ok++;
-      out.push({ name: roleName || meta.name, server: serverName || meta.server, roleId, level, token });
+      out.push({ name: roleName || meta.name, server: serverName || meta.server, roleId, level, verified, token });
       console.log(`${pad(path.basename(f), 34)}${pad(meta.name, 16)}${pad(status, 10)}${note}`);
       if (flags.printToken) console.log('  token: ' + token);
     } catch (e) {
