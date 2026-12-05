@@ -1,0 +1,67 @@
+{
+  "name": "@datouy/xyzw-game-manager",
+  "version": "1.0.0",
+  "description": "本地运行的咸鱼之王多账号管理控制台，支持抓号、Token 管理、日常自动化、俱乐部、咸鱼塔、功法、挂机加钟与盐罐守护。",
+  "type": "module",
+  "license": "UNLICENSED",
+  "private": false,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/datouy/xyzw-game-manager.git"
+  },
+  "homepage": "https://github.com/datouy/xyzw-game-manager/tree/feat/ui-redesign",
+  "bugs": {
+    "url": "https://github.com/datouy/xyzw-game-manager/issues"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com",
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "xyzw-game-manager": "serve.mjs"
+  },
+  "scripts": {
+    "start": "node serve.mjs --port 8123",
+    "build": "npm --prefix xyzw-build run build",
+    "pack:dry": "npm pack --dry-run"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.4",
+    "vite": "^6.4.4",
+    "vue": "^3.5.22",
+    "vue-router": "^4.6.3"
+  },
+  "files": [
+    "README.md",
+    "serve.mjs",
+    "bin-tool.mjs",
+    "salt-daemon.mjs",
+    "启动服务.bat",
+    "启动盐罐守护.bat",
+    "_capture/capture-proxy.mjs",
+    "_capture/enable-proxy.ps1",
+    "_capture/disable-proxy.ps1",
+    "_capture/make-certs.ps1",
+    "_capture/uninstall-certs.ps1",
+    "xyzw-build/*.html",
+    "xyzw-build/*.js",
+    "xyzw-build/*.mjs",
+    "xyzw-build/*.json",
+    "xyzw-build/*.png",
+    "xyzw-build/*.svg",
+    "xyzw-build/*.JPG",
+    "xyzw-build/assets",
+    "xyzw-build/box",
+    "xyzw-build/fish",
+    "xyzw-build/frontend",
+    "xyzw-build/icons",
+    "xyzw-build/scripts",
+    "xyzw-build/team"
+  ]
+}

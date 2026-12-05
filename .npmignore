@@ -1,0 +1,14 @@
+_capture/accounts.json
+_capture/bins/
+_capture/testbins/
+_capture/*.cer
+_capture/*.pfx
+xyzw-build/_bins/
+xyzw-build/node_modules/
+xyzw-build/.vue-dist/
+logs/
+*.log
+*.bin
+*.dmp
+*.md
+!README.md

@@ -73,6 +73,15 @@ flowchart LR
 
 ## 快速启动
 
+GitHub Packages 安装方式：
+
+```powershell
+npm install @datouy/xyzw-game-manager --registry=https://npm.pkg.github.com
+npx xyzw-game-manager --port 8123
+```
+
+安装 GitHub Package 时，npm 需要具有 `read:packages` 权限的 GitHub Token。也可以直接克隆仓库使用下方源码启动方式。
+
 1. 安装前端依赖并构建：
 
 ```powershell
