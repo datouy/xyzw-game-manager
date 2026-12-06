@@ -1,6 +1,6 @@
 {
   "name": "@datouy/xyzw-game-manager",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "本地运行的咸鱼之王多账号管理控制台，支持抓号、Token 管理、日常与月度活动自动化、俱乐部、咸鱼塔、功法、挂机加钟与盐罐守护。",
   "type": "module",
   "license": "UNLICENSED",
@@ -26,6 +26,7 @@
   "scripts": {
     "start": "node serve.mjs --port 8123",
     "build": "npm --prefix xyzw-build run build",
+    "package:exe": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\build-exe.ps1",
     "pack:dry": "npm pack --dry-run"
   },
   "dependencies": {

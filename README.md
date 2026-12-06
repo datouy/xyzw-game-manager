@@ -6,14 +6,25 @@
 
 ## 下载与安装
 
-前往 [Releases](https://github.com/datouy/xyzw-game-manager/releases/latest) 下载最新版 Windows 便携包。
+前往 [Releases](https://github.com/datouy/xyzw-game-manager/releases/latest) 下载最新版。推荐使用单文件 EXE。
 
-1. 下载并完整解压 `xyzw-game-manager-v1.1.0-windows.zip`。
+### 单文件 EXE（推荐）
+
+1. 下载 `xyzw-game-manager-v1.1.1-windows.exe`。
+2. 双击运行。
+3. 等待本地服务启动，浏览器会自动打开控制台。
+4. 关闭程序窗口即可停止服务。
+
+EXE 首次运行会自动准备程序文件，后续启动会直接复用。角色、Token 和配置会保留在本机。
+
+### Windows 便携 ZIP
+
+1. 下载并完整解压 `xyzw-game-manager-v1.1.1-windows.zip`。
 2. 双击 `启动服务.bat`。
 3. 浏览器会自动打开 `http://127.0.0.1:8123/`。
 4. 关闭启动窗口即可停止本地服务。
 
-便携包已内置运行环境，不需要另外安装 Node.js。
+EXE 和 ZIP 均已内置运行环境，不需要另外安装 Node.js。
 
 系统要求：Windows 10 / 11。
 
@@ -107,6 +118,16 @@
 
 进入个人设置，卸载本机安全证书。停止抓号时程序会尝试恢复系统代理；如果网络仍异常，请检查 Windows 代理设置。
 
+### 如何单独启动盐罐守护
+
+在命令提示符中运行：
+
+```powershell
+.\xyzw-game-manager-v1.1.1-windows.exe --salt-daemon
+```
+
+也可以继续附加 `--interval`、`--threshold`、`--once` 或 `--dry` 等守护参数。
+
 ## 数据与隐私
 
 - Token、角色信息和任务数据只保存在当前电脑。
@@ -115,6 +136,12 @@
 - 分享截图、日志或数据文件前，请检查其中是否包含角色 ID、Token、Cookie 或证书私钥。
 
 ## 更新记录
+
+### v1.1.1
+
+- 新增单文件 Windows EXE，内置完整程序和运行环境。
+- 支持控制台、盐罐守护和 bin 工具的统一启动入口。
+- 继续提供传统 Windows 便携 ZIP。
 
 ### v1.1.0
 
