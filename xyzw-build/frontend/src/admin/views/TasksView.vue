@@ -22,18 +22,35 @@ import {
   runChallengeActions,
   runDailyMaintenance,
   runDailyPlan,
+  runEvotower,
   runHangupWithHelpers,
   runLegionDaily,
-  runTowers,
+  runTower,
   withRole,
 } from '../lib/game.js';
 
 const route = useRoute();
 const { accounts } = useAccounts();
-const allowedTasks = ['renew', 'daily', 'blackmarket', 'benefits', 'challenges', 'club', 'towers', 'maintenance', 'hangup', 'arena', 'test'];
+const TASK_TYPES = [
+  { key: 'renew', label: '盐罐机器人续期', description: '读取盐罐状态，接近到期时续期。' },
+  { key: 'daily', label: '自定义每日任务', description: '按下方勾选的项目和数量执行日常任务。' },
+  { key: 'blackmarket', label: '黑市自助购买', description: '按下方启用的价格或折扣规则购买。' },
+  { key: 'benefits', label: '日常补全与领取', description: '执行下方勾选的签到、领取和免费挑战。' },
+  { key: 'challenges', label: '每日挑战与限时活动', description: '执行下方勾选的 BOSS、竞技场、扫荡等活动。' },
+  { key: 'club', label: '俱乐部日常', description: '俱乐部签到并补齐最多 2 次免费 BOSS。' },
+  { key: 'normal-tower', label: '咸将塔', description: '普通模式，消耗普通塔体力。' },
+  { key: 'evo-tower', label: '怪异咸将塔', description: '周常模式，未开放时自动跳过。' },
+  { key: 'maintenance', label: '功法 / 挂机加钟 / 盐罐重置', description: '一次完成三项日常维护。' },
+  { key: 'hangup', label: '领取挂机奖励', description: '领取挂机收益并补到 4 位好友加钟。' },
+  { key: 'arena', label: '竞技场 3 场', description: '自动选择目标并完成 3 场挑战。' },
+  { key: 'test', label: '测试角色连接', description: '只连接并读取角色信息。' },
+];
+const allowedTasks = TASK_TYPES.map((item) => item.key);
+const requestedTask = String(route.query.task || '').replaceAll('_', '-');
+const requestedTasks = requestedTask === 'towers' ? ['normal-tower', 'evo-tower'] : [requestedTask];
 const selected = ref([]);
 const running = ref(false);
-const task = ref(allowedTasks.includes(String(route.query.task || '')) ? String(route.query.task) : 'renew');
+const selectedTaskTypes = ref(requestedTasks.every((key) => allowedTasks.includes(key)) ? requestedTasks : ['renew']);
 const results = reactive([]);
 const logs = ref([]);
 const dailyMode = ref('fill');
@@ -41,7 +58,7 @@ const selectedDaily = ref([]);
 const dailyCounts = reactive(Object.fromEntries(DAILY_TASKS.map((item) => [item.id, item.defaultQuantity || 1])));
 const dailySnapshots = reactive({});
 const dailyLoading = ref(false);
-const claimRewards = ref(true);
+const claimRewards = ref(false);
 const BLACK_MARKET_STORAGE_KEY = 'xyzwBlackMarketConfigV1';
 const blackMarketConfig = reactive(loadBlackMarketConfig());
 const blackMarketSnapshots = reactive({});
@@ -54,13 +71,21 @@ const selectedAccounts = computed(() => {
 });
 
 const canRun = computed(() => {
-  if (!selected.value.length || running.value) return false;
-  if (task.value === 'daily') return selectedDaily.value.length > 0;
-  if (task.value === 'blackmarket') return enabledBlackMarketRuleCount.value > 0;
-  if (task.value === 'benefits') return enabledBenefitCount.value > 0;
-  if (task.value === 'challenges') return enabledChallengeCount.value > 0;
+  if (!selected.value.length || !selectedTaskTypes.value.length || running.value) return false;
+  if (isTaskSelected('daily') && !selectedDaily.value.length) return false;
+  if (isTaskSelected('blackmarket') && !enabledBlackMarketRuleCount.value) return false;
+  if (isTaskSelected('benefits') && !enabledBenefitCount.value) return false;
+  if (isTaskSelected('challenges') && !enabledChallengeCount.value) return false;
   return true;
 });
+
+const selectedTaskLabels = computed(() => {
+  return TASK_TYPES.filter((item) => selectedTaskTypes.value.includes(item.key)).map((item) => item.label);
+});
+
+function isTaskSelected(key) {
+  return selectedTaskTypes.value.includes(key);
+}
 
 const enabledBlackMarketRuleCount = computed(() => {
   return BLACK_MARKET_GOODS.filter((goods) => blackMarketConfig.rules[goods.id]?.enabled).length;
@@ -288,7 +313,7 @@ async function executeBenefits(account, agent, role) {
   for (const item of report.items.filter((entry) => !entry.ok)) {
     log('warn', `${account.name} · ${item.label}：${item.message}`);
   }
-  return { status: report.status, detail: report.detail };
+  return { status: report.status, detail: report.detail, role: report.role };
 }
 
 async function executeChallenges(account, agent, role) {
@@ -296,7 +321,7 @@ async function executeChallenges(account, agent, role) {
   for (const item of report.items.filter((entry) => !entry.ok)) {
     log('warn', `${account.name} · ${item.label}：${item.message}`);
   }
-  return { status: report.status, detail: report.detail };
+  return { status: report.status, detail: report.detail, role: report.role };
 }
 
 async function executeClub(account, agent, role) {
@@ -304,15 +329,19 @@ async function executeClub(account, agent, role) {
   for (const item of report.items.filter((entry) => !entry.ok)) {
     log('warn', `${account.name} · ${item.label}：${item.message}`);
   }
-  return { status: report.status, detail: report.detail };
+  return { status: report.status, detail: report.detail, role: report.role };
 }
 
-async function executeTowers(account, agent, role) {
-  const report = await runTowers(agent, role);
-  for (const item of report.items.filter((entry) => !entry.ok)) {
-    log('warn', `${account.name} · ${item.label}：${item.message}`);
-  }
-  return { status: report.status, detail: report.detail };
+async function executeNormalTower(account, agent, role) {
+  const climbed = await runTower(agent, role);
+  log('ok', `${account.name} · 咸将塔：完成 ${climbed} 次`);
+  return { status: '成功', detail: `咸将塔完成 ${climbed} 次` };
+}
+
+async function executeEvoTower(account, agent) {
+  const result = await runEvotower(agent);
+  log(result.ok ? 'ok' : 'warn', `${account.name} · 怪异咸将塔：${result.message}`);
+  return { status: result.ok ? '成功' : '部分完成', detail: result.message };
 }
 
 async function executeMaintenance(account, agent, role) {
@@ -320,7 +349,7 @@ async function executeMaintenance(account, agent, role) {
   for (const item of report.items.filter((entry) => !entry.ok)) {
     log('warn', `${account.name} · ${item.label}：${item.message}`);
   }
-  return { status: report.status, detail: report.detail };
+  return { status: report.status, detail: report.detail, role: report.role };
 }
 
 async function loadDailyProgress() {
@@ -369,51 +398,92 @@ async function executeDaily(account, agent, role) {
   for (const item of report.items.filter((entry) => !entry.ok)) {
     log('warn', `${account.name} · ${item.label}：${item.message}`);
   }
-  return { status: report.status, detail: report.detail };
+  return { status: report.status, detail: report.detail, role: report.role };
+}
+
+async function executeTask(taskKey, account, agent, role) {
+  if (taskKey === 'renew') {
+    const result = await renewSalt(agent, role);
+    return {
+      status: '成功',
+      detail: result.skipped ? `剩余 ${formatDuration(result.remain)}，无需续期` : '盐罐已续期',
+    };
+  }
+  if (taskKey === 'daily') return executeDaily(account, agent, role);
+  if (taskKey === 'blackmarket') return executeBlackMarket(account, agent);
+  if (taskKey === 'benefits') return executeBenefits(account, agent, role);
+  if (taskKey === 'challenges') return executeChallenges(account, agent, role);
+  if (taskKey === 'club') return executeClub(account, agent, role);
+  if (taskKey === 'normal-tower') return executeNormalTower(account, agent, role);
+  if (taskKey === 'evo-tower') return executeEvoTower(account, agent);
+  if (taskKey === 'maintenance') return executeMaintenance(account, agent, role);
+  if (taskKey === 'hangup') {
+    const result = await runHangupWithHelpers(agent, role);
+    return { status: result.ok ? '成功' : '部分完成', detail: result.message, role: result.role };
+  }
+  if (taskKey === 'arena') {
+    const count = await runArena(agent, 3);
+    return { status: count === 3 ? '成功' : '部分完成', detail: `竞技场完成 ${count}/3 场` };
+  }
+  return { status: '成功', detail: `角色连接正常${role.name ? ` · ${role.name}` : ''}` };
 }
 
 async function execute(account) {
-  await updateResult(account, { status: '执行中', detail: task.value === 'daily' ? `日常任务 ${selectedDaily.value.length} 项` : task.value });
+  const tasks = TASK_TYPES.filter((item) => selectedTaskTypes.value.includes(item.key));
+  await updateResult(account, { status: '执行中', detail: `准备执行 ${tasks.length} 项任务` });
   try {
-    const outcome = await withRole(account, async (agent, role) => {
-      if (task.value === 'renew') {
-        const result = await renewSalt(agent, role);
-        return {
-          status: '成功',
-          detail: result.skipped ? `剩余 ${formatDuration(result.remain)}，无需续期` : '盐罐已续期',
-        };
+    const outcome = await withRole(account, async (agent, initialRole) => {
+      let role = initialRole;
+      const completed = [];
+      let failed = 0;
+
+      for (let index = 0; index < tasks.length; index += 1) {
+        const definition = tasks[index];
+        await updateResult(account, {
+          status: '执行中',
+          detail: `第 ${index + 1}/${tasks.length} 项 · ${definition.label}`,
+        });
+        log('info', `${account.name} · 开始 ${definition.label}（${index + 1}/${tasks.length}）`);
+        try {
+          const result = await executeTask(definition.key, account, agent, role);
+          completed.push(`${definition.label}：${result.detail}`);
+          if (result.role) role = result.role;
+          if (result.status !== '成功') failed += 1;
+          log(result.status === '成功' ? 'ok' : 'warn', `${account.name} · ${definition.label}：${result.detail}`);
+        } catch (error) {
+          if (error?.safetyStop) throw error;
+          failed += 1;
+          completed.push(`${definition.label}：失败，${error.message}`);
+          log('err', `${account.name} · ${definition.label}：${error.message}`);
+        }
       }
-      if (task.value === 'daily') return executeDaily(account, agent, role);
-      if (task.value === 'blackmarket') return executeBlackMarket(account, agent);
-      if (task.value === 'benefits') return executeBenefits(account, agent, role);
-      if (task.value === 'challenges') return executeChallenges(account, agent, role);
-      if (task.value === 'club') return executeClub(account, agent, role);
-      if (task.value === 'towers') return executeTowers(account, agent, role);
-      if (task.value === 'maintenance') return executeMaintenance(account, agent, role);
-      if (task.value === 'hangup') {
-        const result = await runHangupWithHelpers(agent, role);
-        return { status: result.ok ? '成功' : '部分完成', detail: result.message };
-      }
-      if (task.value === 'arena') {
-        const count = await runArena(agent, 3);
-        return { status: count === 3 ? '成功' : '部分完成', detail: `竞技场完成 ${count}/3 场` };
-      }
-      return { status: '成功', detail: `角色连接正常${role.name ? ` · ${role.name}` : ''}` };
+
+      return {
+        status: failed ? (failed === tasks.length ? '失败' : '部分完成') : '成功',
+        detail: completed.join('；'),
+      };
     });
     await updateResult(account, outcome);
-    log(outcome.status === '成功' ? 'ok' : 'warn', `${account.name}：${outcome.detail}`);
   } catch (error) {
     await updateResult(account, { status: '失败', detail: error.message });
     log('err', `${account.name}：${error.message}`);
   }
 }
 
+function validateSelection() {
+  if (!selectedTaskTypes.value.length) return '请至少勾选一个任务类型';
+  if (isTaskSelected('daily') && !selectedDaily.value.length) return '已选每日任务，但下方没有勾选具体项目';
+  if (isTaskSelected('blackmarket') && !enabledBlackMarketRuleCount.value) return '已选黑市购买，但没有启用购买规则';
+  if (isTaskSelected('benefits') && !enabledBenefitCount.value) return '已选日常补全，但没有勾选领取项目';
+  if (isTaskSelected('challenges') && !enabledChallengeCount.value) return '已选活动挑战，但没有勾选具体活动';
+  if (!selectedAccounts.value.length) return '请至少选择一个角色';
+  return '';
+}
+
 async function run() {
-  if (!canRun.value) {
-    if (task.value === 'daily' && !selectedDaily.value.length) log('warn', '请至少勾选一项每日任务');
-    if (task.value === 'blackmarket' && !enabledBlackMarketRuleCount.value) log('warn', '请至少启用一条黑市购买规则');
-    if (task.value === 'benefits' && !enabledBenefitCount.value) log('warn', '请至少勾选一项福利领取');
-    if (task.value === 'challenges' && !enabledChallengeCount.value) log('warn', '请至少勾选一项活动挑战');
+  const validation = validateSelection();
+  if (validation) {
+    log('warn', validation);
     return;
   }
   const targets = selectedAccounts.value;
@@ -432,7 +502,7 @@ async function run() {
       <div>
         <div class="page-kicker">Automation</div>
         <h1 class="page-title">任务管理</h1>
-        <p class="page-desc">先选择角色，再勾选本次要完成的项目。每日任务可按每个角色的当前进度补齐，也可以逐项自定义执行次数或消耗数量。</p>
+        <p class="page-desc">先选择角色，再逐项勾选本次操作。控制器会限制同一角色只能有一个连接，命令最小间隔 1.5 秒；服务器一旦提示“操作太快”，本轮会立即停止发送后续命令。</p>
       </div>
       <RouterLink class="btn" to="/admin/dashboard">返回控制台</RouterLink>
     </div>
@@ -456,50 +526,33 @@ async function run() {
       <div class="surface card">
         <h2 class="section-title">执行任务</h2>
         <div class="field">
-          <label>任务类型</label>
-          <select v-model="task" class="select">
-            <option value="renew">盐罐机器人续期</option>
-            <option value="daily">自定义每日任务</option>
-            <option value="blackmarket">黑市自助购买</option>
-            <option value="benefits">日常补全与领取</option>
-            <option value="challenges">每日挑战与限时活动</option>
-            <option value="club">俱乐部日常（签到 + 免费 BOSS）</option>
-            <option value="towers">咸将塔 + 怪异咸将塔</option>
-            <option value="maintenance">功法 / 挂机加钟 / 盐罐重置</option>
-            <option value="hangup">领取挂机奖励</option>
-            <option value="arena">竞技场 3 场</option>
-            <option value="test">测试角色连接</option>
-          </select>
+          <label>任务类型（可多选）</label>
+          <div class="task-type-list">
+            <label v-for="definition in TASK_TYPES" :key="definition.key" class="task-type-option" :class="{ selected: isTaskSelected(definition.key) }">
+              <input v-model="selectedTaskTypes" type="checkbox" :value="definition.key" :disabled="running" />
+              <span>
+                <strong>{{ definition.label }}</strong>
+                <small>{{ definition.description }}</small>
+              </span>
+            </label>
+          </div>
         </div>
         <button class="btn primary" style="width: 100%; margin-top: 12px" :disabled="!canRun" @click="run">
-          {{ running ? '执行中…' : `对 ${selected.length} 个角色执行` }}
+          {{ running ? '执行中…' : `对 ${selected.length} 个角色执行 ${selectedTaskTypes.length} 项任务` }}
         </button>
-        <div v-if="task === 'daily'" class="hint" style="margin-top: 10px">
-          已选 <strong>{{ selectedDaily.length }}</strong> 项。{{ dailyMode === 'fill' ? '执行时按每个角色的实时缺口补齐。' : '按下方填写的次数或数量执行。' }}
+        <div v-if="selectedTaskLabels.length" class="selected-task-summary">
+          <span>本次顺序</span>
+          <strong>{{ selectedTaskLabels.join(' → ') }}</strong>
         </div>
-        <div v-else-if="task === 'blackmarket'" class="hint" style="margin-top: 10px">
-          已启用 <strong>{{ enabledBlackMarketRuleCount }}</strong> 条购买规则{{ blackMarketConfig.refreshAfterPurchase ? '，购买后会尝试免费刷新。' : '，不会刷新。' }}
-        </div>
-        <div v-else-if="task === 'benefits'" class="hint" style="margin-top: 10px">
-          已选 <strong>{{ enabledBenefitCount }}</strong> 项。会先执行任务与福利动作，再领取奖励和邮件。
-        </div>
-        <div v-else-if="task === 'challenges'" class="hint" style="margin-top: 10px">
-          已选 <strong>{{ enabledChallengeCount }}</strong> 项活动挑战。竞技场仅在 06:00–22:00 开放。
-        </div>
-        <div v-else-if="task === 'club'" class="hint" style="margin-top: 10px">
-          自动完成俱乐部签到，并且只补齐当天最多 2 次免费 BOSS 挑战；不会购买额外次数。
-        </div>
-        <div v-else-if="task === 'towers'" class="hint" style="margin-top: 10px">
-          自动消耗咸将塔当前体力；随后实时读取怪异咸将塔周常状态，开放时继续自动挑战，关闭时安全跳过。
-        </div>
-        <div v-else-if="task === 'maintenance'" class="hint" style="margin-top: 10px">
-          自动领取功法探索奖励并重新开始；领取主挂机奖励后补到 4 位好友加钟；最后停止并重启盐罐，重置计时。
-        </div>
-        <div v-else class="hint" style="margin-top: 10px">日常任务请选择“自定义每日任务”，先勾选项目再执行。</div>
+        <div v-else class="hint" style="margin-top: 10px">请至少勾选一个任务类型。</div>
       </div>
     </section>
 
-    <section v-if="task === 'daily'" class="surface card daily-picker">
+    <div class="daily-safety-note">
+      每个角色只建立一次连接，勾选的任务会在该连接内依次执行，避免重复登录。多账号仍然逐个处理；出现限速会停止当前角色剩余任务。
+    </div>
+
+    <section v-if="isTaskSelected('daily')" class="surface card daily-picker">
       <div class="section-head daily-picker-head">
         <div>
           <h2 class="section-title">每日任务清单</h2>
@@ -591,11 +644,11 @@ async function run() {
       </label>
     </section>
 
-    <section v-if="task === 'benefits'" class="surface card benefit-picker">
+    <section v-if="isTaskSelected('benefits')" class="surface card benefit-picker">
       <div class="section-head daily-picker-head">
         <div>
           <h2 class="section-title">日常补全与领取</h2>
-          <div class="muted">勾选后逐项发送领取命令。没有可领内容或当天已经领取时，游戏会跳过。</div>
+          <div class="muted">默认全部关闭，请逐项确认后勾选。没有可领内容或当天已经领取时，游戏会跳过。</div>
         </div>
         <div class="button-row">
           <button class="btn small" :disabled="running" @click="setAllBenefitOptions(true)">全选</button>
@@ -614,11 +667,11 @@ async function run() {
       </div>
     </section>
 
-    <section v-if="task === 'challenges'" class="surface card challenge-picker">
+    <section v-if="isTaskSelected('challenges')" class="surface card challenge-picker">
       <div class="section-head daily-picker-head">
         <div>
           <h2 class="section-title">每日挑战与限时活动</h2>
-          <div class="muted">逐项执行时会读取实时进度；已经在其他设备完成或没有免费次数时，游戏会自动跳过。</div>
+          <div class="muted">默认全部关闭，请逐项确认后勾选。执行时会读取实时进度；已经在其他设备完成或没有免费次数时，游戏会自动跳过。</div>
         </div>
         <div class="button-row">
           <button class="btn small" :disabled="running" @click="setAllChallengeOptions(true)">全选</button>
@@ -637,7 +690,7 @@ async function run() {
       </div>
     </section>
 
-    <section v-if="task === 'blackmarket'" class="surface card black-market-picker">
+    <section v-if="isTaskSelected('blackmarket')" class="surface card black-market-picker">
       <div class="section-head daily-picker-head">
         <div>
           <h2 class="section-title">黑市购买规则</h2>
@@ -671,7 +724,7 @@ async function run() {
       </div>
 
       <div class="daily-safety-note">
-        黑市规则会真实消耗金币或金砖。默认规则为：青铜宝箱、铂金宝箱每次购买；黄金宝箱仅在价格低于 250 时购买；黄金鱼竿仅在折扣达到 7 折时购买。
+        黑市规则会真实消耗金币或金砖。默认不启用任何购买规则，也不会自动刷新；需要购买时必须自行打开规则并检查价格阈值。
       </div>
 
       <div class="market-rule-list">

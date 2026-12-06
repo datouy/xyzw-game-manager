@@ -1,7 +1,110 @@
 import { Agent, CLIENT_VERSION, normalizeToken } from '../../../../xyzw-proto.js';
 import ANSWER_BANK from '../../../../answer.json' assert { type: 'json' };
+import { accountIdentity } from '../../../../../account-identity.js';
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const MIN_COMMAND_SPACING_MS = 1500;
+const ACCOUNT_LOCK_TTL_MS = 5 * 60 * 1000;
+const ACCOUNT_LOCK_RENEW_MS = 60 * 1000;
+
+export class AccountSafetyStopError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'AccountSafetyStopError';
+    this.safetyStop = true;
+  }
+}
+
+function lockOwner() {
+  const uuid = globalThis.crypto?.randomUUID?.()
+    || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  return `console:${uuid}`;
+}
+
+async function accountLockRequest(action, body) {
+  let response;
+  try {
+    response = await fetch(`/api/account-lock/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new AccountSafetyStopError('本地服务未响应。为避免账号重复连接，本次操作已停止');
+  }
+
+  let payload = {};
+  try { payload = await response.json(); } catch (_) {}
+  if (!response.ok || payload.ok === false) {
+    const holder = payload.holder;
+    const details = holder
+      ? `（${holder.source || '其他连接'}，预计 ${holder.expiresAt ? new Date(holder.expiresAt).toLocaleTimeString('zh-CN', { hour12: false }) : '稍后'}释放）`
+      : '';
+    throw new AccountSafetyStopError(`${payload.error || '无法获取账号连接租约'}${details}`);
+  }
+  return payload;
+}
+
+async function acquireRoleLease(account) {
+  const identity = accountIdentity(account);
+  const owner = lockOwner();
+  await accountLockRequest('acquire', {
+    identity,
+    owner,
+    ttlMs: ACCOUNT_LOCK_TTL_MS,
+    source: '任务控制台',
+  });
+
+  const lease = { identity, owner, lost: false, timer: null };
+  lease.timer = window.setInterval(async () => {
+    try {
+      await accountLockRequest('renew', { identity, owner, ttlMs: ACCOUNT_LOCK_TTL_MS });
+    } catch {
+      lease.lost = true;
+    }
+  }, ACCOUNT_LOCK_RENEW_MS);
+  return lease;
+}
+
+async function releaseRoleLease(lease) {
+  if (!lease) return;
+  if (lease.timer) window.clearInterval(lease.timer);
+  try {
+    await accountLockRequest('release', { identity: lease.identity, owner: lease.owner });
+  } catch (_) {
+    // The lease expires automatically when the page closes or the server stops.
+  }
+}
+
+function isRateLimitError(error) {
+  const text = typeof error === 'string'
+    ? error
+    : String(error?.message || error?.error || '');
+  return /操作太快|稍后再试|too fast|rate.?limit/i.test(text);
+}
+
+function assertAgentCanSend(agent) {
+  if (agent._xyzwLease?.lost) {
+    throw new AccountSafetyStopError('账号连接租约已失效，已停止发送命令');
+  }
+  if (agent._xyzwSafetyStop) throw agent._xyzwSafetyStop;
+}
+
+async function waitForCommandSlot(agent) {
+  assertAgentCanSend(agent);
+  const waitMs = Number(agent._xyzwNextCommandAt || 0) - Date.now();
+  if (waitMs > 0) await sleep(waitMs);
+  agent._xyzwNextCommandAt = Date.now() + MIN_COMMAND_SPACING_MS;
+  assertAgentCanSend(agent);
+}
+
+function stopForRateLimit(agent, command, error) {
+  const message = `服务器提示“操作太快”，已停止当前账号本轮后续命令：${command}`;
+  const stop = new AccountSafetyStopError(message);
+  stop.cause = error;
+  agent._xyzwSafetyStop = stop;
+  return stop;
+}
 
 export function createAgent(account) {
   return new Agent(normalizeToken(account.token), { onLog: () => {} });
@@ -9,43 +112,38 @@ export function createAgent(account) {
 
 export async function withRole(account, callback, timeout = 20000) {
   const agent = createAgent(account);
+  let lease = null;
   try {
+    lease = await acquireRoleLease(account);
+    agent._xyzwLease = lease;
     await agent.connect(timeout);
-    const response = await agent.send(
-      'role_getroleinfo',
-      { clientVersion: CLIENT_VERSION, inviteUid: 0, platform: 'hortor', platformExt: 'mix', scene: '' },
-      timeout,
-    );
-    if (response.code !== 0) throw new Error(`读取角色失败 code=${response.code} ${response.error || ''}`);
-    return await callback(agent, (response.body && response.body.role) || response.body || {});
+    const body = await sendCommand(agent, 'role_getroleinfo', ROLE_REQUEST, timeout);
+    const result = await callback(agent, body.role || body || {});
+    assertAgentCanSend(agent);
+    return result;
   } finally {
     agent.close();
+    await releaseRoleLease(lease);
   }
 }
 
 export async function sendCommand(agent, command, body = {}, timeout = 15000) {
-  const response = await agent.send(command, body, timeout);
+  await waitForCommandSlot(agent);
+  let response;
+  try {
+    response = await agent.send(command, body, timeout);
+  } catch (error) {
+    if (isRateLimitError(error)) throw stopForRateLimit(agent, command, error);
+    throw error;
+  }
   const code = response && response.code != null ? Number(response.code) : 0;
+  if (isRateLimitError(response?.error) || isRateLimitError(response?.message)) {
+    throw stopForRateLimit(agent, command, new Error(response.error || response.message));
+  }
   if (!response || response.error || code !== 0) {
     throw new Error((response && (response.error || `code=${code}`)) || '请求失败');
   }
   return response.body || {};
-}
-
-function isRateLimitError(error) {
-  return /操作太快|稍后再试|too fast|rate.?limit/i.test(String(error?.message || ''));
-}
-
-async function sendCommandWithRateLimitRetry(agent, command, body = {}, timeout = 15000, retries = 3) {
-  for (let attempt = 0; attempt < retries; attempt += 1) {
-    try {
-      return await sendCommand(agent, command, body, timeout);
-    } catch (error) {
-      if (!isRateLimitError(error) || attempt >= retries - 1) throw error;
-      await sleep(1800 + attempt * 600);
-    }
-  }
-  throw new Error(`发送失败: ${command}`);
 }
 
 export async function testAccount(account) {
@@ -79,12 +177,12 @@ export async function runLegacyAutoClaim(agent) {
   if (!roleLegacy?.scheduleId) return { ok: true, skipped: true, message: '当前没有开放的功法活动' };
 
   if (Number(roleLegacy.hangUpBeginTime || 0) <= 0) {
-    await sendCommandWithRateLimitRetry(agent, 'legacy_beginhangup', {}, 12000);
+    await sendCommand(agent, 'legacy_beginhangup', {}, 12000);
     return { ok: true, skipped: false, claimed: false, message: '功法探索已启动' };
   }
 
   try {
-    await sendCommandWithRateLimitRetry(agent, 'legacy_claimhangup', {}, 12000);
+    await sendCommand(agent, 'legacy_claimhangup', {}, 12000);
   } catch (error) {
     if (/200020|出了点小问题|时间|奖励/.test(String(error.message || ''))) {
       return { ok: true, skipped: true, claimed: false, message: '功法探索奖励尚未满足领取条件' };
@@ -95,7 +193,7 @@ export async function runLegacyAutoClaim(agent) {
   await sleep(500);
   const latest = await readLegacyState(agent);
   if (latest && Number(latest.hangUpBeginTime || 0) <= 0) {
-    await sendCommandWithRateLimitRetry(agent, 'legacy_beginhangup', {}, 12000);
+    await sendCommand(agent, 'legacy_beginhangup', {}, 12000);
   }
   return { ok: true, skipped: false, claimed: true, message: '功法探索奖励已领取并重新开始计时' };
 }
@@ -106,7 +204,7 @@ function activeHangupHelpers(role) {
 
 export async function runHangupWithHelpers(agent, role) {
   let currentRole = role;
-  await sendCommandWithRateLimitRetry(agent, 'system_claimhangupreward', {}, 12000);
+  await sendCommand(agent, 'system_claimhangupreward', {}, 12000);
   await sleep(500);
 
   let helpers = activeHangupHelpers(currentRole);
@@ -119,7 +217,7 @@ export async function runHangupWithHelpers(agent, role) {
     await sleep(350);
   }
 
-  await sendCommandWithRateLimitRetry(agent, 'system_claimhangupreward', {}, 12000);
+  await sendCommand(agent, 'system_claimhangupreward', {}, 12000);
   await sleep(450);
   try { currentRole = await readRole(agent); } catch {}
   helpers = activeHangupHelpers(currentRole);
@@ -135,13 +233,13 @@ export async function runHangupWithHelpers(agent, role) {
 export async function resetSaltTimer(agent, role) {
   let currentRole = role;
   try {
-    const body = await sendCommandWithRateLimitRetry(agent, 'bottlehelper_stop', { bottleType: -1 }, 12000);
+    const body = await sendCommand(agent, 'bottlehelper_stop', { bottleType: -1 }, 12000);
     if (body?.role) currentRole = { ...currentRole, ...body.role };
   } catch (error) {
     if (!/未|没有|不存在|not/i.test(String(error.message || ''))) throw error;
   }
   await sleep(700);
-  const body = await sendCommandWithRateLimitRetry(agent, 'bottlehelper_start', { bottleType: -1 }, 15000);
+  const body = await sendCommand(agent, 'bottlehelper_start', { bottleType: -1 }, 15000);
   if (body?.role) currentRole = { ...currentRole, ...body.role };
   await sleep(500);
   try { currentRole = await readRole(agent); } catch {}
@@ -252,7 +350,7 @@ export async function runTower(agent, role, limit = 50) {
       if (energy <= 0) break;
       await sleep(1200);
     }
-    const body = await sendCommandWithRateLimitRetry(agent, 'fight_starttower', {}, 15000);
+    const body = await sendCommand(agent, 'fight_starttower', {}, 15000);
     climbed += 1;
     if (body?.role) {
       currentRole = {
@@ -281,7 +379,7 @@ function evotowerNeedsReward(evoTower) {
 
 async function claimEvotowerRewardIfNeeded(agent, snapshot) {
   if (!snapshot?.evoTower || !evotowerNeedsReward(snapshot.evoTower)) return snapshot;
-  await sendCommandWithRateLimitRetry(agent, 'evotower_claimreward', {}, 12000);
+  await sendCommand(agent, 'evotower_claimreward', {}, 12000);
   await sleep(800);
   return getEvotowerState(agent);
 }
@@ -333,8 +431,8 @@ export async function runEvotower(agent, limit = 50) {
     const before = energy;
     let completed = false;
     try {
-      await sendCommandWithRateLimitRetry(agent, 'evotower_readyfight', {}, 12000);
-      await sendCommandWithRateLimitRetry(agent, 'evotower_fight', {
+      await sendCommand(agent, 'evotower_readyfight', {}, 12000);
+      await sendCommand(agent, 'evotower_fight', {
         battleNum: 1,
         winNum: 1,
         isSkip: false,
@@ -496,7 +594,7 @@ export const CHALLENGE_ACTIONS = Object.freeze([
 ]);
 
 export function createDefaultChallengeActions() {
-  return Object.fromEntries(CHALLENGE_ACTIONS.map((item) => [item.key, true]));
+  return Object.fromEntries(CHALLENGE_ACTIONS.map((item) => [item.key, false]));
 }
 
 const LEGION_FREE_BOSS_ATTACKS = 2;
@@ -721,6 +819,7 @@ export async function runTriviaChallenge(agent, role) {
   let started = false;
 
   if (needsPlay) {
+    await waitForCommandSlot(agent);
     agent.sendNoWait('study_startgame', {});
     started = true;
     await sleep(900);
@@ -731,6 +830,7 @@ export async function runTriviaChallenge(agent, role) {
     for (const question of questions) {
       const answer = answerForStudyQuestion(question.id);
       if (!answer) continue;
+      await waitForCommandSlot(agent);
       agent.sendNoWait('study_answer', { id: studyId, option: [answer], questionId: [question.id] });
       answered += 1;
       await sleep(320);
@@ -741,6 +841,7 @@ export async function runTriviaChallenge(agent, role) {
 
   let claimed = 0;
   for (let rewardId = 1; rewardId <= 10; rewardId += 1) {
+    await waitForCommandSlot(agent);
     agent.sendNoWait('study_claimreward', { rewardId });
     claimed += 1;
     await sleep(120);
@@ -901,14 +1002,14 @@ export const BLACK_MARKET_GOODS = Object.freeze([
 export function createDefaultBlackMarketConfig() {
   return {
     storeId: 1,
-    refreshAfterPurchase: true,
-    refreshTimes: 1,
+    refreshAfterPurchase: false,
+    refreshTimes: 0,
     rules: {
-      1: { enabled: true, condition: 'always', maxPrice: 0, discountPercent: 0 },
-      2: { enabled: true, condition: 'price', maxPrice: 250, discountPercent: 0 },
-      3: { enabled: true, condition: 'always', maxPrice: 0, discountPercent: 0 },
-      6: { enabled: true, condition: 'discount', maxPrice: 0, discountPercent: 70 },
-      12: { enabled: true, condition: 'discount', maxPrice: 0, discountPercent: 70 },
+      1: { enabled: false, condition: 'always', maxPrice: 0, discountPercent: 0 },
+      2: { enabled: false, condition: 'price', maxPrice: 250, discountPercent: 0 },
+      3: { enabled: false, condition: 'always', maxPrice: 0, discountPercent: 0 },
+      6: { enabled: false, condition: 'discount', maxPrice: 0, discountPercent: 70 },
+      12: { enabled: false, condition: 'discount', maxPrice: 0, discountPercent: 70 },
     },
   };
 }
@@ -1097,7 +1198,17 @@ async function readRole(agent, timeout = 20000) {
 }
 
 async function sendNoReply(agent, command, body = {}, waitMs = 3000) {
-  const result = await agent.sendNoReply(command, body, waitMs);
+  await waitForCommandSlot(agent);
+  let result;
+  try {
+    result = await agent.sendNoReply(command, body, waitMs);
+  } catch (error) {
+    if (isRateLimitError(error)) throw stopForRateLimit(agent, command, error);
+    throw error;
+  }
+  if (isRateLimitError(result?.error) || isRateLimitError(result?.message)) {
+    throw stopForRateLimit(agent, command, new Error(result.error || result.message));
+  }
   if (!result || result.error || Number(result.code) !== 0) {
     throw new Error(result?.error || `发送失败: ${command}`);
   }
@@ -1201,7 +1312,7 @@ export const BENEFIT_CLAIM_OPTIONS = Object.freeze([
 ]);
 
 export function createDefaultBenefitClaimOptions() {
-  return Object.fromEntries(BENEFIT_CLAIM_OPTIONS.map((item) => [item.key, true]));
+  return Object.fromEntries(BENEFIT_CLAIM_OPTIONS.map((item) => [item.key, false]));
 }
 
 export async function runBenefitClaims(agent, role, options = {}) {

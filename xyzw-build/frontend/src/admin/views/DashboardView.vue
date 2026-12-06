@@ -10,8 +10,9 @@ import {
   getEvotowerState,
   renewSalt,
   runArena,
+  runEvotower,
   runHangupWithHelpers,
-  runTowers,
+  runTower,
   withRole,
 } from '../lib/game.js';
 
@@ -116,11 +117,12 @@ async function runQuick(kind) {
       if (kind === 'salt') {
         const result = await renewSalt(agent, currentRole);
         log('ok', result.skipped ? `盐罐剩余 ${formatDuration(result.remain)}，无需续期` : '盐罐机器人已续期');
-      } else if (kind === 'tower') {
-        const report = await runTowers(agent, currentRole);
-        for (const item of report.items) {
-          log(item.ok ? 'ok' : 'warn', `${item.label}：${item.message}`);
-        }
+      } else if (kind === 'normal-tower') {
+        const climbed = await runTower(agent, currentRole);
+        log('ok', `咸将塔完成 ${climbed} 次`);
+      } else if (kind === 'evo-tower') {
+        const result = await runEvotower(agent);
+        log(result.ok ? 'ok' : 'warn', `怪异咸将塔：${result.message}`);
       } else if (kind === 'arena') {
         const count = await runArena(agent, 3);
         log('ok', `竞技场完成 ${count} 场`);
@@ -247,7 +249,8 @@ onUnmounted(() => {
     </section>
 
     <section class="quick-grid" aria-label="游戏快捷操作">
-      <button class="quick-action" :disabled="!!action" @click="runQuick('tower')">⌁ 自动爬塔</button>
+      <button class="quick-action" :disabled="!!action" @click="runQuick('normal-tower')">⌁ 咸将塔</button>
+      <button class="quick-action" :disabled="!!action" @click="runQuick('evo-tower')">⌁ 怪异塔</button>
       <button class="quick-action" :disabled="!!action" @click="runQuick('salt')">◇ 盐罐机器人</button>
       <button class="quick-action" :disabled="!!action" @click="runQuick('arena')">⚔ 竞技场</button>
       <button class="quick-action" :disabled="!!action" @click="runQuick('hangup')">◷ 挂机加钟</button>

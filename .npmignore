@@ -4,6 +4,7 @@ _capture/testbins/
 _capture/*.cer
 _capture/*.pfx
 xyzw-build/_bins/
+_runtime/
 xyzw-build/node_modules/
 xyzw-build/.vue-dist/
 logs/

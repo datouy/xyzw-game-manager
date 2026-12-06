@@ -5,20 +5,27 @@
  * 行为：
  *   · 每 checkIntervalMin 分钟连一次账号，读 role.bottleHelpers.helperStopTime
  *   · 剩余时间 < renewThresholdMin 时，发 bottlehelper_start{bottleType:-1} 续上
- *   · 平时也发一次（幂等，相当于"确保在跑"），并记录续期前后时间戳
+ *   · 时间充足时只读状态，不重复发送启动命令
  *   · 硬性禁止：绝不发送 bottlehelper_claim / bottlehelper_stop
  *
  * 用法：
  *   node salt-daemon.mjs                 # 常驻
  *   node salt-daemon.mjs --once          # 只检查/续期一次就退出
  *   node salt-daemon.mjs --dry           # 只看状态，不发续期命令
- *   node salt-daemon.mjs --interval 30 --threshold 20
+ *   node salt-daemon.mjs --interval 60 --threshold 45
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { Agent, CLIENT_VERSION, sleep } from './xyzw-build/xyzw-proto.js';
+import {
+  accountIdentity,
+  acquireAccountLock,
+  createLockOwner,
+  releaseAccountLock,
+  renewAccountLock,
+} from './account-lock.mjs';
 
 if (typeof globalThis.WebSocket === 'undefined') {
   const requireFromFrontend = createRequire(new URL('./xyzw-build/package.json', import.meta.url));
@@ -32,8 +39,8 @@ const has = (n) => argv.includes('--' + n);
 
 const ONCE = has('once');
 const DRY = has('dry');
-const INTERVAL_MIN = Number(arg('interval', 30));      // 多久检查一次
-const THRESHOLD_MIN = Number(arg('threshold', 30));    // 剩余多少分钟就续
+const INTERVAL_MIN = Number(arg('interval', 60));      // 多久检查一次
+const THRESHOLD_MIN = Number(arg('threshold', 45));    // 剩余多少分钟就续
 const TOKENS_FILE = arg('tokens', path.join(__dirname, 'xyzw-build', '_bins', 'tokens.json'));
 const LOG_DIR = path.join(__dirname, 'logs');
 const LOG_FILE = path.join(LOG_DIR, 'salt-daemon.log');
@@ -43,6 +50,9 @@ const HANGUP_CMD = arg('hangup-cmd', '');              // 挂机加钟命令（�
 const HANGUP_THRESHOLD_MIN = Number(arg('hangup-threshold', 30));
 const ALLOWED = new Set(['role_getroleinfo', 'bottlehelper_start', ...(HANGUP_CMD ? [HANGUP_CMD] : [])]);
 const FORBIDDEN = new Set(['bottlehelper_claim', 'bottlehelper_stop']);
+const LOCK_TTL_MS = 5 * 60 * 1000;
+const LOCK_RENEW_MS = 60 * 1000;
+const DAEMON_OWNER = createLockOwner('salt-daemon');
 
 fs.mkdirSync(LOG_DIR, { recursive: true });
 
@@ -63,6 +73,7 @@ function loadAccounts() {
 }
 
 async function sendSafe(agent, cmd, body, timeout) {
+  if (agent.lockLeaseLost?.()) throw new Error('角色连接租约已失效，停止发送命令');
   if (FORBIDDEN.has(cmd)) throw new Error(`拒绝发送 ${cmd}：本守护只续期，不领罐`);
   if (!ALLOWED.has(cmd)) throw new Error(`未授权命令 ${cmd}`);
   return agent.send(cmd, body, timeout);
@@ -105,7 +116,28 @@ function fmtDur(sec) {
 /** 处理单个账号 */
 async function handleAccount(acc) {
   log('INFO', `—— ${acc.name} ——`);
+  const identity = accountIdentity(acc);
+  const lease = acquireAccountLock(identity, {
+    owner: DAEMON_OWNER,
+    ttlMs: LOCK_TTL_MS,
+    source: '盐罐守护',
+  });
+  if (!lease.ok) {
+    const holder = lease.holder;
+    log('WARN', `  跳过：该角色已有连接${holder?.source ? `（${holder.source}）` : ''}`);
+    return;
+  }
+
+  let leaseLost = false;
+  const renewTimer = setInterval(() => {
+    const renewed = renewAccountLock(identity, DAEMON_OWNER, LOCK_TTL_MS);
+    if (!renewed.ok) {
+      leaseLost = true;
+      log('ERR', '  角色连接租约续期失败，停止发送后续命令');
+    }
+  }, LOCK_RENEW_MS);
   const agent = new Agent(acc.token, { onLog: () => {} });
+  agent.lockLeaseLost = () => leaseLost;
   try {
     await agent.connect(25000);
     const info = await sendSafe(agent, 'role_getroleinfo', {
@@ -134,7 +166,7 @@ async function handleAccount(acc) {
             if (r2.code !== 0) { log('WARN', `  加钟返回 code=${r2.code} ${r2.error || ''}`); break; }
             log('OK', `  加钟第 ${k + 1} 次成功`);
           } catch (e) { log('WARN', '  加钟失败: ' + e.message); break; }
-          await sleep(800);
+          await sleep(2000);
         }
       } else {
         log('INFO', `  挂机加钟位充足，跳过`);
@@ -146,7 +178,12 @@ async function handleAccount(acc) {
     const needRenew = st.remainSec < THRESHOLD_MIN * 60;
     if (DRY) { log('INFO', needRenew ? '  (dry) 该续期了，但 --dry 不发命令' : '  (dry) 时间还够'); return; }
 
-    log('INFO', needRenew ? `  剩余不足 ${THRESHOLD_MIN} 分钟，发送续期` : '  发送保活（幂等，确保在跑）');
+    if (!needRenew) {
+      log('INFO', `  剩余超过 ${THRESHOLD_MIN} 分钟，不发送续期命令`);
+      return;
+    }
+
+    log('INFO', `  剩余不足 ${THRESHOLD_MIN} 分钟，发送续期`);
     const before = st.helperStopTime;
     const r = await sendSafe(agent, 'bottlehelper_start', { bottleType: -1 }, 15000);
     if (r.code !== 0) { log('WARN', `  续期返回错误 code=${r.code} ${r.error || ''}`); return; }
@@ -158,7 +195,9 @@ async function handleAccount(acc) {
   } catch (e) {
     log('ERR', `  ${acc.name} 失败: ${e.message}`);
   } finally {
+    clearInterval(renewTimer);
     agent.close();
+    try { releaseAccountLock(identity, DAEMON_OWNER); } catch (_) {}
   }
 }
 
@@ -170,7 +209,7 @@ async function round() {
   log('INFO', `===== 第 ${round.n = (round.n || 0) + 1} 轮，${accs.length} 个账号 =====`);
   for (const a of accs) {
     await handleAccount(a);
-    await sleep(800);
+    await sleep(3000);
   }
 }
 

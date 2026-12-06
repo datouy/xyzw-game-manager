@@ -6,6 +6,9 @@ _capture/**/*.log
 _capture/accounts.json
 _capture/bins/
 _capture/testbins/
+_capture/ca.cer
+_capture/leaf.pfx
+_runtime/
 xyzw-build/_bins/
 *.bin
 *.dmp

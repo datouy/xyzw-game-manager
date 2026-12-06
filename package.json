@@ -40,6 +40,8 @@
   "files": [
     "README.md",
     "serve.mjs",
+    "account-identity.js",
+    "account-lock.mjs",
     "bin-tool.mjs",
     "salt-daemon.mjs",
     "启动服务.bat",

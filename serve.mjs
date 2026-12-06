@@ -14,6 +14,7 @@ import path from 'node:path';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { acquireAccountLock, getAccountLockStatus, releaseAccountLock, renewAccountLock } from './account-lock.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -43,6 +44,30 @@ const j = (res, code, obj) => {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(s) });
   res.end(s);
 };
+
+function readJsonBody(req, limit = 32 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(new Error('请求体过大'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+      } catch {
+        reject(new Error('请求体不是有效 JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
 
 /* ==========================================================================
  * 抓号模式
@@ -385,6 +410,50 @@ const server = http.createServer(async (req, res) => {
         j(res, 200, { ok: true });
       });
       return;
+    }
+    if (pathname.startsWith('/api/account-lock/')) {
+      if (req.method === 'GET' && pathname === '/api/account-lock/status') {
+        const identity = new URL(req.url, 'http://localhost').searchParams.get('identity') || '';
+        try {
+          if (!identity) return j(res, 400, { ok: false, error: '缺少账号标识' });
+          return j(res, 200, { ok: true, ...getAccountLockStatus(identity) });
+        } catch (error) {
+          return j(res, 500, { ok: false, error: error.message });
+        }
+      }
+
+      if (req.method !== 'POST') return j(res, 405, { ok: false, error: 'method not allowed' });
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (error) {
+        return j(res, 400, { ok: false, error: error.message });
+      }
+      const identity = String(body.identity || '').trim();
+      const owner = String(body.owner || '').trim();
+      if (!identity || !owner) return j(res, 400, { ok: false, error: '缺少账号标识或租约所有者' });
+
+      try {
+        if (pathname === '/api/account-lock/acquire') {
+          const result = acquireAccountLock(identity, {
+            owner,
+            ttlMs: body.ttlMs,
+            source: String(body.source || '任务控制台').slice(0, 60),
+          });
+          return j(res, result.ok ? 200 : 409, result);
+        }
+        if (pathname === '/api/account-lock/renew') {
+          const result = renewAccountLock(identity, owner, body.ttlMs);
+          return j(res, result.ok ? 200 : 409, result);
+        }
+        if (pathname === '/api/account-lock/release') {
+          const result = releaseAccountLock(identity, owner);
+          return j(res, result.ok ? 200 : 409, result);
+        }
+        return j(res, 404, { ok: false, error: 'unknown account lock api' });
+      } catch (error) {
+        return j(res, 500, { ok: false, error: error.message });
+      }
     }
     return j(res, 404, { error: 'unknown api' });
   }
