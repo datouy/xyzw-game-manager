@@ -7,13 +7,16 @@ import {
   BLACK_MARKET_GOODS,
   BENEFIT_CLAIM_OPTIONS,
   CHALLENGE_ACTIONS,
+  MONTHLY_ACTIVITY_OPTIONS,
   createDefaultBlackMarketConfig,
   createDefaultBenefitClaimOptions,
   createDefaultChallengeActions,
+  createDefaultMonthlyActivityOptions,
   describeBlackMarketRule,
   evaluateBlackMarketRule,
   formatDuration,
   loadBlackMarketOffers,
+  loadMonthlyActivity,
   normalizeBlackMarketConfig,
   renewSalt,
   runArena,
@@ -25,6 +28,7 @@ import {
   runEvotower,
   runHangupWithHelpers,
   runLegionDaily,
+  runMonthlyActivityFill,
   runTower,
   withRole,
 } from '../lib/game.js';
@@ -37,6 +41,7 @@ const TASK_TYPES = [
   { key: 'blackmarket', label: '黑市自助购买', description: '按下方启用的价格或折扣规则购买。' },
   { key: 'benefits', label: '日常补全与领取', description: '执行下方勾选的签到、领取和免费挑战。' },
   { key: 'challenges', label: '每日挑战与限时活动', description: '执行下方勾选的 BOSS、竞技场、扫荡等活动。' },
+  { key: 'monthly', label: '月度活动一次性补全', description: '普通捕获补齐 320 次，咸神争霸逐步补齐 240 积分。' },
   { key: 'club', label: '俱乐部日常', description: '俱乐部签到并补齐最多 2 次免费 BOSS。' },
   { key: 'normal-tower', label: '咸将塔', description: '普通模式，消耗普通塔体力。' },
   { key: 'evo-tower', label: '怪异咸将塔', description: '周常模式，未开放时自动跳过。' },
@@ -71,6 +76,9 @@ const blackMarketSnapshots = reactive({});
 const blackMarketLoading = ref(false);
 const benefitOptions = reactive(createDefaultBenefitClaimOptions());
 const challengeOptions = reactive(createDefaultChallengeActions());
+const monthlyOptions = reactive(createDefaultMonthlyActivityOptions());
+const monthlySnapshots = reactive({});
+const monthlyLoading = ref(false);
 const savedTaskPlans = ref(loadTaskPlans());
 const rememberedPlanId = localStorage.getItem(ACTIVE_TASK_PLAN_STORAGE_KEY) || '';
 const activePlanId = ref(!hasTaskQuery && savedTaskPlans.value.some((plan) => plan.id === rememberedPlanId) ? rememberedPlanId : STANDARD_PLAN_ID);
@@ -96,6 +104,7 @@ const blockingReasons = computed(() => {
   if (isTaskSelected('blackmarket') && !enabledBlackMarketRuleCount.value) reasons.push('黑市自助购买：请在下方启用至少一条购买规则');
   if (isTaskSelected('benefits') && !enabledBenefitCount.value) reasons.push('日常补全与领取：请在下方勾选至少一个领取项目');
   if (isTaskSelected('challenges') && !enabledChallengeCount.value) reasons.push('每日挑战与限时活动：请在下方勾选至少一个具体活动');
+  if (isTaskSelected('monthly') && !enabledMonthlyCount.value) reasons.push('月度活动一次性补全：请至少选择竞技场或普通捕获');
   return reasons;
 });
 
@@ -117,6 +126,10 @@ const enabledBenefitCount = computed(() => {
 
 const enabledChallengeCount = computed(() => {
   return CHALLENGE_ACTIONS.filter((item) => challengeOptions[item.key]).length;
+});
+
+const enabledMonthlyCount = computed(() => {
+  return MONTHLY_ACTIVITY_OPTIONS.filter((item) => monthlyOptions[item.key]).length;
 });
 
 function loadBlackMarketConfig() {
@@ -158,6 +171,7 @@ function createStandardTaskPlan() {
     claimRewards: true,
     benefitOptions: createDefaultBenefitClaimOptions(),
     challengeOptions: createDefaultChallengeActions(),
+    monthlyOptions: createDefaultMonthlyActivityOptions(),
     blackMarketConfig: createDefaultBlackMarketConfig(),
   };
 }
@@ -173,6 +187,7 @@ function snapshotTaskPlan(name, id = `plan_${Date.now()}_${Math.random().toStrin
     claimRewards: claimRewards.value,
     benefitOptions: { ...benefitOptions },
     challengeOptions: { ...challengeOptions },
+    monthlyOptions: { ...monthlyOptions },
     blackMarketConfig: cloneJson(blackMarketConfig),
     savedAt: new Date().toISOString(),
   };
@@ -202,6 +217,8 @@ function applyTaskPlan(plan) {
   for (const item of BENEFIT_CLAIM_OPTIONS) benefitOptions[item.key] = Boolean(benefitSource[item.key]);
   const challengeSource = source.challengeOptions || createDefaultChallengeActions();
   for (const item of CHALLENGE_ACTIONS) challengeOptions[item.key] = Boolean(challengeSource[item.key]);
+  const monthlySource = source.monthlyOptions || createDefaultMonthlyActivityOptions();
+  for (const item of MONTHLY_ACTIVITY_OPTIONS) monthlyOptions[item.key] = Boolean(monthlySource[item.key]);
   Object.assign(blackMarketConfig, normalizeBlackMarketConfig(source.blackMarketConfig || createDefaultBlackMarketConfig()));
   planFeedback.value = `已应用方案：${source.name || '标准日常'}`;
 }
@@ -471,6 +488,69 @@ function challengeDescription(key) {
   }[key] || '';
 }
 
+function setMonthlySelection(mode) {
+  monthlyOptions.normalCapture = mode !== 'arena';
+  monthlyOptions.arena = mode !== 'capture';
+}
+
+function monthlySnapshot(account) {
+  return monthlySnapshots[accountKey(account)];
+}
+
+function monthlyValues(definition) {
+  return selectedAccounts.value
+    .map(monthlySnapshot)
+    .filter(Boolean)
+    .map((snapshot) => Math.min(definition.target, Math.max(0, Number(snapshot[definition.key] || 0))));
+}
+
+function monthlyProgressSummary(definition) {
+  const values = monthlyValues(definition);
+  if (!values.length) return '执行时读取';
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  if (min === max) return `${min}/${definition.target}${min >= definition.target ? ' 已完成' : ''}`;
+  return `${min}–${max}/${definition.target}`;
+}
+
+function monthlyActionText(definition) {
+  const values = monthlyValues(definition);
+  if (!values.length) return '执行时按实际进度补齐';
+  const remaining = Math.max(0, definition.target - Math.min(...values));
+  if (!remaining) return '已满额，无需执行';
+  return `最多还需补 ${remaining} ${definition.unit}`;
+}
+
+function monthlyPercent(definition) {
+  const values = monthlyValues(definition);
+  if (!values.length) return 0;
+  return Math.min(100, Math.round(Math.min(...values) / definition.target * 100));
+}
+
+async function loadMonthlyProgress() {
+  if (monthlyLoading.value || running.value) return;
+  if (!selectedAccounts.value.length) {
+    log('warn', '请先勾选至少一个角色');
+    return;
+  }
+  monthlyLoading.value = true;
+  try {
+    let loaded = 0;
+    for (const account of selectedAccounts.value) {
+      try {
+        const progress = await withRole(account, async (agent) => loadMonthlyActivity(agent));
+        monthlySnapshots[accountKey(account)] = { ...progress, loadedAt: new Date().toISOString() };
+        loaded += 1;
+      } catch (error) {
+        log('err', `${account.name} 读取月度活动失败：${error.message}`);
+      }
+    }
+    if (loaded) log('ok', `已读取 ${loaded} 个角色的月度活动进度，仅查询，不会消耗次数`);
+  } finally {
+    monthlyLoading.value = false;
+  }
+}
+
 async function executeBlackMarket(account, agent) {
   const report = await runBlackMarketPlan(agent, blackMarketConfig);
   blackMarketSnapshots[accountKey(account)] = {
@@ -492,6 +572,30 @@ async function executeBenefits(account, agent, role) {
 
 async function executeChallenges(account, agent, role) {
   const report = await runChallengeActions(agent, role, challengeOptions);
+  for (const item of report.items.filter((entry) => !entry.ok)) {
+    log('warn', `${account.name} · ${item.label}：${item.message}`);
+  }
+  return { status: report.status, detail: report.detail, role: report.role };
+}
+
+async function executeMonthly(account, agent, role) {
+  const key = accountKey(account);
+  const report = await runMonthlyActivityFill(agent, role, {
+    ...monthlyOptions,
+    onProgress: ({ key: activityKey, current, target, battles, performed }) => {
+      monthlySnapshots[key] = {
+        ...(monthlySnapshots[key] || {}),
+        [activityKey]: current,
+        loadedAt: new Date().toISOString(),
+      };
+      const detail = activityKey === 'arena'
+        ? `咸神争霸 ${current}/${target} · 已挑战 ${battles} 场`
+        : `普通捕获 ${current}/${target} · 已执行 ${performed} 次`;
+      updateResult(account, { status: '执行中', detail });
+      log('info', `${account.name} · ${detail}`);
+    },
+  });
+  monthlySnapshots[key] = { ...(report.progress || monthlySnapshots[key] || {}), loadedAt: new Date().toISOString() };
   for (const item of report.items.filter((entry) => !entry.ok)) {
     log('warn', `${account.name} · ${item.label}：${item.message}`);
   }
@@ -587,6 +691,7 @@ async function executeTask(taskKey, account, agent, role) {
   if (taskKey === 'blackmarket') return executeBlackMarket(account, agent);
   if (taskKey === 'benefits') return executeBenefits(account, agent, role);
   if (taskKey === 'challenges') return executeChallenges(account, agent, role);
+  if (taskKey === 'monthly') return executeMonthly(account, agent, role);
   if (taskKey === 'club') return executeClub(account, agent, role);
   if (taskKey === 'normal-tower') return executeNormalTower(account, agent, role);
   if (taskKey === 'evo-tower') return executeEvoTower(account, agent);
@@ -650,6 +755,7 @@ function validateSelection() {
   if (isTaskSelected('blackmarket') && !enabledBlackMarketRuleCount.value) return '已选黑市购买，但没有启用购买规则';
   if (isTaskSelected('benefits') && !enabledBenefitCount.value) return '已选日常补全，但没有勾选领取项目';
   if (isTaskSelected('challenges') && !enabledChallengeCount.value) return '已选活动挑战，但没有勾选具体活动';
+  if (isTaskSelected('monthly') && !enabledMonthlyCount.value) return '已选月度活动，但没有勾选竞技场或普通捕获';
   if (!selectedAccounts.value.length) return '请至少选择一个角色';
   return '';
 }
@@ -660,6 +766,7 @@ function scrollToFirstMissingConfig() {
   else if (isTaskSelected('blackmarket') && !enabledBlackMarketRuleCount.value) selector = '.black-market-picker';
   else if (isTaskSelected('benefits') && !enabledBenefitCount.value) selector = '.benefit-picker';
   else if (isTaskSelected('challenges') && !enabledChallengeCount.value) selector = '.challenge-picker';
+  else if (isTaskSelected('monthly') && !enabledMonthlyCount.value) selector = '.monthly-picker';
   if (!selector) return;
   requestAnimationFrame(() => {
     document.querySelector(selector)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -689,7 +796,7 @@ async function run() {
       <div>
         <div class="page-kicker">Automation</div>
         <h1 class="page-title">任务管理</h1>
-        <p class="page-desc">先选择角色，再逐项勾选本次操作。控制器会限制同一角色只能有一个连接，命令最小间隔 1.5 秒；服务器一旦提示“操作太快”，本轮会立即停止发送后续命令。</p>
+        <p class="page-desc">先选择角色，再逐项勾选本次操作。控制器会限制同一角色只能有一个连接，命令最小间隔 1.5 秒；月度活动按稳定节奏执行，服务器一旦提示“操作太快”，本轮会立即停止发送后续命令。</p>
       </div>
       <RouterLink class="btn" to="/admin/dashboard">返回控制台</RouterLink>
     </div>
@@ -876,6 +983,61 @@ async function run() {
             <small>{{ benefitDescription(item.key) }}</small>
           </span>
         </label>
+      </div>
+    </section>
+
+    <section v-if="isTaskSelected('monthly')" class="surface card daily-picker monthly-picker">
+      <div class="section-head daily-picker-head">
+        <div>
+          <h2 class="section-title">月度活动一次性补全</h2>
+          <div class="muted">按每个角色的实时进度补齐本月上限；捕获固定使用普通捕获，不提供高级捕获。</div>
+        </div>
+        <button class="btn small" :disabled="monthlyLoading || running || !selected.length" @click="loadMonthlyProgress">
+          {{ monthlyLoading ? '读取中…' : '读取月度进度' }}
+        </button>
+      </div>
+
+      <div class="daily-safety-note">
+        咸神争霸会按稳定节奏逐场挑战，胜负都累计积分，直到 240 分打满或到达安全上限；仅在 06:00–22:00 开放时执行。捕获达标只调用普通捕获（type=1），逐批补齐到 320 次，绝不会调用高级捕获。
+      </div>
+
+      <div class="daily-toolbar monthly-toolbar">
+        <div class="muted">两个活动默认都勾选；也可以只补其中一项。</div>
+        <div class="button-row">
+          <button class="btn small" :disabled="running" @click="setMonthlySelection('all')">全部补全</button>
+          <button class="btn small" :disabled="running" @click="setMonthlySelection('capture')">仅普通捕获</button>
+          <button class="btn small" :disabled="running" @click="setMonthlySelection('arena')">仅竞技场</button>
+        </div>
+      </div>
+
+      <div class="monthly-activity-list">
+        <div
+          v-for="item in MONTHLY_ACTIVITY_OPTIONS"
+          :key="item.key"
+          class="daily-task-row monthly-activity-row"
+          :class="{ selected: monthlyOptions[item.key] }"
+        >
+          <label class="daily-task-main">
+            <input v-model="monthlyOptions[item.key]" type="checkbox" :disabled="running" />
+            <span class="daily-task-copy">
+              <span class="daily-task-title">
+                {{ item.label }}
+                <span class="pill" :class="item.key === 'normalCapture' ? 'ok' : 'warn'">
+                  {{ item.key === 'normalCapture' ? '仅 type=1' : '慢慢打' }}
+                </span>
+              </span>
+              <span class="daily-task-desc">{{ item.description }}</span>
+            </span>
+          </label>
+          <div class="daily-task-progress monthly-progress">
+            <span>当前进度</span>
+            <strong>{{ monthlyProgressSummary(item) }}</strong>
+            <div class="monthly-progress-track" aria-hidden="true">
+              <i :style="{ width: `${monthlyPercent(item)}%` }"></i>
+            </div>
+          </div>
+          <div class="daily-task-action">{{ monthlyActionText(item) }}</div>
+        </div>
       </div>
     </section>
 

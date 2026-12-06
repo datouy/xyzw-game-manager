@@ -369,6 +369,13 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
 .daily-reward-option { display: flex; align-items: center; gap: 8px; margin-top: 12px; color: var(--sub); font-size: 11px; cursor: pointer; }
 .daily-reward-option input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
 
+.monthly-toolbar { margin-top: 0; }
+.monthly-activity-list { display: grid; gap: 8px; }
+.monthly-activity-row { min-height: 82px; }
+.monthly-progress { min-width: 150px; }
+.monthly-progress-track { width: 100%; height: 6px; overflow: hidden; margin-top: 2px; border-radius: 999px; background: var(--line); }
+.monthly-progress-track i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--ok)); transition: width .25s ease; }
+
 .benefit-claim-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .benefit-claim-row {
   display: flex;
