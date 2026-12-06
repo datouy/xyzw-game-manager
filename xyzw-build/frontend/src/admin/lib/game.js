@@ -290,36 +290,50 @@ export async function runDailyMaintenance(agent, role) {
   };
 }
 
-export async function runArena(agent, count = 1) {
-  const hour = new Date().getHours();
-  if (hour < 6 || hour >= 22) {
-    throw new Error('竞技场仅在 06:00–22:00 开放，当前时段无法挑战');
-  }
+async function prepareArenaBattle(agent) {
   let battleVersion = null;
   let selfRoleId = null;
   try {
     const battle = await sendCommand(agent, 'fight_startlevel', {}, 15000);
     battleVersion = battle?.battleData?.version || battle?.version || null;
     selfRoleId = battle?.battleData?.leftTeam?.roleId || null;
-  } catch {
-    // 部分账号可以直接挑战；拿不到战斗版本时继续使用基础参数。
+  } catch (error) {
+    if (error?.safetyStop) throw error;
+    // Some accounts can challenge directly without the preview battle version.
   }
+  return { battleVersion, selfRoleId };
+}
+
+async function readArenaTargets(agent) {
+  try {
+    return await sendCommand(agent, 'arena_getareatarget', {}, 8000);
+  } catch (error) {
+    if (error?.safetyStop) throw error;
+    // Some servers do not answer the target endpoint; the nearby rank list works as a fallback.
+    return sendCommand(agent, 'arena_getarearank', {}, 8000);
+  }
+}
+
+function pickArenaTargetId(targets, selfRoleId) {
+  const candidates = targets?.rankList || targets?.roleList || targets?.targets || targets?.targetList || targets?.list || [];
+  const selfRank = Number(candidates.find((item) => Number(item.roleId) === Number(selfRoleId))?.rank || 0);
+  const candidate = selfRank
+    ? candidates.find((item) => Number(item.rank) > selfRank) || candidates.at(-1)
+    : candidates[0];
+  return candidate?.roleId || candidate?.id || targets?.targetId || targets?.roleId || null;
+}
+
+export async function runArena(agent, count = 1) {
+  const hour = new Date().getHours();
+  if (hour < 6 || hour >= 22) {
+    throw new Error('竞技场仅在 06:00–22:00 开放，当前时段无法挑战');
+  }
+  const { battleVersion, selfRoleId } = await prepareArenaBattle(agent);
   let completed = 0;
   for (let index = 0; index < count; index += 1) {
     await sendCommand(agent, 'arena_startarea', battleVersion ? { battleVersion } : {}, 10000);
-    let targets = null;
-    try {
-      targets = await sendCommand(agent, 'arena_getareatarget', {}, 6000);
-    } catch {
-      // 部分时段目标接口不回包，改用竞技场排行榜中的相邻目标。
-      targets = await sendCommand(agent, 'arena_getarearank', {}, 8000);
-    }
-    const candidates = targets?.rankList || targets?.roleList || targets?.targets || targets?.list || [];
-    const selfRank = Number(candidates.find((item) => Number(item.roleId) === Number(selfRoleId))?.rank || 0);
-    const candidate = selfRank
-      ? candidates.find((item) => Number(item.rank) > selfRank) || candidates.at(-1)
-      : candidates[0];
-    const targetId = candidate?.roleId || candidate?.id || targets?.targetId;
+    const targets = await readArenaTargets(agent);
+    const targetId = pickArenaTargetId(targets, selfRoleId);
     if (!targetId) break;
     try {
       await sendCommand(agent, 'fight_startareaarena', { ...(battleVersion ? { battleVersion } : {}), targetId }, 15000);
@@ -510,6 +524,266 @@ export async function runFreeFishing(agent, count = 3) {
     await sleep(180);
   }
   return completed;
+}
+
+export const MONTHLY_ACTIVITY_TARGETS = Object.freeze({
+  normalCapture: 320,
+  arena: 240,
+});
+
+export const MONTHLY_ACTIVITY_OPTIONS = Object.freeze([
+  {
+    key: 'normalCapture',
+    label: '捕获达标（仅普通捕获）',
+    target: MONTHLY_ACTIVITY_TARGETS.normalCapture,
+    unit: '次',
+    description: '只调用普通捕获，逐批补齐到 320 次；不会调用高级捕获。',
+  },
+  {
+    key: 'arena',
+    label: '咸神争霸一次性补全',
+    target: MONTHLY_ACTIVITY_TARGETS.arena,
+    unit: '积分',
+    description: '按稳定节奏逐场挑战，胜负都会累计积分，直到本月 240 分打满。',
+  },
+]);
+
+const NORMAL_CAPTURE_TYPE = 1;
+const MONTHLY_CAPTURE_BATCH_SIZE = 10;
+const MONTHLY_CAPTURE_PACE_MS = 1200;
+const MONTHLY_ARENA_PACE_MS = 3200;
+const MONTHLY_ARENA_MAX_BATTLES = 300;
+
+export function createDefaultMonthlyActivityOptions() {
+  return Object.fromEntries(MONTHLY_ACTIVITY_OPTIONS.map((item) => [item.key, true]));
+}
+
+function monthlyProgressNumber(node) {
+  const value = typeof node === 'object' && node !== null ? node.num ?? node.count ?? node.value : node;
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.max(0, number) : 0;
+}
+
+export function normalizeMonthlyActivityProgress(payload = {}) {
+  const activity = payload?.activity || payload?.body?.activity || payload?.body || payload || {};
+  const monthInfo = activity.myMonthInfo || {};
+  const captureNode = monthInfo['2'] ?? monthInfo[2];
+  return {
+    normalCapture: Math.min(MONTHLY_ACTIVITY_TARGETS.normalCapture, monthlyProgressNumber(captureNode)),
+    arena: Math.min(MONTHLY_ACTIVITY_TARGETS.arena, monthlyProgressNumber(activity.myArenaInfo)),
+  };
+}
+
+export async function loadMonthlyActivity(agent) {
+  const response = await sendCommand(agent, 'activity_get', {}, 10000);
+  return normalizeMonthlyActivityProgress(response);
+}
+
+async function fillMonthlyNormalCapture(agent, initial, onProgress) {
+  const target = MONTHLY_ACTIVITY_TARGETS.normalCapture;
+  let current = initial;
+  let performed = 0;
+  if (current >= target) return { ok: true, current, target, performed, message: `普通捕获已满 ${current}/${target}` };
+
+  while (current < target) {
+    const batch = Math.min(MONTHLY_CAPTURE_BATCH_SIZE, target - current);
+    try {
+      // Type 1 is the normal capture pool. Keep this fixed so this task can never use advanced capture.
+      await sendCommand(agent, 'artifact_lottery', {
+        type: NORMAL_CAPTURE_TYPE,
+        lotteryNumber: batch,
+        newFree: true,
+      }, 15000);
+    } catch (error) {
+      if (error?.safetyStop) throw error;
+      return {
+        ok: false,
+        current,
+        target,
+        performed,
+        message: `普通捕获在 ${current}/${target} 停止：${error.message}`,
+      };
+    }
+
+    performed += batch;
+    await sleep(MONTHLY_CAPTURE_PACE_MS);
+    let latest;
+    try {
+      latest = await loadMonthlyActivity(agent);
+    } catch (error) {
+      if (error?.safetyStop) throw error;
+      return {
+        ok: false,
+        current,
+        target,
+        performed,
+        message: `普通捕获已发送，但刷新进度失败：${error.message}`,
+      };
+    }
+    if (latest.normalCapture <= current) {
+      return {
+        ok: false,
+        current,
+        target,
+        performed,
+        message: `普通捕获进度停在 ${current}/${target}，请检查普通鱼竿或剩余次数`,
+      };
+    }
+    current = latest.normalCapture;
+    onProgress?.({ key: 'normalCapture', current, target, performed });
+  }
+
+  return { ok: true, current, target, performed, message: `普通捕获已补全 ${current}/${target}` };
+}
+
+async function fillMonthlyArena(agent, initial, onProgress) {
+  const target = MONTHLY_ACTIVITY_TARGETS.arena;
+  let current = initial;
+  let battles = 0;
+  if (current >= target) return { ok: true, current, target, battles, message: `咸神争霸已满 ${current}/${target}` };
+
+  const hour = new Date().getHours();
+  if (hour < 6 || hour >= 22) {
+    return {
+      ok: false,
+      current,
+      target,
+      battles,
+      message: `咸神争霸当前 ${current}/${target}，竞技场仅在 06:00–22:00 开放`,
+    };
+  }
+
+  const { battleVersion, selfRoleId } = await prepareArenaBattle(agent);
+  try {
+    await sendCommand(agent, 'arena_startarea', battleVersion ? { battleVersion } : {}, 10000);
+  } catch (error) {
+    if (error?.safetyStop) throw error;
+    return {
+      ok: false,
+      current,
+      target,
+      battles,
+      message: `咸神争霸开始失败：${error.message}`,
+    };
+  }
+
+  let stopReason = '';
+  while (current < target && battles < MONTHLY_ARENA_MAX_BATTLES) {
+    const now = new Date().getHours();
+    if (now < 6 || now >= 22) {
+      stopReason = '已到竞技场关闭时间';
+      break;
+    }
+
+    let targetId = null;
+    try {
+      const targets = await readArenaTargets(agent);
+      targetId = pickArenaTargetId(targets, selfRoleId);
+    } catch (error) {
+      if (error?.safetyStop) throw error;
+      stopReason = `获取竞技场目标失败：${error.message}`;
+      break;
+    }
+    if (!targetId) {
+      stopReason = '当前没有可挑战的竞技场目标';
+      break;
+    }
+
+    let fightError = null;
+    try {
+      await sendCommand(agent, 'fight_startareaarena', {
+        ...(battleVersion ? { battleVersion } : {}),
+        targetId,
+      }, 20000);
+    } catch (error) {
+      if (error?.safetyStop) throw error;
+      fightError = error;
+    }
+    battles += 1;
+
+    await sleep(MONTHLY_ARENA_PACE_MS);
+    let latest;
+    try {
+      latest = await loadMonthlyActivity(agent);
+    } catch (error) {
+      if (error?.safetyStop) throw error;
+      stopReason = `战斗后刷新月度积分失败：${error.message}`;
+      break;
+    }
+
+    if (latest.arena <= current) {
+      await sleep(2200);
+      try {
+        latest = await loadMonthlyActivity(agent);
+      } catch (error) {
+        if (error?.safetyStop) throw error;
+        stopReason = `战斗后刷新月度积分失败：${error.message}`;
+        break;
+      }
+    }
+    if (latest.arena <= current) {
+      stopReason = fightError
+        ? `竞技场对决失败：${fightError.message}`
+        : '月度积分没有增加，可能挑战次数不足或目标已失效';
+      break;
+    }
+
+    current = latest.arena;
+    onProgress?.({ key: 'arena', current, target, battles });
+  }
+
+  if (current >= target) {
+    return { ok: true, current, target, battles, message: `咸神争霸已补满 ${current}/${target}，共挑战 ${battles} 场` };
+  }
+  if (!stopReason && battles >= MONTHLY_ARENA_MAX_BATTLES) {
+    stopReason = `达到 ${MONTHLY_ARENA_MAX_BATTLES} 场安全上限`;
+  }
+  return {
+    ok: false,
+    current,
+    target,
+    battles,
+    message: `咸神争霸在 ${current}/${target} 停止：${stopReason || '月度积分未达到上限'}`,
+  };
+}
+
+export async function runMonthlyActivityFill(agent, role, options = {}) {
+  const settings = { ...createDefaultMonthlyActivityOptions(), ...options };
+  const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
+  if (!settings.normalCapture && !settings.arena) throw new Error('请至少选择一个月度活动');
+
+  let progress = await loadMonthlyActivity(agent);
+  const items = [];
+
+  if (settings.normalCapture) {
+    const result = await fillMonthlyNormalCapture(agent, progress.normalCapture, onProgress);
+    progress = { ...progress, normalCapture: result.current };
+    items.push({ key: 'normalCapture', label: '捕获达标', ok: result.ok, message: result.message, ...result });
+  }
+
+  if (settings.arena) {
+    const result = await fillMonthlyArena(agent, progress.arena, onProgress);
+    progress = { ...progress, arena: result.current };
+    items.push({ key: 'arena', label: '咸神争霸', ok: result.ok, message: result.message, ...result });
+  }
+
+  try {
+    progress = await loadMonthlyActivity(agent);
+  } catch {
+    // Keep the last confirmed progress if the final refresh has no response.
+  }
+  let latestRole = role;
+  try { latestRole = await readRole(agent); } catch {}
+
+  const failed = items.filter((item) => !item.ok);
+  return {
+    ok: failed.length === 0,
+    status: failed.length ? (failed.length === items.length ? '失败' : '部分完成') : '成功',
+    detail: items.map((item) => item.message).join('；'),
+    items,
+    progress,
+    role: latestRole,
+  };
 }
 
 const DAILY_BOSS_IDS = [9904, 9905, 9901, 9902, 9903, 9904, 9905];
