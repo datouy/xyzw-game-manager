@@ -1,5 +1,5 @@
 param(
-    [string]$Version = '1.0.0',
+    [string]$Version = '1.1.0',
     [string]$NodeExe = 'C:\Users\Dtou\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
 )
 
@@ -39,10 +39,11 @@ try {
         '1. Extract the complete ZIP folder.',
         '2. Double-click the startup BAT file.',
         '3. Open http://127.0.0.1:8123/ in a browser.',
-        '4. Close the server window to stop the local service.',
+        '4. On first capture, click Install Security Certificate in the dashboard. The app generates and installs a local certificate automatically.',
+        '5. Close the server window to stop the local service.',
         '',
         'Account tokens remain on this computer only.',
-        'See README.md for the optional capture certificate setup.'
+        'No ca.cer or leaf.pfx download is required. See README.md for details.'
     ) -join [Environment]::NewLine
     $guide | Set-Content -LiteralPath (Join-Path $packageRoot 'PORTABLE.txt') -Encoding ascii
 
