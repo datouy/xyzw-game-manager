@@ -46,25 +46,38 @@ const TASK_TYPES = [
   { key: 'test', label: '测试角色连接', description: '只连接并读取角色信息。' },
 ];
 const allowedTasks = TASK_TYPES.map((item) => item.key);
+const DEFAULT_TASK_TYPES = ['renew', 'daily', 'blackmarket', 'benefits', 'challenges', 'club'];
+const DEFAULT_DAILY_IDS = [2, 3, 4, 5, 6, 12, 13];
+const TASK_PLANS_STORAGE_KEY = 'xyzwTaskPlansV1';
+const ACTIVE_TASK_PLAN_STORAGE_KEY = 'xyzwTaskPlanActiveV1';
+const STANDARD_PLAN_ID = '';
 const requestedTask = String(route.query.task || '').replaceAll('_', '-');
 const requestedTasks = requestedTask === 'towers' ? ['normal-tower', 'evo-tower'] : [requestedTask];
+const hasTaskQuery = requestedTasks.every((key) => allowedTasks.includes(key));
 const selected = ref([]);
 const running = ref(false);
-const selectedTaskTypes = ref(requestedTasks.every((key) => allowedTasks.includes(key)) ? requestedTasks : ['renew']);
+const selectedTaskTypes = ref(hasTaskQuery ? requestedTasks : [...DEFAULT_TASK_TYPES]);
 const results = reactive([]);
 const logs = ref([]);
 const dailyMode = ref('fill');
-const selectedDaily = ref([]);
+const selectedDaily = ref([...DEFAULT_DAILY_IDS]);
 const dailyCounts = reactive(Object.fromEntries(DAILY_TASKS.map((item) => [item.id, item.defaultQuantity || 1])));
 const dailySnapshots = reactive({});
 const dailyLoading = ref(false);
-const claimRewards = ref(false);
-const BLACK_MARKET_STORAGE_KEY = 'xyzwBlackMarketConfigV1';
+const claimRewards = ref(true);
+const BLACK_MARKET_STORAGE_KEY = 'xyzwBlackMarketConfigV2';
 const blackMarketConfig = reactive(loadBlackMarketConfig());
 const blackMarketSnapshots = reactive({});
 const blackMarketLoading = ref(false);
 const benefitOptions = reactive(createDefaultBenefitClaimOptions());
 const challengeOptions = reactive(createDefaultChallengeActions());
+const savedTaskPlans = ref(loadTaskPlans());
+const rememberedPlanId = localStorage.getItem(ACTIVE_TASK_PLAN_STORAGE_KEY) || '';
+const activePlanId = ref(!hasTaskQuery && savedTaskPlans.value.some((plan) => plan.id === rememberedPlanId) ? rememberedPlanId : STANDARD_PLAN_ID);
+const planFeedback = ref('');
+const showPlanNameInput = ref(false);
+const newPlanName = ref('');
+const deletePlanArmed = ref(false);
 
 const selectedAccounts = computed(() => {
   return accounts.value.filter((account) => selected.value.includes(accountKey(account)));
@@ -72,11 +85,18 @@ const selectedAccounts = computed(() => {
 
 const canRun = computed(() => {
   if (!selected.value.length || !selectedTaskTypes.value.length || running.value) return false;
-  if (isTaskSelected('daily') && !selectedDaily.value.length) return false;
-  if (isTaskSelected('blackmarket') && !enabledBlackMarketRuleCount.value) return false;
-  if (isTaskSelected('benefits') && !enabledBenefitCount.value) return false;
-  if (isTaskSelected('challenges') && !enabledChallengeCount.value) return false;
   return true;
+});
+
+const blockingReasons = computed(() => {
+  const reasons = [];
+  if (!selected.value.length) reasons.push('请选择至少一个角色');
+  if (!selectedTaskTypes.value.length) reasons.push('请选择至少一个任务类型');
+  if (isTaskSelected('daily') && !selectedDaily.value.length) reasons.push('自定义每日任务：请在下方的每日任务清单中勾选具体项目');
+  if (isTaskSelected('blackmarket') && !enabledBlackMarketRuleCount.value) reasons.push('黑市自助购买：请在下方启用至少一条购买规则');
+  if (isTaskSelected('benefits') && !enabledBenefitCount.value) reasons.push('日常补全与领取：请在下方勾选至少一个领取项目');
+  if (isTaskSelected('challenges') && !enabledChallengeCount.value) reasons.push('每日挑战与限时活动：请在下方勾选至少一个具体活动');
+  return reasons;
 });
 
 const selectedTaskLabels = computed(() => {
@@ -111,6 +131,160 @@ function loadBlackMarketConfig() {
 watch(blackMarketConfig, (value) => {
   localStorage.setItem(BLACK_MARKET_STORAGE_KEY, JSON.stringify(value));
 }, { deep: true });
+
+function cloneJson(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function loadTaskPlans() {
+  try {
+    const list = JSON.parse(localStorage.getItem(TASK_PLANS_STORAGE_KEY) || '[]');
+    return Array.isArray(list)
+      ? list.filter((plan) => plan && typeof plan === 'object' && plan.id && plan.name)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function createStandardTaskPlan() {
+  return {
+    id: STANDARD_PLAN_ID,
+    name: '标准日常',
+    selectedTaskTypes: [...DEFAULT_TASK_TYPES],
+    selectedDaily: [...DEFAULT_DAILY_IDS],
+    dailyMode: 'fill',
+    dailyCounts: Object.fromEntries(DAILY_TASKS.map((item) => [item.id, item.defaultQuantity || 1])),
+    claimRewards: true,
+    benefitOptions: createDefaultBenefitClaimOptions(),
+    challengeOptions: createDefaultChallengeActions(),
+    blackMarketConfig: createDefaultBlackMarketConfig(),
+  };
+}
+
+function snapshotTaskPlan(name, id = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`) {
+  return {
+    id,
+    name,
+    selectedTaskTypes: [...selectedTaskTypes.value],
+    selectedDaily: [...selectedDaily.value],
+    dailyMode: dailyMode.value,
+    dailyCounts: { ...dailyCounts },
+    claimRewards: claimRewards.value,
+    benefitOptions: { ...benefitOptions },
+    challengeOptions: { ...challengeOptions },
+    blackMarketConfig: cloneJson(blackMarketConfig),
+    savedAt: new Date().toISOString(),
+  };
+}
+
+function applyTaskPlan(plan) {
+  const source = plan || createStandardTaskPlan();
+  const validTaskTypes = new Set(allowedTasks);
+  const validDailyIds = new Set(DAILY_TASKS.filter((item) => item.executable).map((item) => item.id));
+  const taskTypes = Array.isArray(source.selectedTaskTypes)
+    ? source.selectedTaskTypes.filter((key) => validTaskTypes.has(key))
+    : DEFAULT_TASK_TYPES;
+  const dailyIds = Array.isArray(source.selectedDaily)
+    ? source.selectedDaily.map(Number).filter((id) => validDailyIds.has(id))
+    : DEFAULT_DAILY_IDS;
+
+  selectedTaskTypes.value = taskTypes.length ? taskTypes : [...DEFAULT_TASK_TYPES];
+  selectedDaily.value = dailyIds;
+  dailyMode.value = source.dailyMode === 'custom' ? 'custom' : 'fill';
+  for (const task of DAILY_TASKS) {
+    const count = Number(source.dailyCounts?.[task.id] ?? task.defaultQuantity ?? 1);
+    dailyCounts[task.id] = Number.isFinite(count) ? Math.max(1, count) : task.defaultQuantity || 1;
+  }
+  claimRewards.value = source.claimRewards == null ? true : Boolean(source.claimRewards);
+
+  const benefitSource = source.benefitOptions || createDefaultBenefitClaimOptions();
+  for (const item of BENEFIT_CLAIM_OPTIONS) benefitOptions[item.key] = Boolean(benefitSource[item.key]);
+  const challengeSource = source.challengeOptions || createDefaultChallengeActions();
+  for (const item of CHALLENGE_ACTIONS) challengeOptions[item.key] = Boolean(challengeSource[item.key]);
+  Object.assign(blackMarketConfig, normalizeBlackMarketConfig(source.blackMarketConfig || createDefaultBlackMarketConfig()));
+  planFeedback.value = `已应用方案：${source.name || '标准日常'}`;
+}
+
+function changeTaskPlan() {
+  showPlanNameInput.value = false;
+  deletePlanArmed.value = false;
+  const plan = savedTaskPlans.value.find((item) => item.id === activePlanId.value);
+  if (plan) applyTaskPlan(plan);
+  else {
+    activePlanId.value = STANDARD_PLAN_ID;
+    applyTaskPlan(createStandardTaskPlan());
+  }
+}
+
+function beginSaveTaskPlanAs() {
+  newPlanName.value = `方案 ${savedTaskPlans.value.length + 1}`;
+  showPlanNameInput.value = true;
+  deletePlanArmed.value = false;
+}
+
+function cancelSaveTaskPlan() {
+  showPlanNameInput.value = false;
+  newPlanName.value = '';
+}
+
+function confirmSaveTaskPlan() {
+  const name = newPlanName.value.trim();
+  if (!name) return;
+  const plan = snapshotTaskPlan(name);
+  savedTaskPlans.value = [plan, ...savedTaskPlans.value];
+  activePlanId.value = plan.id;
+  planFeedback.value = `已保存方案：${name}`;
+  showPlanNameInput.value = false;
+  newPlanName.value = '';
+}
+
+function updateActiveTaskPlan() {
+  const index = savedTaskPlans.value.findIndex((item) => item.id === activePlanId.value);
+  if (index < 0) {
+    beginSaveTaskPlanAs();
+    return;
+  }
+  const current = savedTaskPlans.value[index];
+  const updated = snapshotTaskPlan(current.name, current.id);
+  savedTaskPlans.value[index] = updated;
+  planFeedback.value = `已更新方案：${current.name}`;
+}
+
+function deleteActiveTaskPlan() {
+  const plan = savedTaskPlans.value.find((item) => item.id === activePlanId.value);
+  if (!plan) return;
+  if (!deletePlanArmed.value) {
+    deletePlanArmed.value = true;
+    planFeedback.value = `再次点击“确认删除”以删除方案：${plan.name}`;
+    return;
+  }
+  savedTaskPlans.value = savedTaskPlans.value.filter((item) => item.id !== activePlanId.value);
+  activePlanId.value = STANDARD_PLAN_ID;
+  deletePlanArmed.value = false;
+  applyTaskPlan(createStandardTaskPlan());
+  planFeedback.value = `已删除方案：${plan.name}`;
+}
+
+function restoreStandardTaskPlan() {
+  activePlanId.value = STANDARD_PLAN_ID;
+  deletePlanArmed.value = false;
+  applyTaskPlan(createStandardTaskPlan());
+  planFeedback.value = '已恢复标准日常方案';
+}
+
+watch(savedTaskPlans, (value) => {
+  localStorage.setItem(TASK_PLANS_STORAGE_KEY, JSON.stringify(value));
+}, { deep: true });
+
+watch(activePlanId, (value) => {
+  deletePlanArmed.value = false;
+  if (value) localStorage.setItem(ACTIVE_TASK_PLAN_STORAGE_KEY, value);
+  else localStorage.removeItem(ACTIVE_TASK_PLAN_STORAGE_KEY);
+});
+
+const initialSavedPlan = savedTaskPlans.value.find((plan) => plan.id === activePlanId.value);
+if (initialSavedPlan) applyTaskPlan(initialSavedPlan);
 
 function accountKey(account) {
   return account.id || account.name;
@@ -480,9 +654,22 @@ function validateSelection() {
   return '';
 }
 
+function scrollToFirstMissingConfig() {
+  let selector = '';
+  if (isTaskSelected('daily') && !selectedDaily.value.length) selector = '.daily-picker';
+  else if (isTaskSelected('blackmarket') && !enabledBlackMarketRuleCount.value) selector = '.black-market-picker';
+  else if (isTaskSelected('benefits') && !enabledBenefitCount.value) selector = '.benefit-picker';
+  else if (isTaskSelected('challenges') && !enabledChallengeCount.value) selector = '.challenge-picker';
+  if (!selector) return;
+  requestAnimationFrame(() => {
+    document.querySelector(selector)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+}
+
 async function run() {
   const validation = validateSelection();
   if (validation) {
+    scrollToFirstMissingConfig();
     log('warn', validation);
     return;
   }
@@ -525,6 +712,27 @@ async function run() {
 
       <div class="surface card">
         <h2 class="section-title">执行任务</h2>
+        <div class="task-plan-panel">
+          <div class="task-plan-head">
+            <label for="task-plan-select">执行方案</label>
+            <select id="task-plan-select" v-model="activePlanId" class="select" :disabled="running" @change="changeTaskPlan">
+              <option :value="STANDARD_PLAN_ID">标准日常（默认）</option>
+              <option v-for="plan in savedTaskPlans" :key="plan.id" :value="plan.id">{{ plan.name }}</option>
+            </select>
+          </div>
+          <div class="button-row">
+            <button class="btn small" :disabled="running" @click="beginSaveTaskPlanAs">保存为新方案</button>
+            <button class="btn small" :disabled="running || !activePlanId" @click="updateActiveTaskPlan">保存修改</button>
+            <button class="btn small" :disabled="running || !activePlanId" @click="deleteActiveTaskPlan">{{ deletePlanArmed ? '确认删除' : '删除方案' }}</button>
+            <button class="btn small" :disabled="running" @click="restoreStandardTaskPlan">恢复标准</button>
+          </div>
+          <div v-if="showPlanNameInput" class="task-plan-name">
+            <input v-model="newPlanName" class="input" maxlength="40" placeholder="方案名称" :disabled="running" @keyup.enter="confirmSaveTaskPlan" />
+            <button class="btn small primary" :disabled="running || !newPlanName.trim()" @click="confirmSaveTaskPlan">创建方案</button>
+            <button class="btn small" :disabled="running" @click="cancelSaveTaskPlan">取消</button>
+          </div>
+          <div class="muted">{{ planFeedback || `已保存 ${savedTaskPlans.length} 个自定义方案，方案只保存在本机。` }}</div>
+        </div>
         <div class="field">
           <label>任务类型（可多选）</label>
           <div class="task-type-list">
@@ -545,6 +753,10 @@ async function run() {
           <strong>{{ selectedTaskLabels.join(' → ') }}</strong>
         </div>
         <div v-else class="hint" style="margin-top: 10px">请至少勾选一个任务类型。</div>
+        <div v-if="blockingReasons.length" class="task-blockers">
+          <strong>还不能执行，缺少以下配置</strong>
+          <span v-for="reason in blockingReasons" :key="reason">{{ reason }}</span>
+        </div>
       </div>
     </section>
 
@@ -648,7 +860,7 @@ async function run() {
       <div class="section-head daily-picker-head">
         <div>
           <h2 class="section-title">日常补全与领取</h2>
-          <div class="muted">默认全部关闭，请逐项确认后勾选。没有可领内容或当天已经领取时，游戏会跳过。</div>
+          <div class="muted">标准方案已勾选常用领取项目；可以按需增删，然后保存为自定义方案。</div>
         </div>
         <div class="button-row">
           <button class="btn small" :disabled="running" @click="setAllBenefitOptions(true)">全选</button>
@@ -671,7 +883,7 @@ async function run() {
       <div class="section-head daily-picker-head">
         <div>
           <h2 class="section-title">每日挑战与限时活动</h2>
-          <div class="muted">默认全部关闭，请逐项确认后勾选。执行时会读取实时进度；已经在其他设备完成或没有免费次数时，游戏会自动跳过。</div>
+          <div class="muted">标准方案包含常用免费挑战，不包含两种咸将塔；执行时会读取实时进度。</div>
         </div>
         <div class="button-row">
           <button class="btn small" :disabled="running" @click="setAllChallengeOptions(true)">全选</button>
@@ -724,7 +936,7 @@ async function run() {
       </div>
 
       <div class="daily-safety-note">
-        黑市规则会真实消耗金币或金砖。默认不启用任何购买规则，也不会自动刷新；需要购买时必须自行打开规则并检查价格阈值。
+        黑市规则会真实消耗金币或金砖。标准方案启用青铜宝箱、低价黄金宝箱、铂金宝箱和 7 折黄金鱼竿；执行前请确认价格阈值。
       </div>
 
       <div class="market-rule-list">

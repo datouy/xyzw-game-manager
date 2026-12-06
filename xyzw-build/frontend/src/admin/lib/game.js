@@ -594,7 +594,8 @@ export const CHALLENGE_ACTIONS = Object.freeze([
 ]);
 
 export function createDefaultChallengeActions() {
-  return Object.fromEntries(CHALLENGE_ACTIONS.map((item) => [item.key, false]));
+  const enabled = new Set(['dailyBoss', 'arena', 'battlePass', 'genieSweep', 'genieTickets', 'legionBossFree']);
+  return Object.fromEntries(CHALLENGE_ACTIONS.map((item) => [item.key, enabled.has(item.key)]));
 }
 
 const LEGION_FREE_BOSS_ATTACKS = 2;
@@ -1002,14 +1003,14 @@ export const BLACK_MARKET_GOODS = Object.freeze([
 export function createDefaultBlackMarketConfig() {
   return {
     storeId: 1,
-    refreshAfterPurchase: false,
-    refreshTimes: 0,
+    refreshAfterPurchase: true,
+    refreshTimes: 1,
     rules: {
-      1: { enabled: false, condition: 'always', maxPrice: 0, discountPercent: 0 },
-      2: { enabled: false, condition: 'price', maxPrice: 250, discountPercent: 0 },
-      3: { enabled: false, condition: 'always', maxPrice: 0, discountPercent: 0 },
+      1: { enabled: true, condition: 'always', maxPrice: 0, discountPercent: 0 },
+      2: { enabled: true, condition: 'price', maxPrice: 250, discountPercent: 0 },
+      3: { enabled: true, condition: 'always', maxPrice: 0, discountPercent: 0 },
       6: { enabled: false, condition: 'discount', maxPrice: 0, discountPercent: 70 },
-      12: { enabled: false, condition: 'discount', maxPrice: 0, discountPercent: 70 },
+      12: { enabled: true, condition: 'discount', maxPrice: 0, discountPercent: 70 },
     },
   };
 }
@@ -1312,7 +1313,7 @@ export const BENEFIT_CLAIM_OPTIONS = Object.freeze([
 ]);
 
 export function createDefaultBenefitClaimOptions() {
-  return Object.fromEntries(BENEFIT_CLAIM_OPTIONS.map((item) => [item.key, false]));
+  return Object.fromEntries(BENEFIT_CLAIM_OPTIONS.map((item) => [item.key, true]));
 }
 
 export async function runBenefitClaims(agent, role, options = {}) {
