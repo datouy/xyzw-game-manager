@@ -780,47 +780,34 @@ async function run() {
       <RouterLink class="btn" to="/admin/dashboard">返回控制台</RouterLink>
     </div>
 
-    <section class="split-grid">
-      <div class="surface card">
-        <div class="section-head">
-          <h2 class="section-title">选择角色</h2>
-          <div class="button-row"><button class="btn small" @click="selectAll">全选</button><button class="btn small" @click="clearSelection">取消</button></div>
-        </div>
-        <div v-if="accounts.length" class="account-list">
-          <label v-for="account in accounts" :key="accountKey(account)" class="account-item" :class="{ active: isSelected(account) }">
-            <input type="checkbox" :checked="isSelected(account)" @change="toggle(account)" />
-            <span>{{ account.name || '未命名角色' }}</span>
-            <span class="account-meta">{{ account.server || '' }}</span>
-          </label>
-        </div>
-        <div v-else class="empty">还没有角色，请先添加 Token。</div>
-      </div>
+    <section class="task-workspace">
+      <div class="task-main-column">
+        <section class="surface card task-account-card">
+          <div class="section-head">
+            <h2 class="section-title">选择角色</h2>
+            <div class="button-row"><button class="btn small" @click="selectAll">全选</button><button class="btn small" @click="clearSelection">取消</button></div>
+          </div>
+          <div v-if="accounts.length" class="account-list">
+            <label v-for="account in accounts" :key="accountKey(account)" class="account-item" :class="{ active: isSelected(account) }">
+              <input type="checkbox" :checked="isSelected(account)" @change="toggle(account)" />
+              <span>{{ account.name || '未命名角色' }}</span>
+              <span class="account-meta">{{ account.server || '' }}</span>
+            </label>
+          </div>
+          <div v-else class="empty">还没有角色，请先添加 Token。</div>
+        </section>
 
-      <div class="surface card">
-        <h2 class="section-title">执行任务</h2>
-        <div class="task-plan-panel">
-          <div class="task-plan-head">
-            <label for="task-plan-select">执行方案</label>
-            <select id="task-plan-select" v-model="activePlanId" class="select" :disabled="running" @change="changeTaskPlan">
-              <option :value="STANDARD_PLAN_ID">标准任务清单（默认）</option>
-              <option v-for="plan in savedTaskPlans" :key="plan.id" :value="plan.id">{{ plan.name }}</option>
-            </select>
+        <section class="surface card task-picker-card">
+          <div class="section-head task-picker-head">
+            <div>
+              <h2 class="section-title">逐项任务</h2>
+              <div class="muted">按角色组合需要的动作；每个任务只执行一次。</div>
+            </div>
+            <div class="button-row">
+              <button class="btn small" type="button" :disabled="running" @click="selectDefaultTasks">恢复默认</button>
+              <button class="btn small" type="button" :disabled="running" @click="clearTaskSelection">全部取消</button>
+            </div>
           </div>
-          <div class="button-row">
-            <button class="btn small" :disabled="running" @click="beginSaveTaskPlanAs">保存为新方案</button>
-            <button class="btn small" :disabled="running || !activePlanId" @click="updateActiveTaskPlan">保存修改</button>
-            <button class="btn small" :disabled="running || !activePlanId" @click="deleteActiveTaskPlan">{{ deletePlanArmed ? '确认删除' : '删除方案' }}</button>
-            <button class="btn small" :disabled="running" @click="restoreStandardTaskPlan">恢复标准</button>
-          </div>
-          <div v-if="showPlanNameInput" class="task-plan-name">
-            <input v-model="newPlanName" class="input" maxlength="40" placeholder="方案名称" :disabled="running" @keyup.enter="confirmSaveTaskPlan" />
-            <button class="btn small primary" :disabled="running || !newPlanName.trim()" @click="confirmSaveTaskPlan">创建方案</button>
-            <button class="btn small" :disabled="running" @click="cancelSaveTaskPlan">取消</button>
-          </div>
-          <div class="muted">{{ planFeedback || `已保存 ${savedTaskPlans.length} 个自定义方案，方案只保存在本机。` }}</div>
-        </div>
-        <div class="field">
-          <label>逐项任务（可多选）</label>
           <div class="task-groups">
             <section v-for="group in TASK_GROUPS" :key="group.key" class="task-group-card">
               <div class="task-group-head">
@@ -841,25 +828,53 @@ async function run() {
               </div>
             </section>
           </div>
-          <div class="button-row" style="margin-top: 8px">
-            <button class="btn small" type="button" :disabled="running" @click="selectDefaultTasks">恢复默认勾选</button>
-            <button class="btn small" type="button" :disabled="running" @click="clearTaskSelection">全部取消</button>
-            <span class="muted">每个任务只执行一次，不再通过多个入口重复触发。</span>
-          </div>
-        </div>
-        <button class="btn primary" style="width: 100%; margin-top: 12px" :disabled="!canRun" @click="run">
-          {{ running ? '执行中…' : `对 ${selected.length} 个角色执行 ${selectedTaskTypes.length} 项任务` }}
-        </button>
-        <div v-if="selectedTaskLabels.length" class="selected-task-summary">
-          <span>本次顺序</span>
-          <strong>{{ selectedTaskLabels.join(' → ') }}</strong>
-        </div>
-        <div v-else class="hint" style="margin-top: 10px">请至少勾选一个具体任务。</div>
-        <div v-if="blockingReasons.length" class="task-blockers">
-          <strong>还不能执行，缺少以下配置</strong>
-          <span v-for="reason in blockingReasons" :key="reason">{{ reason }}</span>
-        </div>
+        </section>
       </div>
+
+      <aside class="task-run-column">
+        <section class="surface card task-run-card">
+          <div class="section-head task-run-head">
+            <div>
+              <h2 class="section-title">执行任务</h2>
+              <div class="muted">{{ selected.length }} 个角色 · {{ selectedTaskTypes.length }} 项任务</div>
+            </div>
+            <span class="pill" :class="canRun ? 'ok' : 'warn'">{{ canRun ? '可执行' : '待配置' }}</span>
+          </div>
+          <div class="task-plan-panel">
+            <div class="task-plan-head">
+              <label for="task-plan-select">执行方案</label>
+              <select id="task-plan-select" v-model="activePlanId" class="select" :disabled="running" @change="changeTaskPlan">
+                <option :value="STANDARD_PLAN_ID">标准任务清单（默认）</option>
+                <option v-for="plan in savedTaskPlans" :key="plan.id" :value="plan.id">{{ plan.name }}</option>
+              </select>
+            </div>
+            <div class="button-row">
+              <button class="btn small" :disabled="running" @click="beginSaveTaskPlanAs">保存为新方案</button>
+              <button class="btn small" :disabled="running || !activePlanId" @click="updateActiveTaskPlan">保存修改</button>
+              <button class="btn small" :disabled="running || !activePlanId" @click="deleteActiveTaskPlan">{{ deletePlanArmed ? '确认删除' : '删除方案' }}</button>
+              <button class="btn small" :disabled="running" @click="restoreStandardTaskPlan">恢复标准</button>
+            </div>
+            <div v-if="showPlanNameInput" class="task-plan-name">
+              <input v-model="newPlanName" class="input" maxlength="40" placeholder="方案名称" :disabled="running" @keyup.enter="confirmSaveTaskPlan" />
+              <button class="btn small primary" :disabled="running || !newPlanName.trim()" @click="confirmSaveTaskPlan">创建方案</button>
+              <button class="btn small" :disabled="running" @click="cancelSaveTaskPlan">取消</button>
+            </div>
+            <div class="muted">{{ planFeedback || `已保存 ${savedTaskPlans.length} 个自定义方案，方案只保存在本机。` }}</div>
+          </div>
+          <div v-if="selectedTaskLabels.length" class="selected-task-summary">
+            <span>本次顺序</span>
+            <strong>{{ selectedTaskLabels.join(' → ') }}</strong>
+          </div>
+          <div v-else class="hint">请至少勾选一个具体任务。</div>
+          <div v-if="blockingReasons.length" class="task-blockers">
+            <strong>还不能执行，缺少以下配置</strong>
+            <span v-for="reason in blockingReasons" :key="reason">{{ reason }}</span>
+          </div>
+          <button class="btn primary task-run-button" :disabled="!canRun" @click="run">
+            {{ running ? '执行中…' : `对 ${selected.length} 个角色执行 ${selectedTaskTypes.length} 项任务` }}
+          </button>
+        </section>
+      </aside>
     </section>
 
     <div class="daily-safety-note">
