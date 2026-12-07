@@ -1,163 +1,17 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#f5f4f0" />
-  <title>控制台 - XYZW 游戏管理系统</title>
-  <link rel="icon" type="image/svg+xml" href="/vite.svg" />
-  <style>
-    :root {
-      --paper: #f5f4f0;
-      --surface: #fbfaf7;
-      --raised: #ffffff;
-      --ink: #20221f;
-      --sub: #63655f;
-      --muted: #92938d;
-      --line: #e5e3dc;
-      --accent: #3f6657;
-      --accent-soft: #e7eee9;
-    }
-    html[data-theme="dark"] {
-      --paper: #191a18;
-      --surface: #20211f;
-      --raised: #242522;
-      --ink: #efeee9;
-      --sub: #b2b2aa;
-      --muted: #777972;
-      --line: #33352f;
-      --accent: #96b9a8;
-      --accent-soft: #293a32;
-    }
-    * { box-sizing: border-box; }
-    html, body { margin: 0; min-height: 100%; background: var(--paper); color: var(--ink); }
-    body {
-      min-width: 320px;
-      font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-      -webkit-font-smoothing: antialiased;
-    }
-    a { color: inherit; text-decoration: none; }
-    button { font: inherit; }
-    .dashboard-nav {
-      position: sticky;
-      top: 0;
-      z-index: 50;
-      width: 100%;
-      border-bottom: 1px solid var(--line);
-      background: color-mix(in srgb, var(--paper) 94%, transparent);
-      backdrop-filter: blur(16px);
-    }
-    .dashboard-nav-inner {
-      display: flex;
-      width: min(1120px, 100%);
-      min-height: 58px;
-      margin: 0 auto;
-      padding: 0 20px;
-      align-items: center;
-      gap: 22px;
-    }
-    .brand { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; font-weight: 600; }
-    .brand img { width: 30px; height: 30px; object-fit: contain; }
-    .brand-text { font-size: 14px; }
-    .nav-list { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
-    .nav-item {
-      display: inline-flex;
-      min-height: 34px;
-      padding: 0 11px;
-      align-items: center;
-      gap: 6px;
-      border-radius: 8px;
-      color: var(--sub);
-      font-size: 12px;
-      white-space: nowrap;
-    }
-    .nav-item:hover { background: var(--line); color: var(--ink); }
-    .nav-item.active { background: var(--accent-soft); color: var(--accent); }
-    .nav-icon { font-size: 12px; opacity: .72; }
-    .nav-right { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
-    .icon-button {
-      width: 32px;
-      height: 32px;
-      border: 0;
-      border-radius: 50%;
-      color: var(--sub);
-      background: transparent;
-      cursor: pointer;
-    }
-    .icon-button:hover { background: var(--line); color: var(--ink); }
-    .user-info { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--sub); }
-    .user-avatar { width: 28px; height: 28px; border-radius: 7px; background: var(--line); }
-    .main { min-height: calc(100vh - 58px); }
-    .console-loading { display: grid; min-height: calc(100vh - 58px); place-items: center; color: var(--muted); font-size: 13px; }
-    @media (max-width: 860px) {
-      .nav-item { padding: 0 8px; }
-      .nav-icon { display: none; }
-      .user-info .username { display: none; }
-    }
-    @media (max-width: 620px) {
-      .dashboard-nav-inner { padding: 0 12px; gap: 10px; }
-      .brand-text { display: none; }
-      .nav-list { overflow-x: auto; scrollbar-width: none; }
-      .nav-list::-webkit-scrollbar { display: none; }
-    }
-  </style>
-  <script>
-    (function () {
-      const theme = localStorage.getItem('theme') || 'light';
-      document.documentElement.dataset.theme = theme;
-      window.addEventListener('DOMContentLoaded', function () {
-        let name = '我的游戏账号';
-        try {
-          const user = JSON.parse(localStorage.getItem('user') || '{}');
-          name = user.username || user.name || name;
-        } catch (_) {}
-        const nameNode = document.getElementById('console-username');
-        if (nameNode) nameNode.textContent = name;
-        const button = document.getElementById('theme-toggle');
-        if (button) {
-          button.textContent = document.documentElement.dataset.theme === 'dark' ? '☀' : '🌙';
-          button.addEventListener('click', function () {
-            const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-            document.documentElement.dataset.theme = next;
-            localStorage.setItem('theme', next);
-            button.textContent = next === 'dark' ? '☀' : '🌙';
-          });
-        }
-      });
-    })();
-  </script>
-</head>
-<body>
-  <header class="dashboard-nav">
-    <div class="dashboard-nav-inner">
-      <a class="brand" href="/admin/dashboard" aria-label="XYZW 控制台首页">
-        <img src="/icons/xiaoyugan.png" alt="" />
-        <span class="brand-text">XYZW 控制台</span>
-      </a>
-      <nav class="nav-list" aria-label="主导航">
-        <a class="nav-item active" href="/admin/dashboard"><span class="nav-icon">⌂</span>首页</a>
-        <a class="nav-item" href="/admin/game-features"><span class="nav-icon">◇</span>游戏功能</a>
-        <a class="nav-item" href="/tokens"><span class="nav-icon">◉</span>Token管理</a>
-        <a class="nav-item" href="/admin/daily-tasks"><span class="nav-icon">✓</span>任务管理</a>
-        <a class="nav-item" href="/admin/message-test"><span class="nav-icon">◌</span>消息测试</a>
-        <a class="nav-item" href="/admin/profile"><span class="nav-icon">⚙</span>个人设置</a>
-      </nav>
-      <div class="nav-right">
-        <button class="icon-button" id="theme-toggle" type="button" aria-label="切换主题">🌙</button>
-        <div class="user-info">
-          <span class="user-avatar" aria-hidden="true"></span>
-          <span class="username" id="console-username">我的游戏账号</span>
-        </div>
-      </div>
-    </div>
-  </header>
-
-  <div id="app">
-    <div class="main">
-      <div class="console-loading" role="status">正在打开控制台…</div>
-    </div>
-  </div>
-
-  <script type="module" src="/xyzw-inject.js?v=20261205-console-1"></script>
-</body>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f5f4f0" />
+    <title>XYZW 控制台</title>
+    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <script type="module" crossorigin src="/assets/vue-console-DD6nbNwJ.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/vue-tokens-Dwvcd1rx.js">
+    <link rel="modulepreload" crossorigin href="/assets/vue-xyzw-proto-BH9VC_0i.js">
+    <link rel="stylesheet" crossorigin href="/assets/vue-console-BMvZRBzR.css">
+  </head>
+  <body>
+    <div id="app"></div>
+  </body>
 </html>

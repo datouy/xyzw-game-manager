@@ -1,16 +1,15 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue';
 import { RouterLink, RouterView } from 'vue-router';
+import { startHangupScheduler } from './lib/hangupScheduler.js';
+import { startLegacyScheduler } from './lib/legacyScheduler.js';
 
 const theme = ref('light');
 const username = ref('我的游戏账号');
 
 const navItems = [
   { to: '/admin/dashboard', icon: '⌂', label: '首页', active: ['dashboard', 'home'] },
-  { to: '/admin/game-features', icon: '◇', label: '游戏功能', active: ['features'] },
-  { to: '/tokens', icon: '◉', label: 'Token管理', active: ['tokens'] },
   { to: '/admin/daily-tasks', icon: '✓', label: '任务管理', active: ['tasks'] },
-  { to: '/admin/message-test', icon: '◌', label: '消息测试', active: ['messages'] },
   { to: '/admin/profile', icon: '⚙', label: '个人设置', active: ['profile'] },
 ];
 
@@ -23,6 +22,8 @@ function applyTheme(next) {
 }
 
 onMounted(() => {
+  startHangupScheduler();
+  startLegacyScheduler();
   theme.value = localStorage.getItem('theme') === 'dark' ? 'dark' : 'light';
   document.documentElement.dataset.theme = theme.value;
   try {

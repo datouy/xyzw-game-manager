@@ -1,10 +1,11 @@
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import SetupGuide from '../components/SetupGuide.vue';
 import { useAccounts } from '../composables/useAccounts.js';
 import { requestJson, nowTime } from '../../lib/api.js';
 import { saveCapturedAccount } from '../../lib/tokens.js';
+import { normalizeToken } from '../../../../xyzw-proto.js';
 import {
   formatDuration,
   getEvotowerState,
@@ -13,6 +14,7 @@ import {
   runEvotower,
   runHangupWithHelpers,
   runTower,
+  testAccount,
   withRole,
 } from '../lib/game.js';
 
@@ -27,12 +29,27 @@ const HEROES = {
   304: ['张星彩', '/team/zhangxingcai.png'], 314: ['孟获', '/team/menghuo.png'],
 };
 
-const { accounts, selected, selectedAccount, refresh: refreshAccounts, select } = useAccounts();
+const {
+  accounts,
+  selected,
+  selectedAccount,
+  refresh: refreshAccounts,
+  select,
+  add: addAccount,
+  remove: removeAccountRecord,
+  accountKey,
+} = useAccounts();
 const router = useRouter();
 const role = ref(null);
 const loading = ref(false);
 const action = ref('');
 const logs = ref([]);
+const showTokenForm = ref(false);
+const tokenName = ref('');
+const tokenServer = ref('');
+const tokenInput = ref('');
+const tokenBusy = ref(false);
+const tokenMessage = ref('');
 const capture = ref({ running: false, certTrusted: false, pendingIdentity: 0, accounts: [], startedAt: '' });
 let captureTimer = null;
 let logId = 0;
@@ -98,8 +115,46 @@ function selectAccount(account) {
   select(account);
 }
 
+async function addToken() {
+  const token = normalizeToken(tokenInput.value.trim());
+  if (!token || token.length < 10) {
+    tokenMessage.value = 'Token 格式不正确';
+    return;
+  }
+  tokenBusy.value = true;
+  tokenMessage.value = '正在验证 Token…';
+  const record = addAccount({
+    name: tokenName.value.trim() || `Token_${new Date().toLocaleString('zh-CN').replace(/[/:\s]/g, '')}`,
+    server: tokenServer.value.trim(),
+    token,
+    importMethod: 'manual',
+  });
+  try {
+    const currentRole = await testAccount(record);
+    record.name = currentRole.name || record.name;
+    record.server = currentRole.serverName || currentRole.server || record.server;
+    record.level = currentRole.level || record.level;
+    addAccount(record);
+    tokenMessage.value = 'Token 已验证并保存';
+    tokenInput.value = '';
+    tokenName.value = '';
+    tokenServer.value = '';
+    showTokenForm.value = false;
+  } catch (error) {
+    tokenMessage.value = `Token 已保存，但连接验证失败：${error.message}`;
+  } finally {
+    tokenBusy.value = false;
+  }
+}
+
+function deleteAccount(account) {
+  if (!window.confirm(`删除角色“${account.name || account.id}”？`)) return;
+  removeAccountRecord(account);
+  role.value = null;
+}
+
 function openDailyTaskPicker() {
-  router.push({ path: '/admin/daily-tasks', query: { task: 'daily' } });
+  router.push({ path: '/admin/daily-tasks' });
 }
 
 async function runQuick(kind) {
@@ -204,7 +259,9 @@ async function importCapturedAccounts(list = null) {
   return source.length;
 }
 
-watch(selected, () => loadRole());
+watch(selected, () => {
+  loadRole();
+});
 
 onMounted(() => {
   refreshAccounts();
@@ -231,6 +288,59 @@ onUnmounted(() => {
       @finish="finishCapture"
       @import="importCapturedAccounts()"
     />
+
+    <section id="account-manager" class="surface card account-manager">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">账号与 Token</h2>
+          <div class="muted">选择角色、验证连接和添加登录凭证都在这里完成。</div>
+        </div>
+        <div class="button-row">
+          <button class="btn small" type="button" @click="refreshAccounts">刷新</button>
+          <RouterLink class="btn small" to="/capture.html">抓取角色</RouterLink>
+          <RouterLink class="btn small" to="/bin-login.html">导入 bin</RouterLink>
+          <button class="btn small primary" type="button" @click="showTokenForm = !showTokenForm">
+            {{ showTokenForm ? '收起' : '添加或更新' }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="showTokenForm" class="account-token-form">
+        <div class="form-grid">
+          <div class="field"><label>角色名称</label><input v-model="tokenName" class="input" placeholder="例如：主号 / 盐场号" /></div>
+          <div class="field"><label>服务器（可选）</label><input v-model="tokenServer" class="input" placeholder="例如：5717服" /></div>
+          <button class="btn primary" type="button" :disabled="tokenBusy" @click="addToken">
+            {{ tokenBusy ? '验证中…' : '验证并保存' }}
+          </button>
+        </div>
+        <div class="field" style="margin-top: 10px">
+          <label>Token</label>
+          <textarea v-model="tokenInput" class="textarea" placeholder="粘贴 JSON、base64 或纯字符串 Token"></textarea>
+        </div>
+        <div v-if="tokenMessage" class="hint" style="margin-top: 8px">{{ tokenMessage }}</div>
+      </div>
+
+      <div v-if="accounts.length" class="account-list account-list-managed">
+        <div
+          v-for="account in accounts"
+          :key="accountKey(account)"
+          class="account-item account-item-managed"
+          :class="{ active: selected === accountKey(account) }"
+          @click="selectAccount(account)"
+        >
+          <div class="account-row-main">
+            <span class="account-dot" :class="{ on: account === selectedAccount && role }"></span>
+            <strong>{{ account.name || '未命名角色' }}</strong>
+            <span class="account-meta">{{ account.server || '未知服务器' }}</span>
+          </div>
+          <span class="pill">{{ selected === accountKey(account) ? '当前角色' : '已保存' }}</span>
+          <div class="button-row account-row-actions">
+            <button class="btn small danger" type="button" @click.stop="deleteAccount(account)">删除</button>
+          </div>
+        </div>
+      </div>
+      <div v-else class="empty">还没有角色。可以抓取角色、导入 bin，或直接添加 Token。</div>
+    </section>
 
     <section class="surface id-card">
       <img class="id-avatar" :src="'/icons/xiaoyugan.png'" alt="" />
@@ -290,30 +400,6 @@ onUnmounted(() => {
         <div class="metric-big">{{ role?.dailyTask?.dailyPoint != null ? `${role.dailyTask.dailyPoint} 分` : '—' }}</div>
         <div class="metric-foot"><span>进度</span><span>{{ dailySummary }}</span></div>
       </div>
-    </section>
-
-    <section class="surface card">
-      <div class="section-head">
-        <h2 class="section-title">账号</h2>
-        <div class="button-row">
-          <button class="btn small" type="button" @click="refreshAccounts">刷新</button>
-          <RouterLink class="btn small" to="/tokens">管理 Token</RouterLink>
-        </div>
-      </div>
-      <div v-if="accounts.length" class="account-list">
-        <div
-          v-for="account in accounts"
-          :key="account.id || account.name"
-          class="account-item"
-          :class="{ active: selected === (account.id || account.name) }"
-          @click="selectAccount(account)"
-        >
-          <span class="account-dot" :class="{ on: account === selectedAccount && role }"></span>
-          <span>{{ account.name || '未命名角色' }}</span>
-          <span class="account-meta">{{ account.server || '' }}</span>
-        </div>
-      </div>
-      <div v-else class="empty">还没有角色，请先抓号或添加 Token</div>
     </section>
 
     <section class="surface card">

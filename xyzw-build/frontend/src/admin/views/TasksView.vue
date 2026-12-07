@@ -1,7 +1,19 @@
 <script setup>
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { useAccounts } from '../composables/useAccounts.js';
+import {
+  checkHangupSchedule,
+  getHangupScheduleSnapshot,
+  HANGUP_INTERVAL_MS,
+  subscribeHangupSchedule,
+} from '../lib/hangupScheduler.js';
+import {
+  checkLegacySchedule,
+  getLegacyScheduleSnapshot,
+  LEGACY_INTERVAL_MS,
+  subscribeLegacySchedule,
+} from '../lib/legacyScheduler.js';
 import {
   DAILY_TASKS,
   BLACK_MARKET_GOODS,
@@ -9,87 +21,121 @@ import {
   CHALLENGE_ACTIONS,
   MONTHLY_ACTIVITY_OPTIONS,
   createDefaultBlackMarketConfig,
-  createDefaultBenefitClaimOptions,
-  createDefaultChallengeActions,
-  createDefaultMonthlyActivityOptions,
   describeBlackMarketRule,
   evaluateBlackMarketRule,
-  formatDuration,
   loadBlackMarketOffers,
   loadMonthlyActivity,
   normalizeBlackMarketConfig,
-  renewSalt,
-  runArena,
   runBlackMarketPlan,
   runBenefitClaims,
   runChallengeActions,
-  runDailyMaintenance,
   runDailyPlan,
-  runEvotower,
-  runHangupWithHelpers,
-  runLegionDaily,
   runMonthlyActivityFill,
-  runTower,
   withRole,
 } from '../lib/game.js';
 
 const route = useRoute();
 const { accounts } = useAccounts();
+const TASK_GROUP_DEFS = [
+  { key: 'daily-free', title: '每日领取与免费挑战', description: '默认勾选，每项只执行一次。' },
+  { key: 'daily-action', title: '每日任务（按需消耗）', description: '涉及金币、宝箱或招募令，默认不勾选。' },
+  { key: 'challenge', title: '可选挑战与购买', description: '竞技场、爬塔和黑市，默认不勾选。' },
+  { key: 'monthly', title: '月度活动', description: '两项活动独立选择、独立读取进度。' },
+];
 const TASK_TYPES = [
-  { key: 'renew', label: '盐罐机器人续期', description: '读取盐罐状态，接近到期时续期。' },
-  { key: 'daily', label: '自定义每日任务', description: '按下方勾选的项目和数量执行日常任务。' },
-  { key: 'blackmarket', label: '黑市自助购买', description: '按下方启用的价格或折扣规则购买。' },
-  { key: 'benefits', label: '日常补全与领取', description: '执行下方勾选的签到、领取和免费挑战。' },
-  { key: 'challenges', label: '每日挑战与限时活动', description: '执行下方勾选的 BOSS、竞技场、扫荡等活动。' },
-  { key: 'monthly', label: '月度活动一次性补全', description: '普通捕获补齐 320 次，咸神争霸逐步补齐 240 积分。' },
-  { key: 'club', label: '俱乐部日常', description: '俱乐部签到并补齐最多 2 次免费 BOSS。' },
-  { key: 'normal-tower', label: '咸将塔', description: '普通模式，消耗普通塔体力。' },
-  { key: 'evo-tower', label: '怪异咸将塔', description: '周常模式，未开放时自动跳过。' },
-  { key: 'maintenance', label: '功法 / 挂机加钟 / 盐罐重置', description: '一次完成三项日常维护。' },
-  { key: 'hangup', label: '领取挂机奖励', description: '领取挂机收益并补到 4 位好友加钟。' },
-  { key: 'arena', label: '竞技场 3 场', description: '自动选择目标并完成 3 场挑战。' },
-  { key: 'test', label: '测试角色连接', description: '只连接并读取角色信息。' },
+  { key: 'task-rewards', label: '任务与活跃奖励', description: '领取单项任务、日活跃与周活跃奖励。', group: 'daily-free', kind: 'benefit', actions: ['taskRewards'], cost: '免费', defaultSelected: true },
+  { key: 'trivia', label: '咸鱼大冲关', description: '自动完成答题并领取答题奖励。', group: 'daily-free', kind: 'benefit', actions: ['studyChallenge'], cost: '免费', defaultSelected: true },
+  { key: 'daily-boss', label: '每日咸王挑战', description: '免费挑战当天咸王 BOSS 1 次。', group: 'daily-free', kind: 'challenge', actions: ['dailyBoss'], cost: '免费', defaultSelected: true },
+  { key: 'sign-in', label: '福利活动签到', description: '领取福利活动的每日签到奖励。', group: 'daily-free', kind: 'benefit', actions: ['signIn'], cost: '免费', defaultSelected: true },
+  { key: 'daily-special', label: '每日特惠免费礼包', description: '领取每日特惠页面中的免费礼包。', group: 'daily-free', kind: 'benefit', actions: ['dailySpecial'], cost: '免费', defaultSelected: true },
+  { key: 'privilege-card', label: '尊享特权福利卡', description: '领取尊享特权福利卡的每日奖励。', group: 'daily-free', kind: 'benefit', actions: ['privilegeCard'], cost: '免费', defaultSelected: true },
+  { key: 'battle-pass', label: '通行证奖励', description: '领取当前所有可领取的免费通行证奖励。', group: 'daily-free', kind: 'challenge', actions: ['battlePass'], cost: '免费', defaultSelected: true },
+  { key: 'free-fishing', label: '每日 3 次免费钓鱼', description: '使用当天 3 次普通免费捕获。', group: 'daily-free', kind: 'benefit', actions: ['freeFishing'], cost: '免费', defaultSelected: true },
+  { key: 'genie-daily', label: '灯神扫荡与领券', description: '领取当天最多 3 次免费扫荡券，并完成四阵营免费扫荡。', group: 'daily-free', kind: 'challenge', actions: ['genieTickets', 'genieSweep'], cost: '免费', defaultSelected: true },
+  { key: 'mail', label: '邮件附件', description: '领取全部可领取邮件附件。', group: 'daily-free', kind: 'benefit', actions: ['mail'], cost: '免费', defaultSelected: true },
+  { key: 'legion-sign-in', label: '俱乐部签到', description: '完成当前俱乐部每日签到。', group: 'daily-free', kind: 'benefit', actions: ['legionSignIn'], cost: '免费', defaultSelected: true },
+  { key: 'legion-boss', label: '俱乐部免费 BOSS 2 次', description: '按当天进度补齐 2 次免费挑战，不购买次数。', group: 'daily-free', kind: 'challenge', actions: ['legionBossFree'], cost: '免费', defaultSelected: true },
+  { key: 'salt-renew', label: '盐罐机器人续期', description: '运行中且剩余超过 30 分钟时跳过，否则自动续期。', group: 'daily-free', kind: 'benefit', actions: ['renewSalt'], cost: '免费', defaultSelected: true },
+  { key: 'salt-claim', label: '领取盐罐奖励', description: '领取盐罐机器人当前可领取的奖励。', group: 'daily-free', kind: 'daily', action: 14, cost: '免费' },
+  { key: 'share', label: '分享 1 次游戏', description: '发送游戏分享回调，不领取分享卡片。', group: 'daily-action', kind: 'daily', action: 2, cost: '免费' },
+  { key: 'gift-coins', label: '赠送好友 3 次金币', description: '批量赠送好友金币，会消耗自身金币。', group: 'daily-action', kind: 'daily', action: 3, cost: '消耗金币' },
+  { key: 'recruit', label: '进行 2 次招募', description: '补齐模式只使用 1 次免费招募；自定义可执行第 2 次。', group: 'daily-action', kind: 'daily', action: 4, cost: '首次免费' },
+  { key: 'gold-touch', label: '每日点金 3 次', description: '使用当天的免费点金次数。', group: 'daily-action', kind: 'daily', action: 6, cost: '免费次数' },
+  { key: 'open-box', label: '开启每日宝箱', description: '默认开启 10 个每日宝箱，会消耗宝箱。', group: 'daily-action', kind: 'daily', action: 7, cost: '消耗宝箱' },
+  { key: 'arena', label: '竞技场 3 场', description: '自动选择目标并完成 3 场竞技场挑战。', group: 'challenge', kind: 'challenge', actions: ['arena'], cost: '消耗挑战次数' },
+  { key: 'normal-tower', label: '咸将塔', description: '消耗普通塔体力自动连续挑战。', group: 'challenge', kind: 'challenge', actions: ['normalTower'], cost: '消耗体力' },
+  { key: 'evo-tower', label: '怪异咸将塔', description: '周常开放且有余力时自动挑战。', group: 'challenge', kind: 'challenge', actions: ['evoTower'], cost: '消耗体力' },
+  { key: 'blackmarket', label: '黑市按规则购买', description: '按下方价格或折扣规则购买，会消耗金币或金砖。', group: 'challenge', kind: 'blackmarket', cost: '消耗金币/金砖' },
+  { key: 'monthly-capture', label: '月度普通捕获', description: '只调用普通捕获，逐批补齐到 320 次。', group: 'monthly', kind: 'monthly', action: 'normalCapture', target: 320, unit: '次', cost: '消耗普通捕获次数', defaultSelected: true },
+  { key: 'monthly-arena', label: '月度咸神争霸', description: '逐场挑战并累计积分，直到本月 240 分。', group: 'monthly', kind: 'monthly', action: 'arena', target: 240, unit: '积分', cost: '消耗挑战次数', defaultSelected: true },
 ];
 const allowedTasks = TASK_TYPES.map((item) => item.key);
-const DEFAULT_TASK_TYPES = ['renew', 'daily', 'blackmarket', 'benefits', 'challenges', 'club'];
-const DEFAULT_DAILY_IDS = [2, 3, 4, 5, 6, 12, 13];
+const DEFAULT_TASK_TYPES = TASK_TYPES.filter((item) => item.defaultSelected).map((item) => item.key);
+const TASK_BY_KEY = new Map(TASK_TYPES.map((item) => [item.key, item]));
+const DAILY_TASK_BY_ID = new Map(DAILY_TASKS.map((item) => [item.id, item]));
+const TASK_GROUPS = TASK_GROUP_DEFS.map((group) => ({
+  ...group,
+  items: TASK_TYPES.filter((item) => item.group === group.key),
+}));
 const TASK_PLANS_STORAGE_KEY = 'xyzwTaskPlansV1';
 const ACTIVE_TASK_PLAN_STORAGE_KEY = 'xyzwTaskPlanActiveV1';
+const STANDARD_PLAN_REVISION_KEY = 'xyzwTaskStandardRevision';
+const STANDARD_PLAN_REVISION = 'individual-tasks-v1';
 const STANDARD_PLAN_ID = '';
 const requestedTask = String(route.query.task || '').replaceAll('_', '-');
 const requestedTasks = requestedTask === 'towers' ? ['normal-tower', 'evo-tower'] : [requestedTask];
 const hasTaskQuery = requestedTasks.every((key) => allowedTasks.includes(key));
-const selected = ref([]);
+const selected = ref(accounts.value.map((account) => accountKey(account)));
 const running = ref(false);
 const selectedTaskTypes = ref(hasTaskQuery ? requestedTasks : [...DEFAULT_TASK_TYPES]);
 const results = reactive([]);
 const logs = ref([]);
 const dailyMode = ref('fill');
-const selectedDaily = ref([...DEFAULT_DAILY_IDS]);
 const dailyCounts = reactive(Object.fromEntries(DAILY_TASKS.map((item) => [item.id, item.defaultQuantity || 1])));
 const dailySnapshots = reactive({});
 const dailyLoading = ref(false);
-const claimRewards = ref(true);
 const BLACK_MARKET_STORAGE_KEY = 'xyzwBlackMarketConfigV2';
 const blackMarketConfig = reactive(loadBlackMarketConfig());
 const blackMarketSnapshots = reactive({});
 const blackMarketLoading = ref(false);
-const benefitOptions = reactive(createDefaultBenefitClaimOptions());
-const challengeOptions = reactive(createDefaultChallengeActions());
-const monthlyOptions = reactive(createDefaultMonthlyActivityOptions());
 const monthlySnapshots = reactive({});
 const monthlyLoading = ref(false);
 const savedTaskPlans = ref(loadTaskPlans());
 const rememberedPlanId = localStorage.getItem(ACTIVE_TASK_PLAN_STORAGE_KEY) || '';
-const activePlanId = ref(!hasTaskQuery && savedTaskPlans.value.some((plan) => plan.id === rememberedPlanId) ? rememberedPlanId : STANDARD_PLAN_ID);
+const hasCurrentStandardRevision = localStorage.getItem(STANDARD_PLAN_REVISION_KEY) === STANDARD_PLAN_REVISION;
+const activePlanId = ref(
+  !hasTaskQuery
+  && hasCurrentStandardRevision
+  && savedTaskPlans.value.some((plan) => plan.id === rememberedPlanId)
+    ? rememberedPlanId
+    : STANDARD_PLAN_ID,
+);
+if (!hasTaskQuery && !hasCurrentStandardRevision) {
+  localStorage.removeItem(ACTIVE_TASK_PLAN_STORAGE_KEY);
+  localStorage.setItem(STANDARD_PLAN_REVISION_KEY, STANDARD_PLAN_REVISION);
+}
 const planFeedback = ref('');
 const showPlanNameInput = ref(false);
 const newPlanName = ref('');
 const deletePlanArmed = ref(false);
+const hangupSchedule = ref(getHangupScheduleSnapshot());
+const hangupChecking = ref(false);
+const legacySchedule = ref(getLegacyScheduleSnapshot());
+const legacyChecking = ref(false);
+let unsubscribeHangupSchedule = null;
+let unsubscribeLegacySchedule = null;
 
 const selectedAccounts = computed(() => {
   return accounts.value.filter((account) => selected.value.includes(accountKey(account)));
 });
+
+const selectedDailyTasks = computed(() => TASK_TYPES
+  .filter((item) => item.kind === 'daily' && isTaskSelected(item.key))
+  .map((item) => ({ ...item, daily: DAILY_TASK_BY_ID.get(item.action) })));
+
+const selectedMonthlyTasks = computed(() => TASK_TYPES.filter(
+  (item) => item.kind === 'monthly' && isTaskSelected(item.key),
+));
 
 const canRun = computed(() => {
   if (!selected.value.length || !selectedTaskTypes.value.length || running.value) return false;
@@ -99,12 +145,8 @@ const canRun = computed(() => {
 const blockingReasons = computed(() => {
   const reasons = [];
   if (!selected.value.length) reasons.push('请选择至少一个角色');
-  if (!selectedTaskTypes.value.length) reasons.push('请选择至少一个任务类型');
-  if (isTaskSelected('daily') && !selectedDaily.value.length) reasons.push('自定义每日任务：请在下方的每日任务清单中勾选具体项目');
+  if (!selectedTaskTypes.value.length) reasons.push('请至少勾选一个具体任务');
   if (isTaskSelected('blackmarket') && !enabledBlackMarketRuleCount.value) reasons.push('黑市自助购买：请在下方启用至少一条购买规则');
-  if (isTaskSelected('benefits') && !enabledBenefitCount.value) reasons.push('日常补全与领取：请在下方勾选至少一个领取项目');
-  if (isTaskSelected('challenges') && !enabledChallengeCount.value) reasons.push('每日挑战与限时活动：请在下方勾选至少一个具体活动');
-  if (isTaskSelected('monthly') && !enabledMonthlyCount.value) reasons.push('月度活动一次性补全：请至少选择竞技场或普通捕获');
   return reasons;
 });
 
@@ -116,20 +158,16 @@ function isTaskSelected(key) {
   return selectedTaskTypes.value.includes(key);
 }
 
+function selectDefaultTasks() {
+  selectedTaskTypes.value = [...DEFAULT_TASK_TYPES];
+}
+
+function clearTaskSelection() {
+  selectedTaskTypes.value = [];
+}
+
 const enabledBlackMarketRuleCount = computed(() => {
   return BLACK_MARKET_GOODS.filter((goods) => blackMarketConfig.rules[goods.id]?.enabled).length;
-});
-
-const enabledBenefitCount = computed(() => {
-  return BENEFIT_CLAIM_OPTIONS.filter((item) => benefitOptions[item.key]).length;
-});
-
-const enabledChallengeCount = computed(() => {
-  return CHALLENGE_ACTIONS.filter((item) => challengeOptions[item.key]).length;
-});
-
-const enabledMonthlyCount = computed(() => {
-  return MONTHLY_ACTIVITY_OPTIONS.filter((item) => monthlyOptions[item.key]).length;
 });
 
 function loadBlackMarketConfig() {
@@ -163,15 +201,10 @@ function loadTaskPlans() {
 function createStandardTaskPlan() {
   return {
     id: STANDARD_PLAN_ID,
-    name: '标准日常',
+    name: '标准任务清单',
     selectedTaskTypes: [...DEFAULT_TASK_TYPES],
-    selectedDaily: [...DEFAULT_DAILY_IDS],
     dailyMode: 'fill',
     dailyCounts: Object.fromEntries(DAILY_TASKS.map((item) => [item.id, item.defaultQuantity || 1])),
-    claimRewards: true,
-    benefitOptions: createDefaultBenefitClaimOptions(),
-    challengeOptions: createDefaultChallengeActions(),
-    monthlyOptions: createDefaultMonthlyActivityOptions(),
     blackMarketConfig: createDefaultBlackMarketConfig(),
   };
 }
@@ -181,13 +214,8 @@ function snapshotTaskPlan(name, id = `plan_${Date.now()}_${Math.random().toStrin
     id,
     name,
     selectedTaskTypes: [...selectedTaskTypes.value],
-    selectedDaily: [...selectedDaily.value],
     dailyMode: dailyMode.value,
     dailyCounts: { ...dailyCounts },
-    claimRewards: claimRewards.value,
-    benefitOptions: { ...benefitOptions },
-    challengeOptions: { ...challengeOptions },
-    monthlyOptions: { ...monthlyOptions },
     blackMarketConfig: cloneJson(blackMarketConfig),
     savedAt: new Date().toISOString(),
   };
@@ -196,31 +224,18 @@ function snapshotTaskPlan(name, id = `plan_${Date.now()}_${Math.random().toStrin
 function applyTaskPlan(plan) {
   const source = plan || createStandardTaskPlan();
   const validTaskTypes = new Set(allowedTasks);
-  const validDailyIds = new Set(DAILY_TASKS.filter((item) => item.executable).map((item) => item.id));
   const taskTypes = Array.isArray(source.selectedTaskTypes)
-    ? source.selectedTaskTypes.filter((key) => validTaskTypes.has(key))
+    ? [...new Set(source.selectedTaskTypes.filter((key) => validTaskTypes.has(key)))]
     : DEFAULT_TASK_TYPES;
-  const dailyIds = Array.isArray(source.selectedDaily)
-    ? source.selectedDaily.map(Number).filter((id) => validDailyIds.has(id))
-    : DEFAULT_DAILY_IDS;
 
   selectedTaskTypes.value = taskTypes.length ? taskTypes : [...DEFAULT_TASK_TYPES];
-  selectedDaily.value = dailyIds;
   dailyMode.value = source.dailyMode === 'custom' ? 'custom' : 'fill';
   for (const task of DAILY_TASKS) {
     const count = Number(source.dailyCounts?.[task.id] ?? task.defaultQuantity ?? 1);
     dailyCounts[task.id] = Number.isFinite(count) ? Math.max(1, count) : task.defaultQuantity || 1;
   }
-  claimRewards.value = source.claimRewards == null ? true : Boolean(source.claimRewards);
-
-  const benefitSource = source.benefitOptions || createDefaultBenefitClaimOptions();
-  for (const item of BENEFIT_CLAIM_OPTIONS) benefitOptions[item.key] = Boolean(benefitSource[item.key]);
-  const challengeSource = source.challengeOptions || createDefaultChallengeActions();
-  for (const item of CHALLENGE_ACTIONS) challengeOptions[item.key] = Boolean(challengeSource[item.key]);
-  const monthlySource = source.monthlyOptions || createDefaultMonthlyActivityOptions();
-  for (const item of MONTHLY_ACTIVITY_OPTIONS) monthlyOptions[item.key] = Boolean(monthlySource[item.key]);
   Object.assign(blackMarketConfig, normalizeBlackMarketConfig(source.blackMarketConfig || createDefaultBlackMarketConfig()));
-  planFeedback.value = `已应用方案：${source.name || '标准日常'}`;
+  planFeedback.value = `已应用方案：${source.name || '标准任务清单'}`;
 }
 
 function changeTaskPlan() {
@@ -287,7 +302,7 @@ function restoreStandardTaskPlan() {
   activePlanId.value = STANDARD_PLAN_ID;
   deletePlanArmed.value = false;
   applyTaskPlan(createStandardTaskPlan());
-  planFeedback.value = '已恢复标准日常方案';
+  planFeedback.value = '已恢复标准任务清单';
 }
 
 watch(savedTaskPlans, (value) => {
@@ -326,6 +341,76 @@ function clearSelection() {
   selected.value = [];
 }
 
+const hangupIntervalHours = computed(() => {
+  return Math.round((hangupSchedule.value?.intervalMs || HANGUP_INTERVAL_MS) / 60 / 60 / 1000);
+});
+
+const legacyIntervalHours = computed(() => {
+  return Math.round((legacySchedule.value?.intervalMs || LEGACY_INTERVAL_MS) / 60 / 60 / 1000);
+});
+
+function formatScheduleTime(timestamp) {
+  const value = Number(timestamp || 0);
+  if (!value) return '等待首次领取';
+  return new Date(value).toLocaleString('zh-CN', { hour12: false });
+}
+
+function hangupStatusLabel(status) {
+  return {
+    scheduled: '等待中',
+    running: '领取中',
+    success: '已领取',
+    checked: '已检查',
+    error: '待重试',
+  }[status] || '等待中';
+}
+
+function hangupStatusClass(status) {
+  if (status === 'success') return 'ok';
+  if (status === 'error') return 'err';
+  if (status === 'running') return 'warn';
+  return '';
+}
+
+async function checkHangupNow() {
+  if (hangupChecking.value) return;
+  hangupChecking.value = true;
+  try {
+    await checkHangupSchedule();
+    log('info', '已检查自动挂机领取计划；到期账号会自动领取，未到期账号不会重复领取');
+  } finally {
+    hangupChecking.value = false;
+  }
+}
+
+async function checkLegacyNow() {
+  if (legacyChecking.value) return;
+  legacyChecking.value = true;
+  try {
+    await checkLegacySchedule();
+    log('info', '已检查功法探索领取计划；到期账号会自动领取并重新计时');
+  } finally {
+    legacyChecking.value = false;
+  }
+}
+
+onMounted(() => {
+  unsubscribeHangupSchedule = subscribeHangupSchedule((value) => {
+    hangupSchedule.value = value;
+  });
+  unsubscribeLegacySchedule = subscribeLegacySchedule((value) => {
+    legacySchedule.value = value;
+  });
+  if (selectedMonthlyTasks.value.length && selected.value.length) {
+    loadMonthlyProgress();
+  }
+});
+
+onUnmounted(() => {
+  unsubscribeHangupSchedule?.();
+  unsubscribeLegacySchedule?.();
+});
+
 function log(level, message) {
   logs.value.unshift({ level, message: `${new Date().toLocaleTimeString('zh-CN', { hour12: false })}  ${message}` });
 }
@@ -336,20 +421,6 @@ function updateResult(account, patch) {
   const next = { key, name: account.name, status: '等待', detail: '—', ...patch };
   if (index >= 0) Object.assign(results[index], next);
   else results.push(next);
-}
-
-function selectNoCostDaily() {
-  selectedDaily.value = DAILY_TASKS
-    .filter((item) => item.executable && item.cost === '无物资消耗')
-    .map((item) => item.id);
-}
-
-function selectAllDaily() {
-  selectedDaily.value = DAILY_TASKS.filter((item) => item.executable).map((item) => item.id);
-}
-
-function clearDaily() {
-  selectedDaily.value = [];
 }
 
 function snapshotFor(account) {
@@ -377,8 +448,7 @@ function progressSummary(definition) {
 }
 
 function taskCostClass(definition) {
-  if (!definition.executable) return '';
-  if (definition.cost === '无物资消耗') return 'ok';
+  if (['免费', '免费次数', '首次免费'].includes(definition.cost)) return 'ok';
   return 'warn';
 }
 
@@ -451,48 +521,6 @@ function resetBlackMarketConfig() {
   for (const goods of BLACK_MARKET_GOODS) Object.assign(blackMarketConfig.rules[goods.id], defaults.rules[goods.id]);
 }
 
-function setAllBenefitOptions(value) {
-  for (const item of BENEFIT_CLAIM_OPTIONS) benefitOptions[item.key] = value;
-}
-
-function benefitDescription(key) {
-  return {
-    renewSalt: '盐罐机器人到期时重新启动机器人。',
-    hangUp: '领取当前积累的挂机收益。',
-    arena: '自动选择竞技场目标并完成 3 场战斗（06:00–22:00 开放）。',
-    freeFishing: '使用当天的 3 次普通免费捕获。',
-    studyChallenge: '复用三国与游戏题库完成 10 题，并领取答题奖励。',
-    taskRewards: '领取已完成单项任务、日活跃宝箱和周活跃宝箱。',
-    signIn: '领取福利活动页的每日签到奖励。',
-    legionSignIn: '进入当前俱乐部完成每日签到；今天已签到会自动跳过。',
-    dailySpecial: '领取每日特惠页面中的免费礼包。',
-    privilegeCard: '领取尊享特权“福利卡”的每日奖励。',
-    mail: '领取邮箱内的全部可领取附件。',
-  }[key] || '';
-}
-
-function setAllChallengeOptions(value) {
-  for (const item of CHALLENGE_ACTIONS) challengeOptions[item.key] = value;
-}
-
-function challengeDescription(key) {
-  return {
-    normalTower: '消耗当前咸将塔体力自动连续挑战，直到体力用完。',
-    evoTower: '先读取怪异咸将塔周常状态；开放且有余力时自动连续挑战，关闭时自动跳过。',
-    dailyBoss: '按当天轮换的咸王 BOSS 自动挑战 1 次。',
-    arena: '自动获取竞技场目标并挑战 3 场，开放时间为 06:00–22:00。',
-    battlePass: '领取当前竞技之路通行证中所有可领的免费奖励。',
-    genieSweep: '依次对魏、蜀、吴、群四个阵营执行免费扫荡。',
-    genieTickets: '领取当天最多 3 次免费扫荡魔毯。',
-    legionBossFree: '按当天已挑战次数补齐到 2 次，只执行免费挑战，不会购买额外次数。',
-  }[key] || '';
-}
-
-function setMonthlySelection(mode) {
-  monthlyOptions.normalCapture = mode !== 'arena';
-  monthlyOptions.arena = mode !== 'capture';
-}
-
 function monthlySnapshot(account) {
   return monthlySnapshots[accountKey(account)];
 }
@@ -501,12 +529,12 @@ function monthlyValues(definition) {
   return selectedAccounts.value
     .map(monthlySnapshot)
     .filter(Boolean)
-    .map((snapshot) => Math.min(definition.target, Math.max(0, Number(snapshot[definition.key] || 0))));
+    .map((snapshot) => Math.min(definition.target, Math.max(0, Number(snapshot[definition.action] || 0))));
 }
 
 function monthlyProgressSummary(definition) {
   const values = monthlyValues(definition);
-  if (!values.length) return '执行时读取';
+  if (!values.length) return monthlyLoading.value ? '读取中…' : '未读取';
   const min = Math.min(...values);
   const max = Math.max(...values);
   if (min === max) return `${min}/${definition.target}${min >= definition.target ? ' 已完成' : ''}`;
@@ -515,7 +543,7 @@ function monthlyProgressSummary(definition) {
 
 function monthlyActionText(definition) {
   const values = monthlyValues(definition);
-  if (!values.length) return '执行时按实际进度补齐';
+  if (!values.length) return monthlyLoading.value ? '正在读取月度活动进度…' : '点击“读取月度进度”后显示';
   const remaining = Math.max(0, definition.target - Math.min(...values));
   if (!remaining) return '已满额，无需执行';
   return `最多还需补 ${remaining} ${definition.unit}`;
@@ -562,26 +590,32 @@ async function executeBlackMarket(account, agent) {
   return { status: report.status, detail: report.detail };
 }
 
-async function executeBenefits(account, agent, role) {
-  const report = await runBenefitClaims(agent, role, benefitOptions);
+function singleActionOptions(options, enabledKeys) {
+  const result = Object.fromEntries(options.map((item) => [item.key, false]));
+  for (const key of enabledKeys) result[key] = true;
+  return result;
+}
+
+async function executeBenefitAction(account, agent, role, task) {
+  const report = await runBenefitClaims(agent, role, singleActionOptions(BENEFIT_CLAIM_OPTIONS, task.actions));
   for (const item of report.items.filter((entry) => !entry.ok)) {
     log('warn', `${account.name} · ${item.label}：${item.message}`);
   }
   return { status: report.status, detail: report.detail, role: report.role };
 }
 
-async function executeChallenges(account, agent, role) {
-  const report = await runChallengeActions(agent, role, challengeOptions);
+async function executeChallengeAction(account, agent, role, task) {
+  const report = await runChallengeActions(agent, role, singleActionOptions(CHALLENGE_ACTIONS, task.actions));
   for (const item of report.items.filter((entry) => !entry.ok)) {
     log('warn', `${account.name} · ${item.label}：${item.message}`);
   }
   return { status: report.status, detail: report.detail, role: report.role };
 }
 
-async function executeMonthly(account, agent, role) {
+async function executeMonthlyAction(account, agent, role, task) {
   const key = accountKey(account);
   const report = await runMonthlyActivityFill(agent, role, {
-    ...monthlyOptions,
+    ...singleActionOptions(MONTHLY_ACTIVITY_OPTIONS, [task.action]),
     onProgress: ({ key: activityKey, current, target, battles, performed }) => {
       monthlySnapshots[key] = {
         ...(monthlySnapshots[key] || {}),
@@ -596,34 +630,6 @@ async function executeMonthly(account, agent, role) {
     },
   });
   monthlySnapshots[key] = { ...(report.progress || monthlySnapshots[key] || {}), loadedAt: new Date().toISOString() };
-  for (const item of report.items.filter((entry) => !entry.ok)) {
-    log('warn', `${account.name} · ${item.label}：${item.message}`);
-  }
-  return { status: report.status, detail: report.detail, role: report.role };
-}
-
-async function executeClub(account, agent, role) {
-  const report = await runLegionDaily(agent, role);
-  for (const item of report.items.filter((entry) => !entry.ok)) {
-    log('warn', `${account.name} · ${item.label}：${item.message}`);
-  }
-  return { status: report.status, detail: report.detail, role: report.role };
-}
-
-async function executeNormalTower(account, agent, role) {
-  const climbed = await runTower(agent, role);
-  log('ok', `${account.name} · 咸将塔：完成 ${climbed} 次`);
-  return { status: '成功', detail: `咸将塔完成 ${climbed} 次` };
-}
-
-async function executeEvoTower(account, agent) {
-  const result = await runEvotower(agent);
-  log(result.ok ? 'ok' : 'warn', `${account.name} · 怪异咸将塔：${result.message}`);
-  return { status: result.ok ? '成功' : '部分完成', detail: result.message };
-}
-
-async function executeMaintenance(account, agent, role) {
-  const report = await runDailyMaintenance(agent, role);
   for (const item of report.items.filter((entry) => !entry.ok)) {
     log('warn', `${account.name} · ${item.label}：${item.message}`);
   }
@@ -658,12 +664,12 @@ async function loadDailyProgress() {
   }
 }
 
-async function executeDaily(account, agent, role) {
+async function executeDailyAction(account, agent, role, task) {
   const report = await runDailyPlan(agent, role, {
-    selectedIds: [...selectedDaily.value],
+    selectedIds: [task.action],
     mode: dailyMode.value,
     counts: { ...dailyCounts },
-    claimRewards: claimRewards.value,
+    claimRewards: false,
     blackMarket: blackMarketConfig,
   });
 
@@ -680,31 +686,14 @@ async function executeDaily(account, agent, role) {
 }
 
 async function executeTask(taskKey, account, agent, role) {
-  if (taskKey === 'renew') {
-    const result = await renewSalt(agent, role);
-    return {
-      status: '成功',
-      detail: result.skipped ? `剩余 ${formatDuration(result.remain)}，无需续期` : '盐罐已续期',
-    };
-  }
-  if (taskKey === 'daily') return executeDaily(account, agent, role);
-  if (taskKey === 'blackmarket') return executeBlackMarket(account, agent);
-  if (taskKey === 'benefits') return executeBenefits(account, agent, role);
-  if (taskKey === 'challenges') return executeChallenges(account, agent, role);
-  if (taskKey === 'monthly') return executeMonthly(account, agent, role);
-  if (taskKey === 'club') return executeClub(account, agent, role);
-  if (taskKey === 'normal-tower') return executeNormalTower(account, agent, role);
-  if (taskKey === 'evo-tower') return executeEvoTower(account, agent);
-  if (taskKey === 'maintenance') return executeMaintenance(account, agent, role);
-  if (taskKey === 'hangup') {
-    const result = await runHangupWithHelpers(agent, role);
-    return { status: result.ok ? '成功' : '部分完成', detail: result.message, role: result.role };
-  }
-  if (taskKey === 'arena') {
-    const count = await runArena(agent, 3);
-    return { status: count === 3 ? '成功' : '部分完成', detail: `竞技场完成 ${count}/3 场` };
-  }
-  return { status: '成功', detail: `角色连接正常${role.name ? ` · ${role.name}` : ''}` };
+  const task = TASK_BY_KEY.get(taskKey);
+  if (!task) throw new Error('未知任务');
+  if (task.kind === 'benefit') return executeBenefitAction(account, agent, role, task);
+  if (task.kind === 'challenge') return executeChallengeAction(account, agent, role, task);
+  if (task.kind === 'monthly') return executeMonthlyAction(account, agent, role, task);
+  if (task.kind === 'daily') return executeDailyAction(account, agent, role, task);
+  if (task.kind === 'blackmarket') return executeBlackMarket(account, agent);
+  throw new Error('任务类型不受支持');
 }
 
 async function execute(account) {
@@ -750,26 +739,16 @@ async function execute(account) {
 }
 
 function validateSelection() {
-  if (!selectedTaskTypes.value.length) return '请至少勾选一个任务类型';
-  if (isTaskSelected('daily') && !selectedDaily.value.length) return '已选每日任务，但下方没有勾选具体项目';
+  if (!selectedTaskTypes.value.length) return '请至少勾选一个具体任务';
   if (isTaskSelected('blackmarket') && !enabledBlackMarketRuleCount.value) return '已选黑市购买，但没有启用购买规则';
-  if (isTaskSelected('benefits') && !enabledBenefitCount.value) return '已选日常补全，但没有勾选领取项目';
-  if (isTaskSelected('challenges') && !enabledChallengeCount.value) return '已选活动挑战，但没有勾选具体活动';
-  if (isTaskSelected('monthly') && !enabledMonthlyCount.value) return '已选月度活动，但没有勾选竞技场或普通捕获';
   if (!selectedAccounts.value.length) return '请至少选择一个角色';
   return '';
 }
 
 function scrollToFirstMissingConfig() {
-  let selector = '';
-  if (isTaskSelected('daily') && !selectedDaily.value.length) selector = '.daily-picker';
-  else if (isTaskSelected('blackmarket') && !enabledBlackMarketRuleCount.value) selector = '.black-market-picker';
-  else if (isTaskSelected('benefits') && !enabledBenefitCount.value) selector = '.benefit-picker';
-  else if (isTaskSelected('challenges') && !enabledChallengeCount.value) selector = '.challenge-picker';
-  else if (isTaskSelected('monthly') && !enabledMonthlyCount.value) selector = '.monthly-picker';
-  if (!selector) return;
+  if (!isTaskSelected('blackmarket') || enabledBlackMarketRuleCount.value) return;
   requestAnimationFrame(() => {
-    document.querySelector(selector)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    document.querySelector('.black-market-picker')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 }
 
@@ -796,7 +775,7 @@ async function run() {
       <div>
         <div class="page-kicker">Automation</div>
         <h1 class="page-title">任务管理</h1>
-        <p class="page-desc">先选择角色，再逐项勾选本次操作。控制器会限制同一角色只能有一个连接，命令最小间隔 1.5 秒；月度活动按稳定节奏执行，服务器一旦提示“操作太快”，本轮会立即停止发送后续命令。</p>
+        <p class="page-desc">所有任务逐项列出，每个动作只保留一个入口。默认勾选常用免费任务和月度活动；挂机与功法由下方独立调度自动执行。</p>
       </div>
       <RouterLink class="btn" to="/admin/dashboard">返回控制台</RouterLink>
     </div>
@@ -823,7 +802,7 @@ async function run() {
           <div class="task-plan-head">
             <label for="task-plan-select">执行方案</label>
             <select id="task-plan-select" v-model="activePlanId" class="select" :disabled="running" @change="changeTaskPlan">
-              <option :value="STANDARD_PLAN_ID">标准日常（默认）</option>
+              <option :value="STANDARD_PLAN_ID">标准任务清单（默认）</option>
               <option v-for="plan in savedTaskPlans" :key="plan.id" :value="plan.id">{{ plan.name }}</option>
             </select>
           </div>
@@ -841,15 +820,31 @@ async function run() {
           <div class="muted">{{ planFeedback || `已保存 ${savedTaskPlans.length} 个自定义方案，方案只保存在本机。` }}</div>
         </div>
         <div class="field">
-          <label>任务类型（可多选）</label>
-          <div class="task-type-list">
-            <label v-for="definition in TASK_TYPES" :key="definition.key" class="task-type-option" :class="{ selected: isTaskSelected(definition.key) }">
-              <input v-model="selectedTaskTypes" type="checkbox" :value="definition.key" :disabled="running" />
-              <span>
-                <strong>{{ definition.label }}</strong>
-                <small>{{ definition.description }}</small>
-              </span>
-            </label>
+          <label>逐项任务（可多选）</label>
+          <div class="task-groups">
+            <section v-for="group in TASK_GROUPS" :key="group.key" class="task-group-card">
+              <div class="task-group-head">
+                <strong>{{ group.title }}</strong>
+                <span>{{ group.description }}</span>
+              </div>
+              <div class="task-type-list">
+                <label v-for="definition in group.items" :key="definition.key" class="task-type-option" :class="{ selected: isTaskSelected(definition.key) }">
+                  <input v-model="selectedTaskTypes" type="checkbox" :value="definition.key" :disabled="running" />
+                  <span>
+                    <strong>
+                      {{ definition.label }}
+                      <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
+                    </strong>
+                    <small>{{ definition.description }}</small>
+                  </span>
+                </label>
+              </div>
+            </section>
+          </div>
+          <div class="button-row" style="margin-top: 8px">
+            <button class="btn small" type="button" :disabled="running" @click="selectDefaultTasks">恢复默认勾选</button>
+            <button class="btn small" type="button" :disabled="running" @click="clearTaskSelection">全部取消</button>
+            <span class="muted">每个任务只执行一次，不再通过多个入口重复触发。</span>
           </div>
         </div>
         <button class="btn primary" style="width: 100%; margin-top: 12px" :disabled="!canRun" @click="run">
@@ -859,7 +854,7 @@ async function run() {
           <span>本次顺序</span>
           <strong>{{ selectedTaskLabels.join(' → ') }}</strong>
         </div>
-        <div v-else class="hint" style="margin-top: 10px">请至少勾选一个任务类型。</div>
+        <div v-else class="hint" style="margin-top: 10px">请至少勾选一个具体任务。</div>
         <div v-if="blockingReasons.length" class="task-blockers">
           <strong>还不能执行，缺少以下配置</strong>
           <span v-for="reason in blockingReasons" :key="reason">{{ reason }}</span>
@@ -871,14 +866,72 @@ async function run() {
       每个角色只建立一次连接，勾选的任务会在该连接内依次执行，避免重复登录。多账号仍然逐个处理；出现限速会停止当前角色剩余任务。
     </div>
 
-    <section v-if="isTaskSelected('daily')" class="surface card daily-picker">
+    <section class="surface card hangup-schedule-card">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">自动挂机领取</h2>
+          <div class="muted">每个账号每 {{ hangupIntervalHours }} 小时领取一次；页面刷新、重新打开或重复标签页不会在间隔内立即重复执行。</div>
+        </div>
+        <button class="btn small" :disabled="hangupChecking || hangupSchedule.running || !accounts.length" @click="checkHangupNow">
+          {{ hangupChecking || hangupSchedule.running ? '检查中…' : '立即检查' }}
+        </button>
+      </div>
+      <div v-if="hangupSchedule.accounts.length" class="hangup-schedule-list">
+        <div v-for="item in hangupSchedule.accounts" :key="item.key" class="hangup-schedule-row">
+          <div class="hangup-schedule-main">
+            <strong>{{ item.name }}</strong>
+            <span class="pill" :class="hangupStatusClass(item.status)">{{ hangupStatusLabel(item.status) }}</span>
+          </div>
+          <div class="hangup-schedule-times">
+            <span>上次成功：{{ formatScheduleTime(item.lastSuccessAt) }}</span>
+            <span>下次检查：{{ formatScheduleTime(item.nextDueAt) }}</span>
+          </div>
+          <div class="hangup-schedule-message">{{ item.message }}</div>
+        </div>
+      </div>
+      <div v-else class="empty">还没有可调度的角色，请先添加 Token。</div>
+      <div class="daily-safety-note">
+        自动领取依赖本控制台页面保持打开，并在到点后最多约 1 分钟开始执行。关闭浏览器后不会继续运行；重新打开时会根据本机保存的上次成功时间补检查，但不会越过 8 小时间隔重复领取。
+      </div>
+    </section>
+
+    <section class="surface card hangup-schedule-card legacy-schedule-card">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">功法探索自动领取</h2>
+          <div class="muted">每个账号每 {{ legacyIntervalHours }} 小时检查一次；满足领取条件时领取奖励，并自动重新开始下一轮探索计时。</div>
+        </div>
+        <button class="btn small" :disabled="legacyChecking || legacySchedule.running || !accounts.length" @click="checkLegacyNow">
+          {{ legacyChecking || legacySchedule.running ? '检查中…' : '立即检查' }}
+        </button>
+      </div>
+      <div v-if="legacySchedule.accounts.length" class="hangup-schedule-list">
+        <div v-for="item in legacySchedule.accounts" :key="item.key" class="hangup-schedule-row">
+          <div class="hangup-schedule-main">
+            <strong>{{ item.name }}</strong>
+            <span class="pill" :class="hangupStatusClass(item.status)">{{ hangupStatusLabel(item.status) }}</span>
+          </div>
+          <div class="hangup-schedule-times">
+            <span>上次检查：{{ formatScheduleTime(item.lastSuccessAt) }}</span>
+            <span>下次检查：{{ formatScheduleTime(item.nextDueAt) }}</span>
+          </div>
+          <div class="hangup-schedule-message">{{ item.message }}</div>
+        </div>
+      </div>
+      <div v-else class="empty">还没有可调度的角色，请先添加 Token。</div>
+      <div class="daily-safety-note">
+        功法领取同样依赖本控制台页面保持打开。到点后最多约 1 分钟开始检查；如果奖励尚未满 6 小时，只会记录本轮检查，不会重复发送领取命令。
+      </div>
+    </section>
+
+    <section v-if="selectedDailyTasks.length" class="surface card daily-picker">
       <div class="section-head daily-picker-head">
         <div>
-          <h2 class="section-title">每日任务清单</h2>
-          <div class="muted">未勾选的任务不会发送任何游戏命令；“读取进度”只查询角色，不会完成任务。</div>
+          <h2 class="section-title">每日任务数量设置</h2>
+          <div class="muted">这里只设置上方已选每日任务的执行数量；“读取进度”只查询角色，不会完成任务。</div>
         </div>
         <button class="btn small" :disabled="dailyLoading || running || !selected.length" @click="loadDailyProgress">
-          {{ dailyLoading ? '读取中…' : '读取任务进度' }}
+          {{ dailyLoading ? '读取中…' : '读取每日进度' }}
         </button>
       </div>
 
@@ -891,106 +944,54 @@ async function run() {
             <strong>自定义执行量</strong><span>逐项填写次数或数量</span>
           </button>
         </div>
-        <div class="button-row">
-          <button class="btn small" @click="selectNoCostDaily">仅选零消耗</button>
-          <button class="btn small" @click="selectAllDaily">全选可执行项</button>
-          <button class="btn small" @click="clearDaily">清空</button>
-        </div>
       </div>
 
       <div class="daily-safety-note">
-        带“消耗”标记的任务会真实扣除金币、宝箱、商店资源或挑战次数。执行前请检查勾选和自定义数量；所有角色会按同一套项目分别执行。
+        带消耗标记的任务会真实扣除金币、宝箱、招募令或挑战次数。任务奖励已在主清单中单独列出，这里不会再重复领取。
       </div>
 
       <div class="daily-task-list">
-        <div
-          v-for="definition in DAILY_TASKS"
-          :key="definition.id"
-          class="daily-task-row"
-          :class="{
-            selected: selectedDaily.includes(definition.id),
-            disabled: !definition.executable,
-            'has-cost': definition.executable && definition.cost !== '无物资消耗',
-          }"
-        >
-          <label class="daily-task-main">
-            <input
-              v-model="selectedDaily"
-              type="checkbox"
-              :value="definition.id"
-              :disabled="!definition.executable || running"
-            />
+        <div v-for="item in selectedDailyTasks" :key="item.key" class="daily-task-row selected" :class="{ 'has-cost': taskCostClass(item) === 'warn' }">
+          <div class="daily-task-main">
             <span class="daily-task-copy">
               <span class="daily-task-title">
-                {{ definition.label }}
-                <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
+                {{ item.label }}
+                <span class="pill" :class="taskCostClass(item)">{{ item.daily.cost }}</span>
               </span>
-              <span class="daily-task-desc">{{ definition.description }}</span>
+              <span class="daily-task-desc">{{ item.description }}</span>
             </span>
-          </label>
+          </div>
           <div class="daily-task-progress">
             <span>当前进度</span>
-            <strong>{{ progressSummary(definition) }}</strong>
+            <strong>{{ progressSummary(item.daily) }}</strong>
           </div>
           <div v-if="dailyMode === 'fill'" class="daily-task-action">
-            <span v-if="definition.executable">{{ definition.id === 7 ? '默认开箱 10 个' : definition.id === 4 ? '仅执行 1 次免费招募' : '自动补齐缺口' }}</span>
-            <span v-else>无需勾选</span>
+            {{ item.action === 7 ? '默认开箱 10 个' : item.action === 4 ? '仅执行 1 次免费招募' : '自动补齐缺口' }}
           </div>
           <div v-else class="daily-task-action daily-quantity">
-            <template v-if="definition.executable && selectedDaily.includes(definition.id)">
-              <label :for="`daily-count-${definition.id}`">{{ definition.quantityLabel }}</label>
-              <div class="daily-stepper">
-                <input
-                  :id="`daily-count-${definition.id}`"
-                  v-model.number="dailyCounts[definition.id]"
-                  class="input"
-                  type="number"
-                  min="1"
-                  :max="definition.maxQuantity"
-                  :disabled="running"
-                />
-                <span>{{ definition.quantityUnit || definition.unit }}</span>
-              </div>
-            </template>
-            <span v-else>{{ definition.executable ? '勾选后可填写' : '无需填写' }}</span>
+            <label :for="`daily-count-${item.key}`">{{ item.daily.quantityLabel }}</label>
+            <div class="daily-stepper">
+              <input
+                :id="`daily-count-${item.key}`"
+                v-model.number="dailyCounts[item.action]"
+                class="input"
+                type="number"
+                min="1"
+                :max="item.daily.maxQuantity"
+                :disabled="running"
+              />
+              <span>{{ item.daily.quantityUnit || item.daily.unit }}</span>
+            </div>
           </div>
         </div>
       </div>
-
-      <label class="daily-reward-option">
-        <input v-model="claimRewards" type="checkbox" :disabled="running" />
-        <span>执行后顺带领取已满足条件的每日积分、每日和每周奖励</span>
-      </label>
     </section>
 
-    <section v-if="isTaskSelected('benefits')" class="surface card benefit-picker">
+    <section v-if="selectedMonthlyTasks.length" class="surface card daily-picker monthly-picker">
       <div class="section-head daily-picker-head">
         <div>
-          <h2 class="section-title">日常补全与领取</h2>
-          <div class="muted">标准方案已勾选常用领取项目；可以按需增删，然后保存为自定义方案。</div>
-        </div>
-        <div class="button-row">
-          <button class="btn small" :disabled="running" @click="setAllBenefitOptions(true)">全选</button>
-          <button class="btn small" :disabled="running" @click="setAllBenefitOptions(false)">全不选</button>
-        </div>
-      </div>
-
-      <div class="benefit-claim-list">
-        <label v-for="item in BENEFIT_CLAIM_OPTIONS" :key="item.key" class="benefit-claim-row" :class="{ selected: benefitOptions[item.key] }">
-          <input v-model="benefitOptions[item.key]" type="checkbox" :disabled="running" />
-          <span>
-            <strong>{{ item.label }}</strong>
-            <small>{{ benefitDescription(item.key) }}</small>
-          </span>
-        </label>
-      </div>
-    </section>
-
-    <section v-if="isTaskSelected('monthly')" class="surface card daily-picker monthly-picker">
-      <div class="section-head daily-picker-head">
-        <div>
-          <h2 class="section-title">月度活动一次性补全</h2>
-          <div class="muted">按每个角色的实时进度补齐本月上限；捕获固定使用普通捕获，不提供高级捕获。</div>
+          <h2 class="section-title">月度活动进度</h2>
+          <div class="muted">每项活动在主清单中独立选择；这里只展示实时进度和执行结果。</div>
         </div>
         <button class="btn small" :disabled="monthlyLoading || running || !selected.length" @click="loadMonthlyProgress">
           {{ monthlyLoading ? '读取中…' : '读取月度进度' }}
@@ -998,37 +999,22 @@ async function run() {
       </div>
 
       <div class="daily-safety-note">
-        咸神争霸会按稳定节奏逐场挑战，胜负都累计积分，直到 240 分打满或到达安全上限；仅在 06:00–22:00 开放时执行。捕获达标只调用普通捕获（type=1），逐批补齐到 320 次，绝不会调用高级捕获。
-      </div>
-
-      <div class="daily-toolbar monthly-toolbar">
-        <div class="muted">两个活动默认都勾选；也可以只补其中一项。</div>
-        <div class="button-row">
-          <button class="btn small" :disabled="running" @click="setMonthlySelection('all')">全部补全</button>
-          <button class="btn small" :disabled="running" @click="setMonthlySelection('capture')">仅普通捕获</button>
-          <button class="btn small" :disabled="running" @click="setMonthlySelection('arena')">仅竞技场</button>
-        </div>
+        普通捕获只调用 type=1，逐批补齐到 320 次；咸神争霸逐场挑战并累计积分，直到 240 分。两项互不联动，不会因为勾选一项而执行另一项。
       </div>
 
       <div class="monthly-activity-list">
-        <div
-          v-for="item in MONTHLY_ACTIVITY_OPTIONS"
-          :key="item.key"
-          class="daily-task-row monthly-activity-row"
-          :class="{ selected: monthlyOptions[item.key] }"
-        >
-          <label class="daily-task-main">
-            <input v-model="monthlyOptions[item.key]" type="checkbox" :disabled="running" />
+        <div v-for="item in selectedMonthlyTasks" :key="item.key" class="daily-task-row monthly-activity-row selected">
+          <div class="daily-task-main">
             <span class="daily-task-copy">
               <span class="daily-task-title">
                 {{ item.label }}
-                <span class="pill" :class="item.key === 'normalCapture' ? 'ok' : 'warn'">
-                  {{ item.key === 'normalCapture' ? '仅 type=1' : '慢慢打' }}
+                <span class="pill" :class="item.action === 'normalCapture' ? 'ok' : 'warn'">
+                  {{ item.action === 'normalCapture' ? '仅 type=1' : '慢慢打' }}
                 </span>
               </span>
               <span class="daily-task-desc">{{ item.description }}</span>
             </span>
-          </label>
+          </div>
           <div class="daily-task-progress monthly-progress">
             <span>当前进度</span>
             <strong>{{ monthlyProgressSummary(item) }}</strong>
@@ -1038,29 +1024,6 @@ async function run() {
           </div>
           <div class="daily-task-action">{{ monthlyActionText(item) }}</div>
         </div>
-      </div>
-    </section>
-
-    <section v-if="isTaskSelected('challenges')" class="surface card challenge-picker">
-      <div class="section-head daily-picker-head">
-        <div>
-          <h2 class="section-title">每日挑战与限时活动</h2>
-          <div class="muted">标准方案包含常用免费挑战，不包含两种咸将塔；执行时会读取实时进度。</div>
-        </div>
-        <div class="button-row">
-          <button class="btn small" :disabled="running" @click="setAllChallengeOptions(true)">全选</button>
-          <button class="btn small" :disabled="running" @click="setAllChallengeOptions(false)">全不选</button>
-        </div>
-      </div>
-
-      <div class="benefit-claim-list challenge-action-list">
-        <label v-for="item in CHALLENGE_ACTIONS" :key="item.key" class="benefit-claim-row" :class="{ selected: challengeOptions[item.key] }">
-          <input v-model="challengeOptions[item.key]" type="checkbox" :disabled="running" />
-          <span>
-            <strong>{{ item.label }}</strong>
-            <small>{{ challengeDescription(item.key) }}</small>
-          </span>
-        </label>
       </div>
     </section>
 

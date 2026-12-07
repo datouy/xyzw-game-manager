@@ -119,7 +119,6 @@ onMounted(refreshSystem);
         <RouterLink class="feature-card" to="/clean-tokens.html"><span class="feature-icon">✓</span><span class="feature-title">清理 Token</span><span class="feature-desc">删除错误包、空 Token 和重复角色。</span><span class="feature-arrow">打开 →</span></RouterLink>
         <RouterLink class="feature-card" to="/xyzw-batch.html"><span class="feature-icon">↻</span><span class="feature-title">批量续期</span><span class="feature-desc">批量检查并续期盐罐机器人。</span><span class="feature-arrow">打开 →</span></RouterLink>
         <button class="feature-card" type="button" @click="exportData"><span class="feature-icon">⇩</span><span class="feature-title">导出账号备份</span><span class="feature-desc">导出本机角色和 Token 的 JSON 备份。</span><span class="feature-arrow">导出 →</span></button>
-        <RouterLink class="feature-card" to="/admin/message-test"><span class="feature-icon">◌</span><span class="feature-title">消息测试</span><span class="feature-desc">连接角色并测试游戏命令与响应。</span><span class="feature-arrow">打开 →</span></RouterLink>
       </div>
       <div v-if="message" class="status-bar" style="margin-top: 12px"><span class="status-dot"></span>{{ message }}</div>
     </section>

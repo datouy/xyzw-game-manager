@@ -154,6 +154,20 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
   padding-right: 3px;
   overflow: auto;
 }
+.task-groups { display: grid; gap: 10px; }
+.task-group-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface);
+}
+.task-group-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.task-group-head strong { color: var(--ink); font-size: 11px; }
+.task-group-head span { color: var(--muted); font-size: 9.5px; text-align: right; }
+.task-group-card .task-type-list { max-height: none; overflow: visible; }
+.task-type-option strong .pill { margin-left: 5px; vertical-align: 1px; }
 .task-plan-panel {
   display: grid;
   gap: 8px;
@@ -185,6 +199,52 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
 .task-type-option > span { display: grid; min-width: 0; gap: 2px; }
 .task-type-option strong { color: var(--ink); font-size: 11px; line-height: 1.4; }
 .task-type-option small { color: var(--muted); font-size: 9.5px; line-height: 1.4; }
+.daily-core-card { overflow: hidden; }
+.daily-core-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.daily-core-item {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.daily-core-item > span:last-child { display: grid; min-width: 0; gap: 2px; }
+.daily-core-item strong { color: var(--ink); font-size: 10.5px; }
+.daily-core-item small { color: var(--muted); font-size: 9.5px; line-height: 1.5; }
+.daily-core-check {
+  display: grid;
+  width: 17px;
+  height: 17px;
+  flex: 0 0 17px;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+  font-size: 10px;
+  font-weight: 700;
+}
+.hangup-schedule-list { display: grid; gap: 7px; }
+.hangup-schedule-row {
+  display: grid;
+  grid-template-columns: minmax(130px, .7fr) minmax(250px, 1.5fr) minmax(150px, 1fr);
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.hangup-schedule-main { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.hangup-schedule-main strong { overflow: hidden; color: var(--ink); font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
+.hangup-schedule-times { display: grid; gap: 2px; color: var(--sub); font-size: 9.5px; }
+.hangup-schedule-message { color: var(--muted); font-size: 9.5px; line-height: 1.45; }
 .selected-task-summary {
   display: grid;
   gap: 3px;
@@ -289,6 +349,32 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
 .account-dot { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: var(--line-strong); }
 .account-dot.on { background: var(--ok); }
 .account-meta { margin-left: auto; color: var(--muted); font-size: 11px; font-weight: 400; }
+.account-list-managed { margin-top: 12px; }
+.account-item-managed {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 10px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  background: var(--raised);
+}
+.account-item-managed.active {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  color: var(--ink);
+  background: var(--accent-soft);
+  font-weight: 400;
+}
+.account-row-main { display: flex; min-width: 0; align-items: center; gap: 8px; }
+.account-row-main strong { overflow: hidden; color: var(--ink); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+.account-row-main .account-meta { margin-left: 0; }
+.account-row-actions { justify-content: flex-end; }
+.account-token-form {
+  margin: 4px 0 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
 
 .daily-picker { overflow: hidden; }
 .daily-picker-head { align-items: flex-start; }
@@ -526,4 +612,8 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
   .market-rule-row { grid-template-columns: 1fr; gap: 8px; }
   .market-decision { justify-items: start; text-align: left; }
   .benefit-claim-list { grid-template-columns: 1fr; }
+  .daily-core-grid { grid-template-columns: 1fr; }
+  .hangup-schedule-row { grid-template-columns: 1fr; gap: 5px; }
+  .account-item-managed { grid-template-columns: 1fr; }
+  .account-row-actions { justify-content: flex-start; }
 }
