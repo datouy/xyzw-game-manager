@@ -1,10 +1,12 @@
 param(
-    [string]$Version = '1.1.1',
+    [string]$Version = '',
     [string]$NodeExe = 'C:\Users\Dtou\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$packageJson = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'package.json') | ConvertFrom-Json
+if (-not $Version) { $Version = [string]$packageJson.version }
 $releaseDir = Join-Path $root 'release'
 $stage = Join-Path $releaseDir "xyzw-game-manager-v$Version-windows"
 $archive = Join-Path $releaseDir "xyzw-game-manager-v$Version-windows.zip"

@@ -1,6 +1,6 @@
 {
   "name": "@datouy/xyzw-game-manager",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "本地运行的咸鱼之王多账号管理控制台，支持抓号、Token 管理、日常与月度活动自动化、俱乐部、咸鱼塔、功法、挂机加钟与盐罐守护。",
   "type": "module",
   "license": "UNLICENSED",
