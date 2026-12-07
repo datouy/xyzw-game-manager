@@ -88,11 +88,15 @@ textarea:focus-visible {
   flex: 0 0 40px;
   place-items: center;
   border-radius: 12px;
-  color: white;
-  background: linear-gradient(135deg, var(--pri), var(--violet));
+  overflow: hidden;
+  background: var(--ink);
   box-shadow: 0 8px 24px rgb(63 102 87 / 16%);
-  font-size: 17px;
-  font-weight: 800;
+}
+
+.brand-logo img {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .brand-copy {

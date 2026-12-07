@@ -39,9 +39,9 @@ onMounted(() => {
   <div class="admin-shell">
     <header class="dashboard-nav">
       <div class="nav-inner">
-        <RouterLink class="brand" to="/admin/dashboard" aria-label="XYZW 控制台首页">
-          <img :src="'/icons/xiaoyugan.png'" alt="" />
-          <span class="brand-text">XYZW 控制台</span>
+        <RouterLink class="brand" to="/admin/dashboard" aria-label="大头 · XYZW 控制台首页">
+          <img :src="'/icons/datou.svg'" alt="大头" />
+          <span class="brand-text">大头 · XYZW 控制台</span>
         </RouterLink>
         <nav class="nav-list" aria-label="主导航">
           <RouterLink
