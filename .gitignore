@@ -18,6 +18,7 @@ _capture/probe-*.mjs
 _capture/smoke-*.mjs
 
 # Build and dependency output
+/node_modules/
 xyzw-build/.vue-dist/
 xyzw-build/node_modules/
 release/

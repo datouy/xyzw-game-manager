@@ -7,6 +7,21 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $packageJson = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'package.json') | ConvertFrom-Json
+function Get-Sha256Hex([string]$Path) {
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $hasher = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $bytes = $hasher.ComputeHash($stream)
+            return ([System.BitConverter]::ToString($bytes)).Replace('-', '')
+        } finally {
+            $hasher.Dispose()
+        }
+    } finally {
+        $stream.Dispose()
+    }
+}
+
 if (-not $Version) { $Version = [string]$packageJson.version }
 if (-not $PayloadZip) { $PayloadZip = Join-Path $root "release\xyzw-game-manager-v$Version-windows.zip" }
 
@@ -30,7 +45,7 @@ $launcher = Join-Path $PSScriptRoot 'exe-launcher.cs'
 $tempInfo = Join-Path ([System.IO.Path]::GetTempPath()) "xyzw-launcher-info-$([Guid]::NewGuid().ToString('N')).cs"
 $tempIcon = Join-Path ([System.IO.Path]::GetTempPath()) "xyzw-launcher-$([Guid]::NewGuid().ToString('N')).ico"
 
-$payloadHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $PayloadZip).Hash
+$payloadHash = Get-Sha256Hex $PayloadZip
 $versionParts = @($Version.Split('.') | ForEach-Object { [int]$_ })
 while ($versionParts.Count -lt 4) { $versionParts += 0 }
 $assemblyVersion = ($versionParts[0..3] -join '.')
@@ -82,7 +97,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $output)) { throw 'EXE compilation failed' }
 
     $exe = Get-Item -LiteralPath $output
-    $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $output).Hash
+    $exeHash = Get-Sha256Hex $output
     Write-Output $output
     Write-Output "size=$($exe.Length)"
     Write-Output "sha256=$exeHash"
