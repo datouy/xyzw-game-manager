@@ -4,6 +4,7 @@ _capture/**/*.log
 
 # Local account credentials and captured runtime data
 _capture/accounts.json
+_capture/clear-state.json
 _capture/bins/
 _capture/testbins/
 _capture/ca.cer

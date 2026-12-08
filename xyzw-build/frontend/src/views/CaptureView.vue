@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import PageHeader from '../components/PageHeader.vue';
 import LogPanel from '../components/LogPanel.vue';
+import { clearAccountStorage } from '../admin/lib/resetStorage.js';
 import { nowTime, requestJson } from '../lib/api.js';
 import { saveCapturedAccount } from '../lib/tokens.js';
 
@@ -20,6 +21,7 @@ const autoFlow = ref('idle');
 const autoError = ref('');
 const autoBaselineAt = ref(0);
 const autoAccount = ref(null);
+const autoSavedAccounts = ref([]);
 let pollTimer = null;
 let messageId = 0;
 let autoFinishing = false;
@@ -34,10 +36,13 @@ const logEntries = computed(() => [
   ...pageMessages.value,
 ]);
 const autoBusy = computed(() => autoFlow.value === 'starting' || autoFlow.value === 'running' || autoFlow.value === 'processing');
+const autoFreshAccounts = computed(() => accounts.value.filter(isCurrentAutoAccount));
 const autoStateLabel = computed(() => ({
   idle: '等待开始',
   starting: '正在准备本机环境…',
-  running: '请登录《咸鱼之王》',
+  running: autoFreshAccounts.value.length
+    ? `已抓到 ${autoFreshAccounts.value.length} 个账号，可继续切号`
+    : '请登录《咸鱼之王》',
   processing: '正在识别并保存账号…',
   success: '账号已保存',
   error: '自动抓取未完成',
@@ -55,14 +60,14 @@ async function poll() {
     serviceError.value = false;
 
     if (autoFlow.value === 'running' && !autoFinishing) {
-      const fresh = accounts.value.filter(isCurrentAutoAccount);
-      if (fresh.length) {
-        await finishAutoCapture(fresh);
-      } else if (autoHadRunning && !status.value.running) {
-        autoFlow.value = 'error';
-        autoError.value = '抓号监听已停止，但没有收到本次登录数据。请重新开始后，在微信里退出小游戏并重新进入。';
-        autoHadRunning = false;
-        pushMessage(autoError.value, 'error');
+      if (autoHadRunning && !status.value.running) {
+        if (autoFreshAccounts.value.length) await finishAutoCapture(autoFreshAccounts.value);
+        else {
+          autoFlow.value = 'error';
+          autoError.value = '抓号监听已停止，但没有收到本次登录数据。请重新开始后，在微信里退出小游戏并重新进入。';
+          autoHadRunning = false;
+          pushMessage(autoError.value, 'error');
+        }
       }
     }
   } catch {
@@ -79,6 +84,14 @@ function pushMessage(message, level = 'info') {
   });
 }
 
+async function syncForcedClientClear(current) {
+  if (!current?.forceClientClear) return current;
+  await clearAccountStorage();
+  await requestJson('/api/capture/ack-client-clear', { method: 'POST' });
+  pushMessage('服务端已清空账号，本机浏览器中的旧 Token 也已同步清除', 'warn');
+  return { ...current, forceClientClear: false };
+}
+
 function isCurrentAutoAccount(account) {
   const capturedAt = Date.parse(account?.at || '') || 0;
   return Boolean(capturedAt && autoBaselineAt.value && capturedAt >= autoBaselineAt.value);
@@ -89,11 +102,13 @@ async function runAutoLogin() {
   autoFlow.value = 'starting';
   autoError.value = '';
   autoAccount.value = null;
+  autoSavedAccounts.value = [];
   autoHadRunning = false;
   pushMessage('自动流程开始：检查本机抓号环境');
 
   try {
     let current = await requestJson('/api/capture/status');
+    current = await syncForcedClientClear(current);
     if (!current.certTrusted) {
       const accepted = window.confirm(
         '首次使用需要在当前 Windows 用户下安装一次本地安全证书。它只用于读取本机微信小游戏的登录凭据，不会安装密码或上传账号。继续吗？',
@@ -162,6 +177,7 @@ async function finishAutoCapture(seedAccounts = []) {
     if (!finalAccounts.length) throw new Error('没有找到本次新捕获的账号，请重试');
 
     for (const account of finalAccounts) await saveCapturedAccount(account);
+    autoSavedAccounts.value = finalAccounts;
     autoAccount.value = finalAccounts.at(-1);
     autoFlow.value = 'success';
     pushMessage(`已有 ${finalAccounts.length} 个账号自动保存到本机`, 'ok');
@@ -180,6 +196,7 @@ async function resetAutoFlow() {
   autoFlow.value = 'idle';
   autoError.value = '';
   autoAccount.value = null;
+  autoSavedAccounts.value = [];
   autoBaselineAt.value = 0;
   autoHadRunning = false;
 }
@@ -189,6 +206,7 @@ async function cancelAutoLogin() {
   autoFlow.value = 'idle';
   autoError.value = '';
   autoAccount.value = null;
+  autoSavedAccounts.value = [];
   autoBaselineAt.value = 0;
   autoHadRunning = false;
   pushMessage('已取消自动抓号，正在恢复系统代理…', 'warn');
@@ -205,6 +223,8 @@ async function startCapture() {
   if (starting.value) return;
   starting.value = true;
   try {
+    const current = await requestJson('/api/capture/status');
+    await syncForcedClientClear(current);
     const result = await requestJson('/api/capture/start', { method: 'POST' });
     if (result.ok === false) throw new Error(result.error || '抓号模式开启失败');
     pushMessage('抓号模式已开启', 'ok');
@@ -277,6 +297,11 @@ function isHistorical(account) {
   return Boolean(capturedAt && (!startedAt.value || capturedAt < startedAt.value));
 }
 
+function displayRoleId(account) {
+  const roleId = String(account?.roleId || '');
+  return roleId && !roleId.startsWith('pending:') ? roleId : '待识别';
+}
+
 onMounted(async () => {
   await poll();
   pollTimer = window.setInterval(poll, 2000);
@@ -304,7 +329,7 @@ onUnmounted(() => {
           </p>
           <div class="hint">
             {{ autoFlow === 'running'
-              ? '微信打开后进入《咸鱼之王》，退出后重新进入，或在游戏内切换一次账号。识别到登录后会立即自动保存。'
+              ? '微信打开后进入《咸鱼之王》。每切换一个账号就抓一个；全部切换完成后点击“完成并保存”。同一角色重复重连只会覆盖，不会重复增加。'
               : autoFlow === 'success'
                 ? '账号已经写入本机列表，现在可以返回控制台执行任务。'
                 : autoFlow === 'error'
@@ -316,6 +341,13 @@ onUnmounted(() => {
           <button class="primary" :disabled="autoBusy || serviceError" @click="runAutoLogin">
             {{ autoFlow === 'starting' ? '正在准备…' : autoFlow === 'running' ? '正在等待登录…' : autoFlow === 'processing' ? '正在保存…' : '💬 微信登录并自动抓取' }}
           </button>
+          <button
+            v-if="autoFlow === 'running' && autoFreshAccounts.length"
+            class="primary"
+            @click="finishAutoCapture(autoFreshAccounts)"
+          >
+            完成并保存（{{ autoFreshAccounts.length }}）
+          </button>
           <button v-if="autoFlow === 'starting' || autoFlow === 'running'" class="danger" @click="cancelAutoLogin">取消</button>
           <button v-else-if="autoFlow === 'success' || autoFlow === 'error'" @click="resetAutoFlow">重新开始</button>
           <a v-if="autoFlow === 'success'" class="nav-link" href="/admin/dashboard">返回控制台</a>
@@ -324,14 +356,16 @@ onUnmounted(() => {
 
       <ol class="steps">
         <li><b>点击上方按钮</b>，等待微信自动打开。</li>
-        <li>在微信中重新进入《咸鱼之王》，客户端发出登录请求后会自动识别。</li>
-        <li>账号校验完成后自动关闭系统代理，并把 Token 与角色信息保存在本机。</li>
+        <li>进入《咸鱼之王》后直接在游戏内切换目标角色；只有切号后游戏没有重新发起连接时，才需要退出小游戏再进入。</li>
+        <li>抓号会同步读取游戏内昵称、服务器和真实 roleId；全部切换完成后点击“完成并保存”，旧记录会按 roleId 合并。</li>
       </ol>
 
-      <div v-if="autoAccount" class="notice">
-        <strong>已保存：</strong>{{ autoAccount.name || '未命名角色' }}
-        <span v-if="autoAccount.server"> · {{ autoAccount.server }}</span>
-        <span v-if="autoAccount.roleId"> · roleId {{ autoAccount.roleId }}</span>
+      <div v-if="autoSavedAccounts.length" class="notice">
+        <strong>已保存 {{ autoSavedAccounts.length }} 个账号：</strong>
+        <span v-for="(account, index) in autoSavedAccounts" :key="account.roleId">
+          {{ index ? '、' : '' }}{{ account.name || '未命名角色' }}
+          <template v-if="displayRoleId(account) !== '待识别'">（roleId {{ displayRoleId(account) }}）</template>
+        </span>
         <a
           v-if="autoAccount.binFile"
           class="nav-link"
@@ -372,7 +406,7 @@ onUnmounted(() => {
         </div>
       </div>
       <div class="notice">
-        <strong>注意</strong>：开启后需要让游戏重新走一次登录/切号才会被捕获——如果游戏已经开着，先退出小游戏再重新进（或直接切一次账号）。
+        <strong>注意</strong>：开启后直接在游戏内切换角色即可；如果目标角色没有产生新的连接，再退出小游戏重新进入。
         抓完记得点「停止」，系统代理会恢复原样。
       </div>
     </section>
@@ -386,6 +420,7 @@ onUnmounted(() => {
         <button class="small" @click="poll">刷新</button>
         <button class="danger small" @click="clearAccounts">清空列表</button>
       </div>
+      <p class="hint mb8">账号数量按游戏返回的真实 roleId 去重；同一微信 UID 下的多个角色会分别保留，并显示游戏内昵称。</p>
       <div v-if="historicalAccounts.length" class="notice mb12">
         列表会保留上次抓号记录；标有「历史」的 {{ historicalAccounts.length }} 个账号不是本次抓到的，请按抓取时间确认。
       </div>
@@ -396,13 +431,14 @@ onUnmounted(() => {
           </thead>
           <tbody>
             <tr v-if="!accounts.length"><td colspan="5" class="empty-cell">还没有抓到账号</td></tr>
-            <tr v-for="(account, index) in accounts" :key="`${account.roleId}-${account.name}-${index}`">
+            <tr v-for="account in accounts" :key="`${account.roleId}-${account.binFile}`">
               <td>
                 <strong>{{ account.name }}</strong>
+                <span v-if="account.verified !== true" class="pill run">待验证</span>
                 <span v-if="isHistorical(account)" class="pill run">历史</span>
               </td>
               <td>{{ account.server || '-' }}</td>
-              <td><code>{{ account.roleId || '-' }}</code></td>
+              <td><code>{{ displayRoleId(account) }}</code></td>
               <td class="hint nowrap">{{ formatDate(account.at) }}</td>
               <td>
                 <div class="button-row no-margin">
@@ -457,8 +493,8 @@ onUnmounted(() => {
         <li>看到列表里出现账号后点 <b>全部写入主程序</b>，然后 <b>停止</b>，回主程序 Token 管理就能看到</li>
       </ol>
       <div class="notice">
-        一个 bin 只对应一个角色（服务端 <code>/login/authuser</code> 只返回一个 roleId），所以 <b>切一个号抓一次</b>；
-        同一角色重复抓会被 roleId 自动去重覆盖。
+        游戏内切换角色时，客户端会重新连接 <code>/agent</code>，这里会直接读取真实 roleId 和昵称；
+        同一微信 UID 下的不同角色不会被误合并，同一真实角色重复出现只保留最新 Token。
       </div>
     </section>
   </main>

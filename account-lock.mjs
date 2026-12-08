@@ -112,6 +112,19 @@ export function releaseAccountLock(identity, owner) {
   return { ok: true };
 }
 
+export function forceReleaseAccountLock(identity) {
+  const file = lockPath(identity);
+  const current = readRecord(file);
+  if (!current) return { ok: true, released: false };
+  try {
+    fs.unlinkSync(file);
+  } catch (error) {
+    if (error.code === 'ENOENT') return { ok: true, released: false };
+    throw error;
+  }
+  return { ok: true, released: true, holder: publicHolder(current) };
+}
+
 export function getAccountLockStatus(identity) {
   const current = readRecord(lockPath(identity));
   if (!current || (Date.parse(current.expiresAt || '') || 0) <= Date.now()) return { locked: false };

@@ -3,17 +3,16 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import SetupGuide from '../components/SetupGuide.vue';
 import { useAccounts } from '../composables/useAccounts.js';
+import { clearAccountStorage } from '../lib/resetStorage.js';
 import { STANDALONE_MOBILE, assetHref, pageHref } from '../../lib/buildMode.js';
 import { requestJson, nowTime } from '../../lib/api.js';
-import { saveCapturedAccount } from '../../lib/tokens.js';
+import { roleIdFromAccount, saveCapturedAccount, uidFromAccount, updateAccountIdentity } from '../../lib/tokens.js';
 import { normalizeToken } from '../../../../xyzw-proto.js';
 import {
   formatDuration,
   getEvotowerState,
-  renewSalt,
   runArena,
   runEvotower,
-  runHangupWithHelpers,
   runTower,
   testAccount,
   withRole,
@@ -101,11 +100,14 @@ async function loadRole() {
   if (!selectedAccount.value || loading.value) return;
   loading.value = true;
   try {
-    role.value = await withRole(selectedAccount.value, async (agent, data) => ({
+    const loadedRole = await withRole(selectedAccount.value, async (agent, data) => ({
       ...data,
       evoTowerState: await getEvotowerState(agent),
     }));
-    log('ok', `${selectedAccount.value.name} 已加载`);
+    role.value = loadedRole;
+    const synced = updateAccountIdentity(selectedAccount.value, loadedRole);
+    if (synced) refreshAccounts();
+    log('ok', `${loadedRole.name || selectedAccount.value.name} 已加载`);
   } catch (error) {
     role.value = null;
     log('err', `${selectedAccount.value.name} 加载失败：${error.message}`);
@@ -116,6 +118,14 @@ async function loadRole() {
 
 function selectAccount(account) {
   select(account);
+}
+
+function displayRoleId(account) {
+  return roleIdFromAccount(account) || '待识别';
+}
+
+function displayUid(account) {
+  return uidFromAccount(account) || '';
 }
 
 async function addToken() {
@@ -135,8 +145,12 @@ async function addToken() {
   try {
     const currentRole = await testAccount(record);
     record.name = currentRole.name || record.name;
+    record.roleId = currentRole.roleId || currentRole.id || record.roleId || '';
+    record.uid = currentRole.uid || record.uid || '';
     record.server = currentRole.serverName || currentRole.server || record.server;
     record.level = currentRole.level || record.level;
+    record.verified = true;
+    record.nameSource = 'game';
     addAccount(record);
     tokenMessage.value = 'Token 已验证并保存';
     tokenInput.value = '';
@@ -161,6 +175,10 @@ function openDailyTaskPicker() {
 }
 
 async function runQuick(kind) {
+  if (['salt', 'hangup', 'legacy'].includes(kind)) {
+    await router.push({ path: '/admin/daily-tasks', hash: '#automation' });
+    return;
+  }
   if (!selectedAccount.value) {
     log('warn', '没有可用角色，请先添加账号');
     return;
@@ -172,10 +190,7 @@ async function runQuick(kind) {
   action.value = kind;
   try {
     await withRole(selectedAccount.value, async (agent, currentRole) => {
-      if (kind === 'salt') {
-        const result = await renewSalt(agent, currentRole);
-        log('ok', result.skipped ? `盐罐剩余 ${formatDuration(result.remain)}，无需续期` : '盐罐机器人已续期');
-      } else if (kind === 'normal-tower') {
+      if (kind === 'normal-tower') {
         const climbed = await runTower(agent, currentRole);
         log('ok', `咸将塔完成 ${climbed} 次`);
       } else if (kind === 'evo-tower') {
@@ -184,9 +199,6 @@ async function runQuick(kind) {
       } else if (kind === 'arena') {
         const count = await runArena(agent, 3);
         log('ok', `竞技场完成 ${count} 场`);
-      } else if (kind === 'hangup') {
-        const result = await runHangupWithHelpers(agent, currentRole);
-        log(result.ok ? 'ok' : 'warn', result.message);
       }
     });
     await loadRole();
@@ -200,6 +212,19 @@ async function runQuick(kind) {
 async function pollCapture() {
   try {
     capture.value = await requestJson('/api/capture/status');
+    if (capture.value.forceClientClear && !clientResetBusy) {
+      clientResetBusy = true;
+      try {
+        await clearAccountStorage();
+        await requestJson('/api/capture/ack-client-clear', { method: 'POST' });
+        capture.value.forceClientClear = false;
+        refreshAccounts();
+        lastAccountsRaw = localStorage.getItem('gameTokens') || '[]';
+        log('info', '服务端已清空账号，浏览器本地 Token 已同步清除');
+      } finally {
+        clientResetBusy = false;
+      }
+    }
     const raw = localStorage.getItem('gameTokens') || '[]';
     if (raw !== lastAccountsRaw) {
       lastAccountsRaw = raw;
@@ -211,6 +236,7 @@ async function pollCapture() {
 }
 
 let lastAccountsRaw = localStorage.getItem('gameTokens') || '[]';
+let clientResetBusy = false;
 
 async function installCertificate() {
   if (capture.value.certTrusted) return;
@@ -235,7 +261,7 @@ async function finishCapture() {
     await requestJson('/api/capture/stop', { method: 'POST' });
     log('info', '抓号已停止，网络代理已恢复');
   }
-  if (!window.confirm('识别角色时会连接游戏服务器。请确认小游戏已关闭，避免出现“账号重复登录”。继续吗？')) {
+  if (!window.confirm('仍有角色缺少游戏昵称时，补识别会短暂连接游戏服务器，可能触发“账号重复登录”。已经识别出昵称的角色不会再次连接。继续吗？')) {
     await pollCapture();
     return;
   }
@@ -337,7 +363,9 @@ onUnmounted(() => {
           <div class="account-row-main">
             <span class="account-dot" :class="{ on: account === selectedAccount && role }"></span>
             <strong>{{ account.name || '未命名角色' }}</strong>
-            <span class="account-meta">{{ account.server || '未知服务器' }}</span>
+            <span class="account-meta">
+              {{ account.server || '未知服务器' }} · roleId {{ displayRoleId(account) }}<template v-if="displayUid(account)"> · UID {{ displayUid(account) }}</template>
+            </span>
           </div>
           <span class="pill">{{ selected === accountKey(account) ? '当前角色' : '已保存' }}</span>
           <div class="button-row account-row-actions">
@@ -369,7 +397,8 @@ onUnmounted(() => {
       <button class="quick-action" :disabled="!!action" @click="runQuick('evo-tower')">⌁ 怪异塔</button>
       <button class="quick-action" :disabled="!!action" @click="runQuick('salt')">◇ 盐罐机器人</button>
       <button class="quick-action" :disabled="!!action" @click="runQuick('arena')">⚔ 竞技场</button>
-      <button class="quick-action" :disabled="!!action" @click="runQuick('hangup')">◷ 挂机加钟</button>
+      <button class="quick-action" :disabled="!!action" @click="runQuick('hangup')">◷ 挂机时长</button>
+      <button class="quick-action" :disabled="!!action" @click="runQuick('legacy')">功 功法领取</button>
       <button class="quick-action primary" :disabled="!!action" @click="openDailyTaskPicker">✓ 选择日常任务</button>
     </section>
 

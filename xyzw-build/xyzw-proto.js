@@ -259,7 +259,17 @@ export async function decryptAny(input) {
         return new Uint8Array(buf);
       } catch (_) { /* try next */ }
     }
-    throw new Error('pl 报文解压失败（浏览器不支持 DecompressionStream 时请用 Chrome 90+）');
+    // Some game-server builds mark the packet as pl but only obfuscate the
+    // first 100 bytes. The BON body follows a short binary prefix.
+    for (let start = 4; start < Math.min(out.length, 128); start++) {
+      try {
+        const value = BON.decode(out.subarray(start));
+        if (value && typeof value === 'object' && (
+          value.cmd || value.body || value.roleToken || value.roleId
+        )) return out.subarray(start);
+      } catch (_) { /* try next offset */ }
+    }
+    throw new Error('pl 报文解压失败');
   }
   if (m0 === MAGIC_PT[0] && m1 === MAGIC_PT[1]) {
     throw new Error('收到 pt(XXTEA) 报文，当前页面未启用该通道');

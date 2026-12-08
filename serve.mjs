@@ -14,7 +14,7 @@ import path from 'node:path';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { acquireAccountLock, getAccountLockStatus, releaseAccountLock, renewAccountLock } from './account-lock.mjs';
+import { acquireAccountLock, forceReleaseAccountLock, getAccountLockStatus, releaseAccountLock, renewAccountLock } from './account-lock.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -25,6 +25,8 @@ const ROOT = path.resolve(__dirname, arg('root', 'xyzw-build'));
 const CAPTURE_DIR = path.join(__dirname, '_capture');
 const BINS_DIR = path.join(CAPTURE_DIR, 'bins');
 const ACCOUNTS_FILE = path.join(CAPTURE_DIR, 'accounts.json');
+const LIVE_ACCOUNTS_FILE = path.join(BINS_DIR, 'live-accounts.json');
+const CLEAR_STATE_FILE = path.join(CAPTURE_DIR, 'clear-state.json');
 const PROXY_PORT = 8899;
 
 const MIME = {
@@ -82,6 +84,19 @@ const capture = {
   log: [],
 };
 
+let captureClearState = { forceClientClear: false, generation: 0 };
+try {
+  const saved = JSON.parse(fs.readFileSync(CLEAR_STATE_FILE, 'utf8'));
+  captureClearState = {
+    forceClientClear: saved.forceClientClear === true,
+    generation: Number(saved.generation || 0),
+  };
+} catch (_) {}
+
+function saveCaptureClearState() {
+  try { fs.writeFileSync(CLEAR_STATE_FILE, JSON.stringify(captureClearState, null, 2), 'utf8'); } catch (_) {}
+}
+
 function pushLog(msg) {
   const line = `[${new Date().toTimeString().slice(0, 8)}] ${msg}`;
   capture.log.push(line);
@@ -90,11 +105,88 @@ function pushLog(msg) {
 }
 
 function loadAccounts() {
-  try { return JSON.parse(fs.readFileSync(ACCOUNTS_FILE, 'utf8')); } catch (_) { return []; }
+  try { return mergeAccountRecords(JSON.parse(fs.readFileSync(ACCOUNTS_FILE, 'utf8'))); } catch (_) { return []; }
 }
 function saveAccounts(list) {
   fs.mkdirSync(path.dirname(ACCOUNTS_FILE), { recursive: true });
-  fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify(list, null, 2), 'utf8');
+  fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify(mergeAccountRecords(list), null, 2), 'utf8');
+}
+
+function isRealRoleId(value) {
+  const text = String(value || '').trim();
+  return Boolean(text && !text.startsWith('pending:'));
+}
+
+function isPlaceholderAccountName(value) {
+  const text = String(value || '').trim();
+  return !text || /^authuser-/i.test(text) || /^角色\s+\d+$/i.test(text) || text === '未命名' || text === '待识别角色';
+}
+
+function uidFromToken(token) {
+  const text = String(token || '').trim();
+  if (!text) return '';
+  for (const candidate of [text, Buffer.from(text, 'base64').toString('utf8')]) {
+    try {
+      const parsed = JSON.parse(candidate);
+      const roleId = String(parsed?.roleId || '').trim();
+      if (roleId) return roleId;
+    } catch (_) {}
+  }
+  return '';
+}
+
+function uidFromAccount(item) {
+  return String(item?.uid || uidFromToken(item?.token) || '').trim();
+}
+
+function mergeAccountRecords(list) {
+  const merged = new Map();
+  for (const item of Array.isArray(list) ? list : []) {
+    if (!item || typeof item !== 'object') continue;
+    const declaredRoleId = String(item.roleId || '').trim();
+    const roleId = isRealRoleId(declaredRoleId) ? declaredRoleId : '';
+    const uid = uidFromAccount(item);
+    const normalized = {
+      ...item,
+      roleId: roleId || declaredRoleId,
+      uid,
+      name: isPlaceholderAccountName(item.name) && roleId ? `角色 ${roleId}` : (item.name || '待识别角色'),
+    };
+    const key = isRealRoleId(roleId)
+      ? `role:${roleId}`
+      : uid ? `uid:${uid}` : item.binFile ? `bin:${item.binFile}` : `name:${item.name || ''}`;
+    const previous = merged.get(key);
+    if (!previous) {
+      merged.set(key, normalized);
+      continue;
+    }
+    const previousAt = Date.parse(previous.at || '') || 0;
+    const currentAt = Date.parse(item.at || '') || 0;
+    const newer = currentAt >= previousAt ? item : previous;
+    const older = newer === item ? previous : item;
+    const newerName = String(newer.name || '').trim();
+    merged.set(key, {
+      ...older,
+      ...newer,
+      roleId: isRealRoleId(newer.roleId) ? String(newer.roleId) : String(older.roleId || ''),
+      uid: String(newer.uid || older.uid || uid || ''),
+      name: isPlaceholderAccountName(newerName)
+        ? (!isPlaceholderAccountName(older.name) ? older.name : (roleId ? `角色 ${roleId}` : older.name || newerName))
+        : newerName,
+      server: newer.server || older.server || '',
+      token: newer.token || older.token || '',
+      binFile: newer.binFile || older.binFile || '',
+      verified: Boolean(newer.verified || older.verified),
+      at: newer.at || older.at || new Date().toISOString(),
+    });
+  }
+  return [...merged.values()].sort((a, b) => (Date.parse(b.at || '') || 0) - (Date.parse(a.at || '') || 0));
+}
+
+try {
+  if (fs.existsSync(ACCOUNTS_FILE)) saveAccounts(loadAccounts());
+} catch (_) {
+  // Keep the capture flow available even if an older account file cannot be normalized.
 }
 
 function runPs(script, cb) {
@@ -140,6 +232,7 @@ function startCapture() {
     return { ok: false, error: message };
   }
   fs.mkdirSync(BINS_DIR, { recursive: true });
+  clearLiveAccountSource();
 
   // 1) 起 MITM 代理
   const proxy = spawn(process.execPath, [path.join(CAPTURE_DIR, 'capture-proxy.mjs'), '--port', String(PROXY_PORT), '--verbose'],
@@ -176,6 +269,7 @@ function startCapture() {
 
 function stopCapture() {
   if (!capture.running) return { ok: true, already: true };
+  syncLiveAccounts();
   if (capture.watcher) { clearInterval(capture.watcher); capture.watcher = null; }
   if (capture.timeout) { clearTimeout(capture.timeout); capture.timeout = null; }
   runPs('disable-proxy.ps1');
@@ -221,9 +315,9 @@ async function uninstallCaptureCertificate() {
 }
 
 async function identifyPendingAccounts() {
-  if (capture.running) throw new Error('请先停止抓号，并关闭小游戏后再识别角色');
+  if (capture.running) throw new Error('请先停止抓号再识别待确认角色；若游戏仍在线，补识别时可能触发同一角色重复登录');
   const list = loadAccounts();
-  const pending = list.filter((item) => item && item.binFile && String(item.roleId || '').startsWith('pending:'));
+  const pending = list.filter((item) => item && item.binFile && item.verified !== true);
   if (!pending.length) return { ok: true, already: true, accounts: list };
 
   const identified = [];
@@ -233,7 +327,10 @@ async function identifyPendingAccounts() {
     const output = path.join(BINS_DIR, `identify-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`);
     try {
       await new Promise((resolve, reject) => {
-        execFile(process.execPath, [path.join(__dirname, 'bin-tool.mjs'), binPath, '--save', output], {
+        const args = [path.join(__dirname, 'bin-tool.mjs'), binPath, '--save', output];
+        const responsePath = binPath.replace(/-request\.bin$/i, '-response.bin');
+        if (responsePath !== binPath && fs.existsSync(responsePath)) args.push('--response', responsePath);
+        execFile(process.execPath, args, {
           cwd: __dirname,
           timeout: 45000,
           windowsHide: true,
@@ -249,9 +346,12 @@ async function identifyPendingAccounts() {
           name: row.name || '未命名角色',
           server: row.server || '',
           roleId: String(row.roleId),
+          uid: String(row.uid || uidFromToken(row.token) || ''),
           token: row.token,
           binFile: item.binFile,
           at: item.at || new Date().toISOString(),
+          verified: true,
+          source: 'capture',
         });
       }
     } catch (error) {
@@ -275,7 +375,92 @@ async function identifyPendingAccounts() {
 }
 
 let converting = false;
+let liveAccountsRaw = '';
+const liveIdentityLog = new Map();
+
+function clearLiveAccountSource() {
+  try { fs.unlinkSync(LIVE_ACCOUNTS_FILE); } catch (_) {}
+  liveAccountsRaw = '';
+  liveIdentityLog.clear();
+}
+
+function removeLiveAccountSource(roleId) {
+  let rows = [];
+  try { rows = JSON.parse(fs.readFileSync(LIVE_ACCOUNTS_FILE, 'utf8')); } catch (_) {}
+  if (!Array.isArray(rows) || !rows.length) return;
+  const kept = rows.filter((row) => String(row?.roleId || '') !== String(roleId || ''));
+  try { fs.writeFileSync(LIVE_ACCOUNTS_FILE, JSON.stringify(kept, null, 2), 'utf8'); } catch (_) {}
+  liveAccountsRaw = JSON.stringify(kept, null, 2);
+}
+
+function clearCaptureArtifacts() {
+  capture.seen.clear();
+  capture.log = [];
+  let files = [];
+  try { files = fs.readdirSync(BINS_DIR); } catch (_) {}
+  for (const name of files) {
+    if (!/^(?:authuser-.*\.(?:bin|meta\.json)|tokens-.*\.json|identify-.*\.json|live-accounts\.json|ws\.log|ws-cmds\.json)$/i.test(name)) continue;
+    try { fs.unlinkSync(path.join(BINS_DIR, name)); } catch (_) {}
+  }
+  if (!capture.running) {
+    try { fs.writeFileSync(path.join(BINS_DIR, 'capture.log'), '', 'utf8'); } catch (_) {}
+  }
+}
+
+function syncLiveAccounts() {
+  let raw = '';
+  try { raw = fs.readFileSync(LIVE_ACCOUNTS_FILE, 'utf8'); } catch (_) { return 0; }
+  if (!raw || raw === liveAccountsRaw) return 0;
+  liveAccountsRaw = raw;
+  let rows = [];
+  try { rows = JSON.parse(raw); } catch (_) { return 0; }
+  const list = loadAccounts();
+  let changed = 0;
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const roleId = String(row?.roleId || '').trim();
+    const token = String(row?.token || '').trim();
+    if (!isRealRoleId(roleId) || !token) continue;
+    const uid = String(row.uid || uidFromToken(token) || '').trim();
+    let index = list.findIndex((item) => item && String(item.roleId || '') === roleId);
+    if (index < 0 && uid) {
+      index = list.findIndex((item) => item && item.verified !== true && uidFromAccount(item) === uid);
+    }
+    const existing = index >= 0 ? list[index] : null;
+    const incomingName = String(row.name || '').trim();
+    const useIncomingName = !isPlaceholderAccountName(incomingName) || !existing?.name;
+    const name = useIncomingName ? incomingName : existing.name;
+    const server = row.server || existing?.server || '';
+    const verified = Boolean(existing?.verified || (row.verified && !isPlaceholderAccountName(name)));
+    const rec = {
+      id: roleId,
+      name: name || `角色 ${roleId}`,
+      server,
+      roleId,
+      uid,
+      token,
+      binFile: existing?.binFile || '',
+      level: row.level || existing?.level || '',
+      at: row.at || new Date().toISOString(),
+      verified,
+      source: 'game-session',
+    };
+    if (!existing || existing.token !== rec.token || existing.name !== rec.name || existing.server !== rec.server || existing.verified !== rec.verified) {
+      changed++;
+    }
+    if (index >= 0) list[index] = rec;
+    else list.push(rec);
+    const signature = `${name}|${server}|${verified}`;
+    if (!isPlaceholderAccountName(name) && liveIdentityLog.get(roleId) !== signature) {
+      liveIdentityLog.set(roleId, signature);
+      pushLog(`🎮 游戏内角色已识别：${name} (roleId ${roleId})`);
+    }
+  }
+  if (changed) saveAccounts(list);
+  return changed;
+}
+
 async function scanBins() {
+  syncLiveAccounts();
   if (converting) return;
   let files = [];
   try { files = fs.readdirSync(BINS_DIR); } catch (_) { return; }
@@ -284,22 +469,31 @@ async function scanBins() {
 
   converting = true;
   try {
-    for (const f of fresh) {
-      capture.seen.add(f);
+    for (const f of fresh.sort()) {
       const full = path.join(BINS_DIR, f);
       let size = 0;
-      try { size = fs.statSync(full).size; } catch (_) {}
+      let modifiedAt = 0;
+      try {
+        const stat = fs.statSync(full);
+        size = stat.size;
+        modifiedAt = stat.mtimeMs;
+      } catch (_) {}
+      const responseFull = path.join(BINS_DIR, f.replace(/-request\.bin$/i, '-response.bin'));
+      if (!fs.existsSync(responseFull) && Date.now() - modifiedAt < 8000) continue;
+      capture.seen.add(f);
       if (size < 100) { pushLog(`跳过空/过小的 bin: ${f}`); continue; }
       pushLog(`🎯 抓到 bin: ${f} (${size}B)，正在换 Token…`);
-      await convertBin(full);
+      await convertBin(full, fs.existsSync(responseFull) ? responseFull : '');
     }
   } finally { converting = false; }
 }
 
-function convertBin(binPath) {
+function convertBin(binPath, responsePath = '') {
   return new Promise((resolve) => {
     const outJson = path.join(BINS_DIR, 'tokens-' + Date.now() + '.json');
-    execFile(process.execPath, [path.join(__dirname, 'bin-tool.mjs'), binPath, '--save', outJson, '--print-token', '--no-verify'],
+    const args = [path.join(__dirname, 'bin-tool.mjs'), binPath, '--save', outJson, '--print-token', '--no-verify'];
+    if (responsePath) args.push('--response', responsePath);
+    execFile(process.execPath, args,
       { timeout: 120000, windowsHide: true }, (err, stdout, stderr) => {
         const out = String(stdout || '') + String(stderr || '');
         const line = out.split('\n').find((l) => l.includes('登录成功')) || out.split('\n').find((l) => l.includes('已转换'));
@@ -310,18 +504,38 @@ function convertBin(binPath) {
         const list = loadAccounts();
         for (const it of arr) {
           if (!it || !it.token) continue;
-          let roleId = it.verified ? it.roleId || '' : `pending:${path.basename(binPath)}`;
-          const exist = list.findIndex((x) => x && x.binFile === path.basename(binPath));
+          const tokenUid = uidFromToken(it.token);
+          const uid = String(it.uid || it.roleId || tokenUid || '').trim();
+          const realRoleId = it.verified && isRealRoleId(it.roleId) ? String(it.roleId).trim() : '';
+          const binFile = path.basename(binPath);
+          const exist = list.findIndex((x) => x && (
+            (realRoleId && String(x.roleId || '') === realRoleId)
+            || (!x.verified && uid && uidFromAccount(x) === uid)
+            || x.binFile === binFile
+          ));
           const rec = {
-            name: it.name || '未命名',
-            server: it.server || '',
-            roleId: String(roleId || ''),
+            name: realRoleId && it.verified && !isPlaceholderAccountName(it.name)
+              ? it.name
+              : '待识别角色',
+            server: it.verified ? (it.server || '') : '',
+            roleId: realRoleId || `pending:${uid || binFile}`,
+            uid,
             token: it.token,
-            binFile: path.basename(binPath),
+            binFile,
             at: new Date().toISOString(),
+            verified: Boolean(realRoleId),
+            source: 'capture',
           };
-          if (exist >= 0) list[exist] = rec; else list.push(rec);
-          pushLog(`  ✅ 已收录：${rec.name}${rec.roleId ? ' (roleId ' + rec.roleId + ')' : ''}`);
+          if (exist >= 0) {
+            const sameRole = Boolean(realRoleId && String(list[exist]?.roleId || '') === realRoleId);
+            list[exist] = rec;
+            pushLog(sameRole
+              ? `  ♻️ 同一角色再次登录：${rec.name} (roleId ${rec.roleId})，已更新 Token，不新增账号`
+              : `  🕸️ 已抓到账号 UID ${uid || '-'}，等待游戏内角色信息`);
+          } else {
+            list.push(rec);
+            pushLog(`  🕸️ 已抓到账号 UID ${uid || '-'}，等待游戏内角色信息`);
+          }
         }
         saveAccounts(list);
         try { fs.unlinkSync(outJson); } catch (_) {}
@@ -385,19 +599,25 @@ const server = http.createServer(async (req, res) => {
       return j(res, 403, { ok: false, error: '仅允许本机页面访问管理接口' });
     }
     if (pathname === '/api/capture/status') {
+      syncLiveAccounts();
       return j(res, 200, {
         running: capture.running,
         startedAt: capture.startedAt ? new Date(capture.startedAt).toISOString() : '',
         certTrusted: captureCertificateTrusted(),
-        pendingIdentity: loadAccounts().filter((item) => String(item && item.roleId || '').startsWith('pending:')).length,
+        pendingIdentity: loadAccounts().filter((item) => item && item.verified !== true).length,
         proxyPort: PROXY_PORT,
+        forceClientClear: captureClearState.forceClientClear,
+        dataGeneration: captureClearState.generation,
         accounts: loadAccounts(),
         log: capture.log.slice(-40),
       });
     }
     if (pathname === '/api/capture/start' && req.method === 'POST') return j(res, 200, startCapture());
     if (pathname === '/api/capture/stop' && req.method === 'POST') return j(res, 200, stopCapture());
-    if (pathname === '/api/capture/accounts') return j(res, 200, { accounts: loadAccounts() });
+    if (pathname === '/api/capture/accounts') {
+      syncLiveAccounts();
+      return j(res, 200, { accounts: loadAccounts() });
+    }
     if (pathname === '/api/capture/bin') {
       if (req.method !== 'GET') return j(res, 405, { ok: false, error: 'method not allowed' });
       const file = new URL(req.url, 'http://localhost').searchParams.get('file') || '';
@@ -437,8 +657,19 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/capture/launch-wechat' && req.method === 'POST') {
       return launchWeChat((result) => j(res, 200, result));
     }
-    if (pathname === '/api/capture/clear' && req.method === 'POST') {
+    if ((pathname === '/api/capture/clear' || pathname === '/api/capture/clear-all') && req.method === 'POST') {
       saveAccounts([]);
+      clearLiveAccountSource();
+      clearCaptureArtifacts();
+      if (pathname === '/api/capture/clear-all') {
+        captureClearState = { forceClientClear: true, generation: captureClearState.generation + 1 };
+        saveCaptureClearState();
+      }
+      return j(res, 200, { ok: true });
+    }
+    if (pathname === '/api/capture/ack-client-clear' && req.method === 'POST') {
+      captureClearState = { ...captureClearState, forceClientClear: false };
+      saveCaptureClearState();
       return j(res, 200, { ok: true });
     }
     if (pathname === '/api/capture/delete' && req.method === 'POST') {
@@ -448,6 +679,7 @@ const server = http.createServer(async (req, res) => {
         let roleId = '';
         try { roleId = JSON.parse(body || '{}').roleId || ''; } catch (_) {}
         saveAccounts(loadAccounts().filter((x) => String(x.roleId) !== String(roleId)));
+        removeLiveAccountSource(roleId);
         j(res, 200, { ok: true });
       });
       return;
@@ -471,10 +703,14 @@ const server = http.createServer(async (req, res) => {
         return j(res, 400, { ok: false, error: error.message });
       }
       const identity = String(body.identity || '').trim();
-      const owner = String(body.owner || '').trim();
-      if (!identity || !owner) return j(res, 400, { ok: false, error: '缺少账号标识或租约所有者' });
+      if (!identity) return j(res, 400, { ok: false, error: '缺少账号标识' });
 
       try {
+        if (pathname === '/api/account-lock/force-release') {
+          return j(res, 200, forceReleaseAccountLock(identity));
+        }
+        const owner = String(body.owner || '').trim();
+        if (!owner) return j(res, 400, { ok: false, error: '缺少租约所有者' });
         if (pathname === '/api/account-lock/acquire') {
           const result = acquireAccountLock(identity, {
             owner,

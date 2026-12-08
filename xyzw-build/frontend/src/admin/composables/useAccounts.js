@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue';
-import { readTokens, roleIdOf, writeTokens } from '../../lib/tokens.js';
+import { readTokens, roleIdFromAccount, uidFromAccount, writeTokens } from '../../lib/tokens.js';
 
 const selectedKey = 'selectedGameToken';
 
@@ -12,7 +12,7 @@ export function useAccounts() {
   });
 
   function accountKey(account) {
-    return String(account?.id || account?.name || roleIdOf(account?.token) || '');
+    return String(roleIdFromAccount(account) || account?.id || account?.name || '');
   }
 
   function refresh() {
@@ -32,23 +32,34 @@ export function useAccounts() {
 
   function add(account) {
     const list = readTokens();
-    const key = roleIdOf(account.token) || account.id;
+    const roleId = roleIdFromAccount(account);
+    const uid = uidFromAccount(account);
+    const key = roleId || account.id;
     const now = new Date().toISOString();
-    const index = list.findIndex((item) => item && (item.name === account.name || item.id === key));
+    const index = list.findIndex((item) => item && (
+      (roleId && roleIdFromAccount(item) === roleId)
+      || (!roleId && uid && uidFromAccount(item) === uid)
+      || (!roleId && !uid && (item.name === account.name || item.id === key))
+    ));
+    const existing = index >= 0 ? list[index] : null;
     const record = {
-      id: index >= 0 ? list[index].id : account.id || `token_${Date.now()}`,
+      id: roleId || existing?.id || account.id || `token_${Date.now()}`,
+      roleId: roleId || existing?.roleId || '',
+      uid: uid || existing?.uid || '',
       name: account.name,
       token: account.token,
       wsUrl: account.wsUrl || null,
-      server: account.server || '',
-      level: account.level || 1,
+      server: account.server || existing?.server || '',
+      level: account.level || existing?.level || 1,
       profession: account.profession || '',
-      createdAt: index >= 0 ? list[index].createdAt || now : now,
+      createdAt: existing?.createdAt || now,
       updatedAt: now,
       lastUsed: now,
       isActive: true,
       sourceUrl: null,
       importMethod: account.importMethod || 'manual',
+      nameSource: account.verified === true ? 'game' : existing?.nameSource || 'manual',
+      verified: Boolean(account.verified || existing?.verified),
     };
     if (index >= 0) list[index] = { ...list[index], ...record };
     else list.push(record);

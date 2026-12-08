@@ -30,13 +30,14 @@ const DEFAULT_URL = 'https://xxz-xyzw.hortorgames.com/login/authuser?_seq=1';
 
 /* ---------------- 参数 ---------------- */
 const argv = process.argv.slice(2);
-const flags = { verify: true, save: null, printToken: false, url: DEFAULT_URL };
+const flags = { verify: true, save: null, printToken: false, url: DEFAULT_URL, response: '' };
 const files = [];
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (a === '--no-verify') flags.verify = false;
   else if (a === '--print-token') flags.printToken = true;
   else if (a === '--save') flags.save = argv[++i];
+  else if (a === '--response') flags.response = argv[++i];
   else if (a === '--url') flags.url = argv[++i];
   else if (a === '-h' || a === '--help') { usage(); process.exit(0); }
   else files.push(a);
@@ -51,6 +52,7 @@ bin-tool.mjs —— bin → Token
 
 选项：
   --save <文件>     把结果写成 JSON（可直接粘进主程序「手动导入」）
+  --response <文件> 直接读取抓包得到的 /login/authuser 响应，不重复请求登录接口
   --no-verify       不连 WebSocket 验证
   --print-token     打印完整 token
   --url <地址>      覆盖接口地址（调试用）
@@ -95,16 +97,13 @@ function post(urlStr, body) {
   });
 }
 
-async function binToToken(buf) {
-  const res = await post(flags.url, buf);
-  if (res.status !== 200) throw new Error(`接口 HTTP ${res.status}`);
-  if (!res.body.length) throw new Error('接口返回空数据');
-
+async function responseToToken(responseBody) {
+  if (!responseBody.length) throw new Error('接口返回空数据');
   let pkt;
   try {
-    pkt = BON.decode(await decryptAny(new Uint8Array(res.body)));
+    pkt = BON.decode(await decryptAny(new Uint8Array(responseBody)));
   } catch (_) {
-    pkt = BON.decode(new Uint8Array(res.body));
+    pkt = BON.decode(new Uint8Array(responseBody));
   }
   if (!pkt || typeof pkt !== 'object') throw new Error('返回不是 BON 对象');
 
@@ -123,6 +122,12 @@ async function binToToken(buf) {
   return { token: JSON.stringify({ ...data, sessId, connId, isRestore: 0 }), data };
 }
 
+async function binToToken(buf) {
+  const res = await post(flags.url, buf);
+  if (res.status !== 200) throw new Error(`接口 HTTP ${res.status}`);
+  return responseToToken(res.body);
+}
+
 async function verify(token) {
   const agent = new Agent(token, { onLog: () => {} });
   try {
@@ -137,6 +142,7 @@ async function verify(token) {
     return {
       name: role.name || role.roleName || '',
       roleId: role.roleId || role.id || '',
+      uid: role.uid || '',
       level: role.level || role.lv || '',
       server: role.serverName || role.server || '',
       raw: b,
@@ -160,9 +166,11 @@ async function verify(token) {
     catch (e) { console.log(`${pad(path.basename(f), 34)}${pad(meta.name, 16)}${pad('读取失败', 10)}${e.message}`); continue; }
 
     try {
-      const { token } = await binToToken(buf);
+      const { token } = flags.response
+        ? await responseToToken(fs.readFileSync(flags.response))
+        : await binToToken(buf);
       let note = `token ${token.length} 字符`;
-      let status = '已转换';
+      let status = flags.response ? '已读取响应' : '已转换';
       let roleName = '', serverName = '', roleId = meta.roleId, level = '', verified = false;
       if (flags.verify) {
         try {
@@ -181,7 +189,9 @@ async function verify(token) {
       }
       if (!roleId) { try { roleId = String(JSON.parse(token).roleId || ''); } catch (_) {} }
       ok++;
-      out.push({ name: roleName || meta.name, server: serverName || meta.server, roleId, level, verified, token });
+      let uid = '';
+      try { uid = String(JSON.parse(token).roleId || ''); } catch (_) {}
+      out.push({ name: roleName || meta.name, server: serverName || meta.server, roleId, uid, level, verified, token });
       console.log(`${pad(path.basename(f), 34)}${pad(meta.name, 16)}${pad(status, 10)}${note}`);
       if (flags.printToken) console.log('  token: ' + token);
     } catch (e) {

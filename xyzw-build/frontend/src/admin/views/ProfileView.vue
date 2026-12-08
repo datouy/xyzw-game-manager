@@ -46,7 +46,10 @@ async function uninstallCertificate() {
 async function clearAccounts() {
   if (!window.confirm('确定清空全部账号、Token 和抓号 bin 缓存？此操作不可恢复。')) return;
   await clearAccountStorage();
-  if (!STANDALONE_MOBILE) await requestJson('/api/capture/clear', { method: 'POST' });
+  if (!STANDALONE_MOBILE) {
+    await requestJson('/api/capture/clear-all', { method: 'POST' });
+    await requestJson('/api/capture/ack-client-clear', { method: 'POST' });
+  }
   refresh();
   message.value = '所有账号和 Token 已清空';
 }
