@@ -2,18 +2,27 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { useAccounts } from '../composables/useAccounts.js';
+import { pageHref } from '../../lib/buildMode.js';
+import { forceReleaseConnection, loadConnectionStatus } from '../lib/accountConnection.js';
+import {
+  loadAutomationSettings,
+  saveAutomationSettings,
+} from '../lib/automationSettings.js';
 import {
   checkHangupSchedule,
   getHangupScheduleSnapshot,
-  HANGUP_INTERVAL_MS,
   subscribeHangupSchedule,
 } from '../lib/hangupScheduler.js';
 import {
   checkLegacySchedule,
   getLegacyScheduleSnapshot,
-  LEGACY_INTERVAL_MS,
   subscribeLegacySchedule,
 } from '../lib/legacyScheduler.js';
+import {
+  checkSaltSchedule,
+  getSaltScheduleSnapshot,
+  subscribeSaltSchedule,
+} from '../lib/saltScheduler.js';
 import {
   DAILY_TASKS,
   BLACK_MARKET_GOODS,
@@ -31,11 +40,16 @@ import {
   runChallengeActions,
   runDailyPlan,
   runMonthlyActivityFill,
+  testAccount,
   withRole,
 } from '../lib/game.js';
 
 const route = useRoute();
-const { accounts } = useAccounts();
+const {
+  accounts,
+  add: addAccount,
+  refresh: refreshAccounts,
+} = useAccounts();
 const TASK_GROUP_DEFS = [
   { key: 'daily-free', title: '每日领取与免费挑战', description: '默认勾选，每项只执行一次。' },
   { key: 'daily-action', title: '每日任务（按需消耗）', description: '涉及金币、宝箱或招募令，默认不勾选。' },
@@ -55,8 +69,6 @@ const TASK_TYPES = [
   { key: 'mail', label: '邮件附件', description: '领取全部可领取邮件附件。', group: 'daily-free', kind: 'benefit', actions: ['mail'], cost: '免费', defaultSelected: true },
   { key: 'legion-sign-in', label: '俱乐部签到', description: '完成当前俱乐部每日签到。', group: 'daily-free', kind: 'benefit', actions: ['legionSignIn'], cost: '免费', defaultSelected: true },
   { key: 'legion-boss', label: '俱乐部免费 BOSS 2 次', description: '按当天进度补齐 2 次免费挑战，不购买次数。', group: 'daily-free', kind: 'challenge', actions: ['legionBossFree'], cost: '免费', defaultSelected: true },
-  { key: 'salt-renew', label: '盐罐机器人续期', description: '运行中且剩余超过 30 分钟时跳过，否则自动续期。', group: 'daily-free', kind: 'benefit', actions: ['renewSalt'], cost: '免费', defaultSelected: true },
-  { key: 'salt-claim', label: '领取盐罐奖励', description: '领取盐罐机器人当前可领取的奖励。', group: 'daily-free', kind: 'daily', action: 14, cost: '免费' },
   { key: 'share', label: '分享 1 次游戏', description: '发送游戏分享回调，不领取分享卡片。', group: 'daily-action', kind: 'daily', action: 2, cost: '免费' },
   { key: 'gift-coins', label: '赠送好友 3 次金币', description: '批量赠送好友金币，会消耗自身金币。', group: 'daily-action', kind: 'daily', action: 3, cost: '消耗金币' },
   { key: 'recruit', label: '进行 2 次招募', description: '补齐模式只使用 1 次免费招募；自定义可执行第 2 次。', group: 'daily-action', kind: 'daily', action: 4, cost: '首次免费' },
@@ -80,7 +92,7 @@ const TASK_GROUPS = TASK_GROUP_DEFS.map((group) => ({
 const TASK_PLANS_STORAGE_KEY = 'xyzwTaskPlansV1';
 const ACTIVE_TASK_PLAN_STORAGE_KEY = 'xyzwTaskPlanActiveV1';
 const STANDARD_PLAN_REVISION_KEY = 'xyzwTaskStandardRevision';
-const STANDARD_PLAN_REVISION = 'individual-tasks-v1';
+const STANDARD_PLAN_REVISION = 'separate-operations-v1';
 const STANDARD_PLAN_ID = '';
 const requestedTask = String(route.query.task || '').replaceAll('_', '-');
 const requestedTasks = requestedTask === 'towers' ? ['normal-tower', 'evo-tower'] : [requestedTask];
@@ -118,12 +130,19 @@ const planFeedback = ref('');
 const showPlanNameInput = ref(false);
 const newPlanName = ref('');
 const deletePlanArmed = ref(false);
+const automationSettings = reactive(loadAutomationSettings());
 const hangupSchedule = ref(getHangupScheduleSnapshot());
-const hangupChecking = ref(false);
+const saltSchedule = ref(getSaltScheduleSnapshot());
 const legacySchedule = ref(getLegacyScheduleSnapshot());
-const legacyChecking = ref(false);
+const automationChecking = reactive({ hangup: false, salt: false, legacy: false });
+const connectionStatuses = reactive({});
+const connectionBusy = reactive({});
+const connectionRefreshing = ref(false);
+const importHref = pageHref('/bin-login.html');
 let unsubscribeHangupSchedule = null;
+let unsubscribeSaltSchedule = null;
 let unsubscribeLegacySchedule = null;
+let connectionTimer = null;
 
 const selectedAccounts = computed(() => {
   return accounts.value.filter((account) => selected.value.includes(accountKey(account)));
@@ -153,6 +172,30 @@ const blockingReasons = computed(() => {
 const selectedTaskLabels = computed(() => {
   return TASK_TYPES.filter((item) => selectedTaskTypes.value.includes(item.key)).map((item) => item.label);
 });
+
+const automationGroups = computed(() => [
+  {
+    kind: 'hangup',
+    title: '挂机奖励',
+    enabled: automationSettings.hangupEnabled,
+    schedule: hangupSchedule.value,
+    description: `每 ${automationSettings.hangupIntervalHours} 小时领取挂机收益，并补足最多 4 位好友加钟。`,
+  },
+  {
+    kind: 'salt',
+    title: '盐罐',
+    enabled: automationSettings.saltEnabled,
+    schedule: saltSchedule.value,
+    description: `每 ${automationSettings.saltCheckIntervalMinutes} 分钟检查；剩余不超过 ${automationSettings.saltRenewBeforeMinutes} 分钟时续期。`,
+  },
+  {
+    kind: 'legacy',
+    title: '功法',
+    enabled: automationSettings.legacyEnabled,
+    schedule: legacySchedule.value,
+    description: `每 ${automationSettings.legacyIntervalHours} 小时检查并领取一次；领取后重新开始探索。`,
+  },
+]);
 
 function isTaskSelected(key) {
   return selectedTaskTypes.value.includes(key);
@@ -322,6 +365,114 @@ function accountKey(account) {
   return account.id || account.name;
 }
 
+function connectionState(account) {
+  return connectionStatuses[accountKey(account)] || {
+    loading: false,
+    locked: false,
+    holder: null,
+    error: '',
+  };
+}
+
+function connectionStatusLabel(account) {
+  const state = connectionState(account);
+  if (state.loading) return '检测中';
+  if (state.error) return '状态未知';
+  return state.locked ? '连接占用' : '连接空闲';
+}
+
+function connectionStatusClass(account) {
+  const state = connectionState(account);
+  if (state.error) return 'err';
+  return state.locked ? 'warn' : 'ok';
+}
+
+function connectionHolderText(account) {
+  const holder = connectionState(account).holder;
+  if (!holder) return '';
+  const expiresAt = holder.expiresAt
+    ? new Date(holder.expiresAt).toLocaleTimeString('zh-CN', { hour12: false })
+    : '';
+  return `${holder.source || '其他连接'}占用${expiresAt ? `，最晚 ${expiresAt} 释放` : ''}`;
+}
+
+async function refreshConnectionStatus(account, quiet = true) {
+  const key = accountKey(account);
+  const previous = connectionStatuses[key] || {};
+  if (!quiet) connectionStatuses[key] = { ...previous, loading: true, error: '' };
+  try {
+    const status = await loadConnectionStatus(account);
+    connectionStatuses[key] = { ...status, loading: false, error: '', checkedAt: Date.now() };
+  } catch (error) {
+    connectionStatuses[key] = { ...previous, loading: false, error: error.message };
+  }
+}
+
+async function refreshConnectionStatuses({ quiet = true } = {}) {
+  if (connectionRefreshing.value) return;
+  connectionRefreshing.value = true;
+  try {
+    await Promise.all(accounts.value.map((account) => refreshConnectionStatus(account, quiet)));
+  } finally {
+    connectionRefreshing.value = false;
+  }
+}
+
+async function releaseAccountConnection(account) {
+  const key = accountKey(account);
+  if (connectionBusy[key] || running.value) return;
+  const holderText = connectionHolderText(account);
+  if (!window.confirm(`强制释放“${account.name || key}”的连接？\n${holderText}\n\n仅当另一个任务已结束或确认卡死时使用。释放后请重新连接。`)) return;
+  connectionBusy[key] = true;
+  try {
+    const result = await forceReleaseConnection(account);
+    log('ok', result.released
+      ? `${account.name}：已强制释放连接`
+      : `${account.name}：连接已经空闲`);
+  } catch (error) {
+    log('err', `${account.name} 释放连接失败：${error.message}`);
+  } finally {
+    connectionBusy[key] = false;
+    await refreshConnectionStatus(account);
+  }
+}
+
+async function reconnectAccount(account) {
+  const key = accountKey(account);
+  if (connectionBusy[key] || running.value) return;
+  const state = connectionState(account);
+  if (state.locked) {
+    const holderText = connectionHolderText(account);
+    if (!window.confirm(`“${account.name || key}”仍有连接占用。\n${holderText}\n\n强制释放并重新连接可能中断另一个正在执行的任务，确认继续？`)) return;
+  }
+  connectionBusy[key] = true;
+  try {
+    if (state.locked) {
+      await forceReleaseConnection(account);
+      await refreshConnectionStatus(account);
+    }
+    const role = await testAccount(account);
+    addAccount({
+      ...account,
+      name: role.name || account.name,
+      server: role.serverName || role.server || account.server,
+      level: role.level || account.level,
+    });
+    log('ok', `${account.name || key}：重新连接成功`);
+  } catch (error) {
+    log('err', `${account.name || key} 重新连接失败：${error.message}`);
+  } finally {
+    connectionBusy[key] = false;
+    await refreshConnectionStatus(account);
+  }
+}
+
+function handleAccountStorage(event) {
+  if (event.key !== 'gameTokens') return;
+  refreshAccounts();
+  refreshConnectionStatuses();
+}
+
 function isSelected(account) {
   return selected.value.includes(accountKey(account));
 }
@@ -341,73 +492,80 @@ function clearSelection() {
   selected.value = [];
 }
 
-const hangupIntervalHours = computed(() => {
-  return Math.round((hangupSchedule.value?.intervalMs || HANGUP_INTERVAL_MS) / 60 / 60 / 1000);
-});
+function persistAutomationSettings() {
+  Object.assign(automationSettings, saveAutomationSettings(automationSettings));
+}
 
-const legacyIntervalHours = computed(() => {
-  return Math.round((legacySchedule.value?.intervalMs || LEGACY_INTERVAL_MS) / 60 / 60 / 1000);
-});
+function scrollToAutomation() {
+  document.getElementById('automation')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
 
 function formatScheduleTime(timestamp) {
   const value = Number(timestamp || 0);
-  if (!value) return '等待首次领取';
+  if (!value) return '等待首次检查';
   return new Date(value).toLocaleString('zh-CN', { hour12: false });
 }
 
-function hangupStatusLabel(status) {
+function automationStatusLabel(group, status) {
+  if (!group.enabled) return '已关闭';
   return {
     scheduled: '等待中',
-    running: '领取中',
-    success: '已领取',
+    running: '执行中',
+    success: '已完成',
     checked: '已检查',
     error: '待重试',
   }[status] || '等待中';
 }
 
-function hangupStatusClass(status) {
-  if (status === 'success') return 'ok';
+function automationStatusClass(group, status) {
+  if (!group.enabled) return '';
+  if (status === 'success' || status === 'checked') return 'ok';
   if (status === 'error') return 'err';
   if (status === 'running') return 'warn';
   return '';
 }
 
-async function checkHangupNow() {
-  if (hangupChecking.value) return;
-  hangupChecking.value = true;
+async function checkAutomation(kind) {
+  if (automationChecking[kind]) return;
+  automationChecking[kind] = true;
   try {
-    await checkHangupSchedule();
-    log('info', '已检查自动挂机领取计划；到期账号会自动领取，未到期账号不会重复领取');
+    if (kind === 'hangup') await checkHangupSchedule({ force: true });
+    if (kind === 'salt') await checkSaltSchedule({ force: true });
+    if (kind === 'legacy') await checkLegacySchedule({ force: true });
+    const label = { hangup: '挂机奖励', salt: '盐罐', legacy: '功法' }[kind];
+    log('info', `已检查${label}的全部到期角色`);
   } finally {
-    hangupChecking.value = false;
+    automationChecking[kind] = false;
   }
 }
 
-async function checkLegacyNow() {
-  if (legacyChecking.value) return;
-  legacyChecking.value = true;
-  try {
-    await checkLegacySchedule();
-    log('info', '已检查功法探索领取计划；到期账号会自动领取并重新计时');
-  } finally {
-    legacyChecking.value = false;
+async function checkAllAutomation() {
+  for (const group of automationGroups.value) {
+    if (group.enabled) await checkAutomation(group.kind);
   }
 }
 
 onMounted(() => {
+  refreshAccounts();
   unsubscribeHangupSchedule = subscribeHangupSchedule((value) => {
     hangupSchedule.value = value;
+  });
+  unsubscribeSaltSchedule = subscribeSaltSchedule((value) => {
+    saltSchedule.value = value;
   });
   unsubscribeLegacySchedule = subscribeLegacySchedule((value) => {
     legacySchedule.value = value;
   });
-  if (selectedMonthlyTasks.value.length && selected.value.length) {
-    loadMonthlyProgress();
-  }
+  refreshConnectionStatuses({ quiet: false });
+  connectionTimer = window.setInterval(() => refreshConnectionStatuses(), 10000);
+  window.addEventListener('storage', handleAccountStorage);
 });
 
 onUnmounted(() => {
+  if (connectionTimer) window.clearInterval(connectionTimer);
+  window.removeEventListener('storage', handleAccountStorage);
   unsubscribeHangupSchedule?.();
+  unsubscribeSaltSchedule?.();
   unsubscribeLegacySchedule?.();
 });
 
@@ -775,7 +933,7 @@ async function run() {
       <div>
         <div class="page-kicker">Automation</div>
         <h1 class="page-title">任务管理</h1>
-        <p class="page-desc">所有任务逐项列出，每个动作只保留一个入口。默认勾选常用免费任务和月度活动；挂机与功法由下方独立调度自动执行。</p>
+        <p class="page-desc">上方是一次性任务，下方“挂机任务”单独控制自动挂机、盐罐和功法。两套功能在当前页面清楚分区，执行记录互不混用。</p>
       </div>
       <RouterLink class="btn" to="/admin/dashboard">返回控制台</RouterLink>
     </div>
@@ -785,14 +943,53 @@ async function run() {
         <section class="surface card task-account-card">
           <div class="section-head">
             <h2 class="section-title">选择角色</h2>
-            <div class="button-row"><button class="btn small" @click="selectAll">全选</button><button class="btn small" @click="clearSelection">取消</button></div>
+            <div class="button-row">
+              <button class="btn small" :disabled="connectionRefreshing" @click="refreshConnectionStatuses({ quiet: false })">
+                {{ connectionRefreshing ? '检测中…' : '刷新连接' }}
+              </button>
+              <a class="btn small" :href="importHref">重新登录 / Token</a>
+              <button class="btn small" @click="selectAll">全选</button>
+              <button class="btn small" @click="clearSelection">取消</button>
+            </div>
+          </div>
+          <div class="connection-help">
+            连接占用表示角色正在执行任务。先等待当前任务结束；如果确认任务已卡死，再强制释放并重新连接。
           </div>
           <div v-if="accounts.length" class="account-list">
-            <label v-for="account in accounts" :key="accountKey(account)" class="account-item" :class="{ active: isSelected(account) }">
-              <input type="checkbox" :checked="isSelected(account)" @change="toggle(account)" />
-              <span>{{ account.name || '未命名角色' }}</span>
-              <span class="account-meta">{{ account.server || '' }}</span>
-            </label>
+            <div
+              v-for="account in accounts"
+              :key="accountKey(account)"
+              class="account-item account-item-with-connection"
+              :class="{ active: isSelected(account) }"
+            >
+              <label class="account-select-line">
+                <input type="checkbox" :checked="isSelected(account)" @change="toggle(account)" />
+                <span>{{ account.name || '未命名角色' }}</span>
+                <span class="account-meta">{{ account.server || '' }}</span>
+              </label>
+              <div class="account-connection-row">
+                <span class="pill" :class="connectionStatusClass(account)">{{ connectionStatusLabel(account) }}</span>
+                <span v-if="connectionState(account).locked" class="connection-holder">{{ connectionHolderText(account) }}</span>
+                <span v-else-if="connectionState(account).error" class="connection-holder err">{{ connectionState(account).error }}</span>
+                <button
+                  v-if="connectionState(account).locked"
+                  class="btn small danger"
+                  type="button"
+                  :disabled="connectionBusy[accountKey(account)] || running"
+                  @click.stop="releaseAccountConnection(account)"
+                >
+                  {{ connectionBusy[accountKey(account)] ? '处理中…' : '强制释放' }}
+                </button>
+                <button
+                  class="btn small"
+                  type="button"
+                  :disabled="connectionBusy[accountKey(account)] || running"
+                  @click.stop="reconnectAccount(account)"
+                >
+                  {{ connectionBusy[accountKey(account)] ? '连接中…' : '重新连接' }}
+                </button>
+              </div>
+            </div>
           </div>
           <div v-else class="empty">还没有角色，请先添加 Token。</div>
         </section>
@@ -804,6 +1001,7 @@ async function run() {
               <div class="muted">按角色组合需要的动作；每个任务只执行一次。</div>
             </div>
             <div class="button-row">
+              <button class="btn small" type="button" :disabled="running" @click="scrollToAutomation">挂机任务</button>
               <button class="btn small" type="button" :disabled="running" @click="selectDefaultTasks">恢复默认</button>
               <button class="btn small" type="button" :disabled="running" @click="clearTaskSelection">全部取消</button>
             </div>
@@ -881,61 +1079,108 @@ async function run() {
       每个角色只建立一次连接，勾选的任务会在该连接内依次执行，避免重复登录。多账号仍然逐个处理；出现限速会停止当前角色剩余任务。
     </div>
 
-    <section class="surface card hangup-schedule-card">
-      <div class="section-head">
+    <section id="automation" class="surface card automation-card" @change="persistAutomationSettings">
+      <div class="section-head automation-head">
         <div>
-          <h2 class="section-title">自动挂机领取</h2>
-          <div class="muted">每个账号每 {{ hangupIntervalHours }} 小时领取一次；页面刷新、重新打开或重复标签页不会在间隔内立即重复执行。</div>
+          <h2 class="section-title">挂机任务</h2>
+          <div class="muted">独立开关和记录。设置修改后立即保存在本机，并重新安排下一次自动检查。</div>
         </div>
-        <button class="btn small" :disabled="hangupChecking || hangupSchedule.running || !accounts.length" @click="checkHangupNow">
-          {{ hangupChecking || hangupSchedule.running ? '检查中…' : '立即检查' }}
+        <button
+          class="btn small"
+          type="button"
+          :disabled="automationChecking.hangup || automationChecking.salt || automationChecking.legacy"
+          @click="checkAllAutomation"
+        >
+          检查全部到期项
         </button>
       </div>
-      <div v-if="hangupSchedule.accounts.length" class="hangup-schedule-list">
-        <div v-for="item in hangupSchedule.accounts" :key="item.key" class="hangup-schedule-row">
-          <div class="hangup-schedule-main">
-            <strong>{{ item.name }}</strong>
-            <span class="pill" :class="hangupStatusClass(item.status)">{{ hangupStatusLabel(item.status) }}</span>
-          </div>
-          <div class="hangup-schedule-times">
-            <span>上次成功：{{ formatScheduleTime(item.lastSuccessAt) }}</span>
-            <span>下次检查：{{ formatScheduleTime(item.nextDueAt) }}</span>
-          </div>
-          <div class="hangup-schedule-message">{{ item.message }}</div>
-        </div>
-      </div>
-      <div v-else class="empty">还没有可调度的角色，请先添加 Token。</div>
-      <div class="daily-safety-note">
-        自动领取依赖本控制台页面保持打开，并在到点后最多约 1 分钟开始执行。关闭浏览器后不会继续运行；重新打开时会根据本机保存的上次成功时间补检查，但不会越过 8 小时间隔重复领取。
-      </div>
-    </section>
 
-    <section class="surface card hangup-schedule-card legacy-schedule-card">
-      <div class="section-head">
-        <div>
-          <h2 class="section-title">功法探索自动领取</h2>
-          <div class="muted">每个账号每 {{ legacyIntervalHours }} 小时检查一次；满足领取条件时领取奖励，并自动重新开始下一轮探索计时。</div>
-        </div>
-        <button class="btn small" :disabled="legacyChecking || legacySchedule.running || !accounts.length" @click="checkLegacyNow">
-          {{ legacyChecking || legacySchedule.running ? '检查中…' : '立即检查' }}
-        </button>
-      </div>
-      <div v-if="legacySchedule.accounts.length" class="hangup-schedule-list">
-        <div v-for="item in legacySchedule.accounts" :key="item.key" class="hangup-schedule-row">
-          <div class="hangup-schedule-main">
-            <strong>{{ item.name }}</strong>
-            <span class="pill" :class="hangupStatusClass(item.status)">{{ hangupStatusLabel(item.status) }}</span>
+      <div class="automation-grid">
+        <article
+          v-for="group in automationGroups"
+          :key="group.kind"
+          class="automation-panel"
+          :class="{ enabled: group.enabled, running: group.schedule?.running }"
+        >
+          <div class="automation-panel-head">
+            <div class="automation-panel-title">
+              <span class="automation-mark">{{ group.kind === 'hangup' ? '挂' : group.kind === 'salt' ? '罐' : '功' }}</span>
+              <div><strong>{{ group.title }}</strong><span>{{ group.description }}</span></div>
+            </div>
+            <label class="automation-switch">
+              <input v-model="automationSettings[`${group.kind}Enabled`]" type="checkbox" />
+              <span class="automation-switch-track"></span>
+              <span>{{ group.enabled ? '已开启' : '已关闭' }}</span>
+            </label>
           </div>
-          <div class="hangup-schedule-times">
-            <span>上次检查：{{ formatScheduleTime(item.lastSuccessAt) }}</span>
-            <span>下次检查：{{ formatScheduleTime(item.nextDueAt) }}</span>
+
+          <div v-if="group.kind === 'hangup'" class="automation-controls">
+            <label class="automation-inline-field">
+              每隔
+              <input v-model.number="automationSettings.hangupIntervalHours" class="input" type="number" min="1" max="72" :disabled="!group.enabled" />
+              小时领取挂机奖励
+            </label>
+            <span class="automation-note">领取后自动补齐最多 4 位好友加钟</span>
           </div>
-          <div class="hangup-schedule-message">{{ item.message }}</div>
-        </div>
-      </div>
-      <div v-else class="empty">还没有可调度的角色，请先添加 Token。</div>
-      <div class="daily-safety-note">
-        功法领取同样依赖本控制台页面保持打开。到点后最多约 1 分钟开始检查；如果奖励尚未满 6 小时，只会记录本轮检查，不会重复发送领取命令。
+
+          <div v-else-if="group.kind === 'salt'" class="automation-controls">
+            <label class="automation-inline-field">
+              每隔
+              <input v-model.number="automationSettings.saltCheckIntervalMinutes" class="input" type="number" min="5" max="360" :disabled="!group.enabled" />
+              分钟检查一次
+            </label>
+            <label class="automation-inline-field">
+              剩余不超过
+              <input v-model.number="automationSettings.saltRenewBeforeMinutes" class="input" type="number" min="1" max="1440" :disabled="!group.enabled" />
+              分钟时续期
+            </label>
+            <label class="automation-subswitch">
+              <input v-model="automationSettings.saltOnlyRenew" type="checkbox" :disabled="!group.enabled" />
+              <span>只续时长，不领取罐子</span>
+            </label>
+            <span class="automation-note">
+              {{ automationSettings.saltOnlyRenew ? '不会发送领取罐子命令' : '续期后会尝试领取当前可用罐子' }}
+            </span>
+          </div>
+
+          <div v-else class="automation-controls">
+            <label class="automation-inline-field">
+              每
+              <input v-model.number="automationSettings.legacyIntervalHours" class="input" type="number" min="1" max="72" :disabled="!group.enabled" />
+              小时领取一次
+            </label>
+            <span class="automation-note">奖励领取后自动重新开始下一轮功法探索</span>
+          </div>
+
+          <div class="automation-panel-footer">
+            <div>
+              <span>{{ group.enabled ? '下次检查' : '运行状态' }}</span>
+              <strong>{{ group.enabled ? formatScheduleTime(group.schedule?.nextDueAt) : '自动执行已关闭' }}</strong>
+            </div>
+            <button
+              class="btn small"
+              type="button"
+              :disabled="!group.enabled || automationChecking[group.kind] || group.schedule?.running"
+              @click="checkAutomation(group.kind)"
+            >
+              {{ automationChecking[group.kind] || group.schedule?.running ? '检查中…' : '立即检查' }}
+            </button>
+          </div>
+
+          <details v-if="group.schedule?.accounts?.length" class="automation-account-details">
+            <summary>{{ group.schedule.accounts.length }} 个角色状态</summary>
+            <div class="automation-account-list">
+              <div v-for="item in group.schedule.accounts" :key="item.key" class="automation-account-row">
+                <div>
+                  <strong>{{ item.name }}</strong>
+                  <span>{{ item.message }}</span>
+                </div>
+                <span class="pill" :class="automationStatusClass(group, item.status)">{{ automationStatusLabel(group, item.status) }}</span>
+                <time>{{ formatScheduleTime(item.lastSuccessAt) }}</time>
+              </div>
+            </div>
+          </details>
+        </article>
       </div>
     </section>
 

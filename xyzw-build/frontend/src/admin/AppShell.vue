@@ -4,6 +4,7 @@ import { RouterLink, RouterView } from 'vue-router';
 import { STANDALONE_MOBILE, pageHref } from '../lib/buildMode.js';
 import { startHangupScheduler } from './lib/hangupScheduler.js';
 import { startLegacyScheduler } from './lib/legacyScheduler.js';
+import { startSaltScheduler } from './lib/saltScheduler.js';
 
 const brandIcon = new URL('../../../icons/datou.svg', import.meta.url).href;
 const importHref = pageHref('/bin-login.html');
@@ -13,7 +14,7 @@ const username = ref('我的游戏账号');
 
 const navItems = [
   { to: '/admin/dashboard', icon: '⌂', label: '首页', active: ['dashboard', 'home'] },
-  { to: '/admin/daily-tasks', icon: '✓', label: '任务管理', active: ['tasks'] },
+  { to: '/admin/daily-tasks', icon: '✓', label: '任务', active: ['tasks'] },
   { to: '/admin/profile', icon: '⚙', label: '个人设置', active: ['profile'] },
 ];
 
@@ -28,6 +29,7 @@ function applyTheme(next) {
 onMounted(() => {
   startHangupScheduler();
   startLegacyScheduler();
+  startSaltScheduler();
   theme.value = localStorage.getItem('theme') === 'dark' ? 'dark' : 'light';
   document.documentElement.dataset.theme = theme.value;
   try {

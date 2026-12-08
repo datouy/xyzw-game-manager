@@ -2,6 +2,7 @@ import { readTokens, roleIdOf } from '../../lib/tokens.js';
 
 const ATTEMPT_GUARD_MS = 15 * 60 * 1000;
 const RETRY_DELAY_MS = 30 * 60 * 1000;
+const BUSY_RETRY_DELAY_MS = 60 * 1000;
 const LEASE_MS = 10 * 60 * 1000;
 const MAX_TIMER_DELAY_MS = 30 * 60 * 1000;
 const MIN_TIMER_DELAY_MS = 60 * 1000;
@@ -16,6 +17,9 @@ export function createAccountScheduler(config) {
     leaseKey,
     lockName,
     intervalMs,
+    getIntervalMs = null,
+    isEnabled = () => true,
+    refreshEventName = '',
     eventName,
     label,
     runningMessage,
@@ -27,6 +31,11 @@ export function createAccountScheduler(config) {
   let timer = null;
   let snapshot = null;
   const listeners = new Set();
+
+  function currentIntervalMs() {
+    const value = Number(getIntervalMs ? getIntervalMs() : intervalMs);
+    return Number.isFinite(value) && value > 0 ? Math.max(MIN_TIMER_DELAY_MS, value) : intervalMs;
+  }
 
   function emptyState() {
     return { version: 1, accounts: {}, updatedAt: new Date().toISOString() };
@@ -50,14 +59,15 @@ export function createAccountScheduler(config) {
     localStorage.setItem(storageKey, JSON.stringify({ ...state, updatedAt: new Date().toISOString() }));
   }
 
-  function nextDueAt(record) {
+  function nextDueAt(record, effectiveIntervalMs = currentIntervalMs()) {
     const lastSuccessAt = Number(record?.lastSuccessAt || 0);
     const lastAttemptAt = Number(record?.lastAttemptAt || 0);
     if (lastAttemptAt > lastSuccessAt) {
       if (record?.status === 'running') return lastAttemptAt + ATTEMPT_GUARD_MS;
+      if (record?.status === 'scheduled' && record?.retryAt) return Number(record.retryAt);
       if (record?.status === 'error') return lastAttemptAt + RETRY_DELAY_MS;
     }
-    return lastSuccessAt ? lastSuccessAt + intervalMs : 0;
+    return lastSuccessAt ? lastSuccessAt + effectiveIntervalMs : 0;
   }
 
   function scheduledAccounts(state = readState()) {
@@ -85,7 +95,8 @@ export function createAccountScheduler(config) {
     return {
       running,
       label,
-      intervalMs,
+      enabled: Boolean(isEnabled()),
+      intervalMs: currentIntervalMs(),
       nextDueAt: accounts.length ? Math.min(...accounts.map((account) => account.nextDueAt || Date.now())) : 0,
       accounts,
       updatedAt: new Date().toISOString(),
@@ -138,8 +149,15 @@ export function createAccountScheduler(config) {
     } catch {}
   }
 
-  async function executeDueAccounts() {
-    const accounts = readTokens().filter((account) => account?.token);
+  async function executeDueAccounts({ accountKeys = null, force = false } = {}) {
+    if (!isEnabled()) {
+      publish();
+      return;
+    }
+    const requested = Array.isArray(accountKeys) ? new Set(accountKeys.map(String)) : null;
+    const accounts = readTokens()
+      .filter((account) => account?.token)
+      .filter((account) => !requested || requested.has(accountKey(account)));
     if (!accounts.length) {
       publish();
       return;
@@ -149,13 +167,14 @@ export function createAccountScheduler(config) {
       const key = accountKey(account);
       const state = readState();
       const current = state.accounts[key] || {};
-      if (nextDueAt(current) > Date.now()) continue;
+      if (!force && nextDueAt(current) > Date.now()) continue;
 
       const attemptAt = Date.now();
       state.accounts[key] = {
         ...current,
         status: 'running',
         lastAttemptAt: attemptAt,
+        retryAt: 0,
         message: runningMessage,
       };
       writeState(state);
@@ -172,6 +191,7 @@ export function createAccountScheduler(config) {
           lastSuccessAt: finishedAt,
           lastAttemptAt: finishedAt,
           lastClaimedAt: result?.claimed ? finishedAt : Number(current.lastClaimedAt || 0),
+          retryAt: 0,
           message: result?.message || '执行完成',
         };
         writeState(latest);
@@ -179,11 +199,15 @@ export function createAccountScheduler(config) {
       } catch (error) {
         const finishedAt = Date.now();
         const latest = readState();
+        const connectionBusy = Boolean(error?.connectionBusy);
         latest.accounts[key] = {
           ...(latest.accounts[key] || current),
-          status: 'error',
+          status: connectionBusy ? 'scheduled' : 'error',
           lastAttemptAt: finishedAt,
-          message: `执行失败：${error.message || error}`,
+          retryAt: connectionBusy ? finishedAt + BUSY_RETRY_DELAY_MS : 0,
+          message: connectionBusy
+            ? `连接暂被占用，1 分钟后自动重试：${error.message || error}`
+            : `执行失败：${error.message || error}`,
         };
         writeState(latest);
         publish(latest);
@@ -222,12 +246,12 @@ export function createAccountScheduler(config) {
     return () => listeners.delete(listener);
   }
 
-  async function checkNow() {
+  async function checkNow(options = {}) {
     if (ticking) return getSnapshot();
     ticking = true;
     publish();
     try {
-      await withSchedulerLock(executeDueAccounts);
+      await withSchedulerLock(() => executeDueAccounts(options));
     } finally {
       ticking = false;
       publish();
@@ -241,6 +265,12 @@ export function createAccountScheduler(config) {
     window.addEventListener('storage', (event) => {
       if (event.key === storageKey || event.key === 'gameTokens') publish();
     });
+    if (refreshEventName) {
+      window.addEventListener(refreshEventName, () => {
+        publish();
+        scheduleNextCheck();
+      });
+    }
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') checkNow().finally(scheduleNextCheck);
     });

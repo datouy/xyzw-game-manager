@@ -41,21 +41,34 @@ async function accountLockRequest(action, body) {
     const details = holder
       ? `（${holder.source || '其他连接'}，预计 ${holder.expiresAt ? new Date(holder.expiresAt).toLocaleTimeString('zh-CN', { hour12: false }) : '稍后'}释放）`
       : '';
-    throw new AccountSafetyStopError(`${payload.error || '无法获取账号连接租约'}${details}`);
+    const error = new AccountSafetyStopError(`${payload.error || '无法获取账号连接租约'}${details}`);
+    error.connectionBusy = Boolean(holder);
+    throw error;
   }
   return payload;
 }
 
-async function acquireRoleLease(account) {
+async function acquireRoleLease(account, source = '任务控制台', options = {}) {
   const identity = accountIdentity(account);
   if (STANDALONE_MOBILE) return acquireLocalRoleLease(identity);
   const owner = lockOwner();
-  await accountLockRequest('acquire', {
-    identity,
-    owner,
-    ttlMs: ACCOUNT_LOCK_TTL_MS,
-    source: '任务控制台',
-  });
+  const waitMs = Math.max(0, Number(options.waitMs || 0));
+  const pollMs = Math.max(250, Number(options.pollMs || 750));
+  const deadline = Date.now() + waitMs;
+  while (true) {
+    try {
+      await accountLockRequest('acquire', {
+        identity,
+        owner,
+        ttlMs: ACCOUNT_LOCK_TTL_MS,
+        source,
+      });
+      break;
+    } catch (error) {
+      if (!error.connectionBusy || Date.now() >= deadline) throw error;
+      await sleep(Math.min(pollMs, Math.max(1, deadline - Date.now())));
+    }
+  }
 
   const lease = { identity, owner, lost: false, timer: null };
   lease.timer = window.setInterval(async () => {
@@ -136,11 +149,15 @@ export function createAgent(account) {
   return new Agent(normalizeToken(account.token), { onLog: () => {} });
 }
 
-export async function withRole(account, callback, timeout = 20000) {
+export async function withRole(account, callback, timeoutOrOptions = 20000) {
+  const options = timeoutOrOptions && typeof timeoutOrOptions === 'object' ? timeoutOrOptions : {};
+  const timeout = Number(options.timeout ?? timeoutOrOptions) || 20000;
+  const source = String(options.source || '任务控制台').slice(0, 60);
+  const leaseWaitMs = Math.max(0, Number(options.leaseWaitMs || 0));
   const agent = createAgent(account);
   let lease = null;
   try {
-    lease = await acquireRoleLease(account);
+    lease = await acquireRoleLease(account, source, { waitMs: leaseWaitMs });
     agent._xyzwLease = lease;
     await agent.connect(timeout);
     const body = await sendCommand(agent, 'role_getroleinfo', ROLE_REQUEST, timeout);
@@ -176,16 +193,52 @@ export async function testAccount(account) {
   return withRole(account, async (_agent, role) => role);
 }
 
-export async function renewSalt(agent, role) {
+export async function renewSalt(agent, role, { thresholdMinutes = 30, onlyRenew = true } = {}) {
   const helpers = role.bottleHelpers || {};
   const pots = Object.values(helpers.bottleHelper || {});
   const running = pots.length > 0 && pots.every((pot) => pot.helperState === 1);
   const remain = (helpers.helperStopTime || 0) - Math.floor(Date.now() / 1000);
-  if (running && remain > 30 * 60) return { skipped: true, remain };
-  const before = helpers.helperStopTime || 0;
-  const response = await sendCommand(agent, 'bottlehelper_start', { bottleType: -1 }, 15000);
-  const after = (((response.role || {}).bottleHelpers || {}).helperStopTime) || before;
-  return { skipped: false, before, after };
+  const thresholdSeconds = Math.max(1, Number(thresholdMinutes || 30)) * 60;
+  let before = helpers.helperStopTime || 0;
+  let after = before;
+  let renewed = false;
+
+  if (!running || remain <= thresholdSeconds) {
+    const response = await sendCommand(agent, 'bottlehelper_start', { bottleType: -1 }, 15000);
+    after = (((response.role || {}).bottleHelpers || {}).helperStopTime) || before;
+    renewed = true;
+  }
+
+  let claimed = false;
+  if (!onlyRenew) {
+    try {
+      await sendCommand(agent, 'bottlehelper_claim', {}, 10000);
+      claimed = true;
+    } catch (error) {
+      if (!/未|没有|不存在|暂无可领取|not/i.test(String(error.message || ''))) throw error;
+    }
+  }
+
+  const remainingAfter = Math.max(0, after - Math.floor(Date.now() / 1000));
+  const value = renewed ? Math.max(0, after - before) : Math.max(0, remain);
+  const renewalMessage = renewed
+    ? `盐罐已续期 ${formatDuration(value)}，当前剩余 ${formatDuration(remainingAfter)}`
+    : `剩余 ${formatDuration(remain)}，未到续期阈值`;
+  const claimMessage = onlyRenew
+    ? '未领取罐子'
+    : claimed
+      ? '已领取可用罐子'
+      : '暂无可领取罐子';
+
+  return {
+    skipped: !renewed,
+    renewed,
+    claimed,
+    before,
+    after,
+    remain: after || remain,
+    message: `${renewalMessage}；${claimMessage}`,
+  };
 }
 
 export async function runHangup(agent) {
