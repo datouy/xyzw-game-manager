@@ -334,6 +334,8 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
 .guide-summary { margin-top: 2px; color: var(--muted); font-size: 11px; }
 .guide-body { padding: 0 16px 16px; border-top: 1px solid var(--line); }
 .guide-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
+.guide-manual { margin-top: 10px; color: var(--muted); font-size: 11px; }
+.guide-manual summary { cursor: pointer; }
 .guide-step { padding: 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .guide-step.ok { border-color: color-mix(in srgb, var(--ok) 35%, var(--line)); background: var(--accent-soft); }
 .guide-step .n { color: var(--muted); font-size: 10px; }

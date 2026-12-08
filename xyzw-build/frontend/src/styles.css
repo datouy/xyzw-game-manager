@@ -143,7 +143,7 @@ textarea:focus-visible {
 }
 
 .nav-link:hover {
-  color: #dbe6ff;
+  color: var(--pri-deep);
   border-color: var(--line-strong);
   background: #ffffff;
 }
@@ -174,7 +174,7 @@ textarea:focus-visible {
   align-items: center;
   gap: 8px;
   margin: 0 0 13px;
-  color: #cfe0ff;
+  color: var(--text);
   font-size: 13.5px;
   font-weight: 700;
 }
@@ -247,6 +247,7 @@ button:disabled {
 
 button.primary {
   border-color: transparent;
+  color: #ffffff;
   background: var(--text);
   font-weight: 700;
 }
@@ -257,14 +258,14 @@ button.primary:hover:not(:disabled) {
 }
 
 button.danger {
-  color: #ffb3bb;
-  border-color: #6b1f28;
+  color: var(--err);
+  border-color: #d8b7b3;
   background: #f6e8e5;
 }
 
 button.danger:hover:not(:disabled) {
-  border-color: #8a2d38;
-  background: #f2ddda;
+  border-color: #c9948e;
+  background: #f0dbd7;
 }
 
 button.small,
@@ -294,11 +295,11 @@ button.mini {
 }
 
 .state-value.off {
-  color: #c6d0e2;
+  color: var(--sub);
 }
 
 .state-value.error {
-  color: #ff8b96;
+  color: var(--err);
 }
 
 .hero-actions {
@@ -327,7 +328,7 @@ button.mini {
 }
 
 .notice strong {
-  color: #d9e6ff;
+  color: var(--text);
 }
 
 .table-scroll,
@@ -374,7 +375,7 @@ tbody tr:last-child td {
 
 code,
 kbd {
-  color: #9fc0ff;
+  color: var(--pri-deep);
   font-family: var(--mono);
   font-size: 11.5px;
 }
@@ -383,7 +384,7 @@ kbd {
   display: inline-block;
   max-width: 280px;
   overflow: hidden;
-  color: #9fc0ff;
+  color: var(--pri-deep);
   font-family: var(--mono);
   font-size: 11.5px;
   text-overflow: ellipsis;
@@ -441,12 +442,12 @@ kbd {
 }
 
 .log-placeholder {
-  color: #52617d;
+  color: var(--sub);
 }
 
 .log-time {
   margin-right: 7px;
-  color: #4d5c78;
+  color: var(--sub);
 }
 
 .log-line.ok { color: var(--ok); }
@@ -458,14 +459,14 @@ kbd {
 .steps {
   margin: 0;
   padding-left: 20px;
-  color: #c9d6ee;
+  color: var(--sub);
   font-size: 12.5px;
   line-height: 1.9;
 }
 
 .steps strong,
 .steps b {
-  color: #fff;
+  color: var(--text);
 }
 
 .form-grid {
@@ -528,7 +529,7 @@ textarea {
 }
 
 .tab-button.active {
-  color: #cfe0ff;
+  color: var(--pri-deep);
   border-color: var(--pri);
   background: #e7eee9;
   font-weight: 600;
@@ -550,7 +551,7 @@ textarea {
 
 .dropzone:hover,
 .dropzone.dragging {
-  color: #cfe0ff;
+  color: var(--pri-deep);
   border-color: var(--pri);
   background: #f1f5f2;
 }
@@ -558,7 +559,7 @@ textarea {
 .dropzone-title {
   display: block;
   margin-bottom: 7px;
-  color: #cfe0ff;
+  color: var(--pri-deep);
   font-size: 14px;
   font-weight: 700;
 }
