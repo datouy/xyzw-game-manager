@@ -348,8 +348,27 @@ function launchWeChat(cb) {
   execFile('powershell', ['-NoProfile', '-Command', ps], { timeout: 20000 }, (err, stdout) => {
     const out = String(stdout || '').trim();
     pushLog('拉起微信: ' + (out || (err ? err.message : '无输出')));
-    cb({ ok: !err, result: out });
+    const notFound = !out || out === 'notfound';
+    cb({
+      ok: !err && !notFound,
+      result: out,
+      error: err ? err.message : notFound ? '没有找到微信主程序，请手动打开微信' : '',
+    });
   });
+}
+
+function isLoopbackHostname(hostname) {
+  return new Set(['127.0.0.1', 'localhost', '::1', '[::1]']).has(String(hostname || '').toLowerCase());
+}
+
+function isTrustedLocalRequest(req) {
+  let requestUrl;
+  try { requestUrl = new URL(`http://${req.headers.host || ''}`); } catch (_) { return false; }
+  if (!isLoopbackHostname(requestUrl.hostname)) return false;
+
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try { return isLoopbackHostname(new URL(origin).hostname); } catch (_) { return false; }
 }
 
 /* ==========================================================================
@@ -362,6 +381,9 @@ const server = http.createServer(async (req, res) => {
 
   // ---- API ----
   if (pathname.startsWith('/api/')) {
+    if (!isTrustedLocalRequest(req)) {
+      return j(res, 403, { ok: false, error: '仅允许本机页面访问管理接口' });
+    }
     if (pathname === '/api/capture/status') {
       return j(res, 200, {
         running: capture.running,
@@ -376,6 +398,25 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/capture/start' && req.method === 'POST') return j(res, 200, startCapture());
     if (pathname === '/api/capture/stop' && req.method === 'POST') return j(res, 200, stopCapture());
     if (pathname === '/api/capture/accounts') return j(res, 200, { accounts: loadAccounts() });
+    if (pathname === '/api/capture/bin') {
+      if (req.method !== 'GET') return j(res, 405, { ok: false, error: 'method not allowed' });
+      const file = new URL(req.url, 'http://localhost').searchParams.get('file') || '';
+      if (!file || path.basename(file) !== file || !/^authuser-[0-9A-Za-z._-]+-request\.bin$/i.test(file)) {
+        return j(res, 400, { ok: false, error: 'bin 文件名无效' });
+      }
+      const binPath = path.join(BINS_DIR, file);
+      let stat;
+      try { stat = fs.statSync(binPath); } catch (_) {}
+      if (!stat || !stat.isFile()) return j(res, 404, { ok: false, error: 'bin 文件不存在' });
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': stat.size,
+        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file)}`,
+        'Cache-Control': 'no-store',
+      });
+      fs.createReadStream(binPath).on('error', () => res.destroy()).pipe(res);
+      return;
+    }
     if (pathname === '/api/capture/commands') {
       let list = [];
       try { list = JSON.parse(fs.readFileSync(path.join(BINS_DIR, 'ws-cmds.json'), 'utf8')); } catch (_) {}

@@ -16,8 +16,14 @@ const commands = ref([]);
 const serviceError = ref(false);
 const starting = ref(false);
 const pageMessages = ref([]);
+const autoFlow = ref('idle');
+const autoError = ref('');
+const autoBaselineAt = ref(0);
+const autoAccount = ref(null);
 let pollTimer = null;
 let messageId = 0;
+let autoFinishing = false;
+let autoHadRunning = false;
 
 const accounts = computed(() => status.value.accounts || []);
 const sortedCommands = computed(() => [...commands.value].sort((a, b) => b.count - a.count));
@@ -27,6 +33,19 @@ const logEntries = computed(() => [
   ...(status.value.log || []).map((message) => ({ id: `server-${message}`, level: 'info', message })),
   ...pageMessages.value,
 ]);
+const autoBusy = computed(() => autoFlow.value === 'starting' || autoFlow.value === 'running' || autoFlow.value === 'processing');
+const autoStateLabel = computed(() => ({
+  idle: '等待开始',
+  starting: '正在准备本机环境…',
+  running: '请登录《咸鱼之王》',
+  processing: '正在识别并保存账号…',
+  success: '账号已保存',
+  error: '自动抓取未完成',
+}[autoFlow.value] || '等待开始'));
+
+function sleep(ms) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
 
 async function poll() {
   try {
@@ -34,6 +53,18 @@ async function poll() {
     const commandData = await requestJson('/api/capture/commands');
     commands.value = commandData.commands || [];
     serviceError.value = false;
+
+    if (autoFlow.value === 'running' && !autoFinishing) {
+      const fresh = accounts.value.filter(isCurrentAutoAccount);
+      if (fresh.length) {
+        await finishAutoCapture(fresh);
+      } else if (autoHadRunning && !status.value.running) {
+        autoFlow.value = 'error';
+        autoError.value = '抓号监听已停止，但没有收到本次登录数据。请重新开始后，在微信里退出小游戏并重新进入。';
+        autoHadRunning = false;
+        pushMessage(autoError.value, 'error');
+      }
+    }
   } catch {
     serviceError.value = true;
   }
@@ -46,6 +77,128 @@ function pushMessage(message, level = 'info') {
     level,
     message: `[页面] ${message}`,
   });
+}
+
+function isCurrentAutoAccount(account) {
+  const capturedAt = Date.parse(account?.at || '') || 0;
+  return Boolean(capturedAt && autoBaselineAt.value && capturedAt >= autoBaselineAt.value);
+}
+
+async function runAutoLogin() {
+  if (autoBusy.value) return;
+  autoFlow.value = 'starting';
+  autoError.value = '';
+  autoAccount.value = null;
+  autoHadRunning = false;
+  pushMessage('自动流程开始：检查本机抓号环境');
+
+  try {
+    let current = await requestJson('/api/capture/status');
+    if (!current.certTrusted) {
+      const accepted = window.confirm(
+        '首次使用需要在当前 Windows 用户下安装一次本地安全证书。它只用于读取本机微信小游戏的登录凭据，不会安装密码或上传账号。继续吗？',
+      );
+      if (!accepted) {
+        autoFlow.value = 'idle';
+        pushMessage('已取消证书安装', 'warn');
+        return;
+      }
+      pushMessage('正在安装本机安全证书…');
+      const certificate = await requestJson('/api/system/install-certificate', { method: 'POST' });
+      if (certificate.ok === false || !certificate.trusted) {
+        throw new Error(certificate.error || '安全证书安装失败');
+      }
+    }
+
+    if (current.running) await requestJson('/api/capture/stop', { method: 'POST' });
+    autoBaselineAt.value = Date.now();
+    pushMessage('正在开启本机抓号监听…');
+    const started = await requestJson('/api/capture/start', { method: 'POST' });
+    if (started.ok === false) throw new Error(started.error || '抓号监听启动失败');
+
+    autoHadRunning = true;
+    autoFlow.value = 'running';
+    pushMessage('监听已开启，正在打开微信；请在游戏中重新进入或切换账号', 'ok');
+    try {
+      await requestJson('/api/capture/launch-wechat', { method: 'POST' });
+    } catch (error) {
+      pushMessage(`微信未能自动置前，请手动打开微信：${error.message}`, 'warn');
+    }
+    await poll();
+  } catch (error) {
+    autoFlow.value = 'error';
+    autoError.value = error.message || String(error);
+    pushMessage(`自动流程失败：${autoError.value}`, 'error');
+    try { await requestJson('/api/capture/stop', { method: 'POST' }); } catch {}
+    await poll();
+  }
+}
+
+async function finishAutoCapture(seedAccounts = []) {
+  if (autoFinishing) return;
+  autoFinishing = true;
+  autoFlow.value = 'processing';
+  pushMessage('已收到微信登录数据，正在关闭代理并恢复网络…', 'ok');
+
+  try {
+    try { await requestJson('/api/capture/stop', { method: 'POST' }); } catch {}
+    await sleep(1200);
+
+    let finalAccounts = seedAccounts;
+    try {
+      const identified = await requestJson('/api/capture/identify', { method: 'POST' });
+      if (identified.ok !== false && Array.isArray(identified.accounts)) {
+        const fresh = identified.accounts.filter(isCurrentAutoAccount);
+        if (fresh.length) finalAccounts = fresh;
+      }
+    } catch (error) {
+      pushMessage(`角色信息补全失败，将先保存已转换的 Token：${error.message}`, 'warn');
+    }
+
+    if (!finalAccounts.length) {
+      const latest = await requestJson('/api/capture/accounts');
+      finalAccounts = (latest.accounts || []).filter(isCurrentAutoAccount);
+    }
+    if (!finalAccounts.length) throw new Error('没有找到本次新捕获的账号，请重试');
+
+    for (const account of finalAccounts) await saveCapturedAccount(account);
+    autoAccount.value = finalAccounts.at(-1);
+    autoFlow.value = 'success';
+    pushMessage(`已有 ${finalAccounts.length} 个账号自动保存到本机`, 'ok');
+  } catch (error) {
+    autoFlow.value = 'error';
+    autoError.value = error.message || String(error);
+    pushMessage(`自动保存失败：${autoError.value}`, 'error');
+  } finally {
+    autoFinishing = false;
+    await poll();
+  }
+}
+
+async function resetAutoFlow() {
+  if (autoBusy.value) return;
+  autoFlow.value = 'idle';
+  autoError.value = '';
+  autoAccount.value = null;
+  autoBaselineAt.value = 0;
+  autoHadRunning = false;
+}
+
+async function cancelAutoLogin() {
+  if (autoFlow.value !== 'starting' && autoFlow.value !== 'running') return;
+  autoFlow.value = 'idle';
+  autoError.value = '';
+  autoAccount.value = null;
+  autoBaselineAt.value = 0;
+  autoHadRunning = false;
+  pushMessage('已取消自动抓号，正在恢复系统代理…', 'warn');
+  try {
+    await requestJson('/api/capture/stop', { method: 'POST' });
+    pushMessage('系统代理已恢复', 'ok');
+  } catch (error) {
+    pushMessage(`恢复系统代理失败，请检查网络代理设置：${error.message}`, 'error');
+  }
+  await poll();
 }
 
 async function startCapture() {
@@ -115,6 +268,10 @@ function formatDate(value) {
   return (value || '').replace('T', ' ').slice(0, 19);
 }
 
+function binDownloadUrl(account) {
+  return `/api/capture/bin?file=${encodeURIComponent(account?.binFile || '')}`;
+}
+
 function isHistorical(account) {
   const capturedAt = Date.parse(account?.at || '') || 0;
   return Boolean(capturedAt && (!startedAt.value || capturedAt < startedAt.value));
@@ -133,13 +290,64 @@ onUnmounted(() => {
 <template>
   <main class="page">
     <PageHeader
-      title="抓号模式"
-      subtitle="开一下 → 游戏里登录/切号 → 自动收 bin、自动换 Token、自动入库"
+      title="微信登录自动抓号"
+      subtitle="不用寻找或打开 bin 文件。点击一次，自动读取微信小游戏登录凭据、生成 Token 并保存到本机。"
       :links="links"
     />
 
     <section class="card">
-      <h2 class="card-heading"><span class="dot"></span>开关</h2>
+      <h2 class="card-heading"><span class="dot"></span>一键微信登录</h2>
+      <div class="hero-state">
+        <div>
+          <p class="state-value" :class="autoFlow === 'success' ? 'on' : autoFlow === 'error' ? 'error' : autoFlow === 'running' ? 'on' : 'off'">
+            {{ autoStateLabel }}
+          </p>
+          <div class="hint">
+            {{ autoFlow === 'running'
+              ? '微信打开后进入《咸鱼之王》，退出后重新进入，或在游戏内切换一次账号。识别到登录后会立即自动保存。'
+              : autoFlow === 'success'
+                ? '账号已经写入本机列表，现在可以返回控制台执行任务。'
+                : autoFlow === 'error'
+                  ? (autoError || '可以重试，或使用下方高级手动控制。')
+                  : '首次会安装当前 Windows 用户专用的本地证书；之后点击即可启动。' }}
+          </div>
+        </div>
+        <div class="hero-actions">
+          <button class="primary" :disabled="autoBusy || serviceError" @click="runAutoLogin">
+            {{ autoFlow === 'starting' ? '正在准备…' : autoFlow === 'running' ? '正在等待登录…' : autoFlow === 'processing' ? '正在保存…' : '💬 微信登录并自动抓取' }}
+          </button>
+          <button v-if="autoFlow === 'starting' || autoFlow === 'running'" class="danger" @click="cancelAutoLogin">取消</button>
+          <button v-else-if="autoFlow === 'success' || autoFlow === 'error'" @click="resetAutoFlow">重新开始</button>
+          <a v-if="autoFlow === 'success'" class="nav-link" href="/admin/dashboard">返回控制台</a>
+        </div>
+      </div>
+
+      <ol class="steps">
+        <li><b>点击上方按钮</b>，等待微信自动打开。</li>
+        <li>在微信中重新进入《咸鱼之王》，客户端发出登录请求后会自动识别。</li>
+        <li>账号校验完成后自动关闭系统代理，并把 Token 与角色信息保存在本机。</li>
+      </ol>
+
+      <div v-if="autoAccount" class="notice">
+        <strong>已保存：</strong>{{ autoAccount.name || '未命名角色' }}
+        <span v-if="autoAccount.server"> · {{ autoAccount.server }}</span>
+        <span v-if="autoAccount.roleId"> · roleId {{ autoAccount.roleId }}</span>
+        <a
+          v-if="autoAccount.binFile"
+          class="nav-link"
+          :href="binDownloadUrl(autoAccount)"
+          :download="autoAccount.binFile"
+        >下载 bin（用于手机导入）</a>
+      </div>
+      <div class="notice">
+        <strong>bin 由工具自动处理，不需要手动寻找。</strong>
+        抓到的原始登录请求只会保存在当前电脑的本地临时目录；转换完成后写入你的账号列表，不上传云端。
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 class="card-heading"><span class="dot"></span>高级手动控制</h2>
+      <p class="hint mb8">自动流程失败、需要一次抓多个账号，或正在排错时使用这里。普通用户不需要展开这些步骤。</p>
       <div class="hero-state">
         <div>
           <p class="state-value" :class="serviceError ? 'error' : status.running ? 'on' : 'off'">
@@ -199,6 +407,12 @@ onUnmounted(() => {
               <td>
                 <div class="button-row no-margin">
                   <button class="primary small" @click="importOne(account)">写入主程序</button>
+                  <a
+                    v-if="account.binFile"
+                    class="nav-link"
+                    :href="binDownloadUrl(account)"
+                    :download="account.binFile"
+                  >下载 bin</a>
                   <button class="danger small" @click="deleteAccount(account)">删除</button>
                 </div>
               </td>
