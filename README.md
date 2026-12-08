@@ -1,14 +1,14 @@
 # XYZW 游戏管理系统
 
 ![Latest Release](https://img.shields.io/github/v/release/datouy/xyzw-game-manager)
-![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)
-![Version](https://img.shields.io/badge/version-v1.2.2-3f6657)
+![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Android-0078D4)
+![Version](https://img.shields.io/badge/version-v1.3.0-3f6657)
 
-一个运行在 Windows 本机的《咸鱼之王》多账号管理控制台。集中管理角色 Token、日常任务、月度活动、俱乐部、咸将塔、挂机收益、功法探索和盐罐守护。
+一个支持 Windows 网页端、Windows EXE 与 Android APK 的《咸鱼之王》多账号管理工具。集中管理角色 Token、日常任务、月度活动、俱乐部、咸将塔、挂机收益、功法探索和盐罐守护。
 
 所有账号数据与任务配置都保存在当前电脑，不需要部署服务器，也不会上传到云端。
 
-> **当前版本：v1.2.2**  ·  [下载最新版](https://github.com/datouy/xyzw-game-manager/releases/latest)  ·  [提交问题](https://github.com/datouy/xyzw-game-manager/issues)
+> **当前版本：v1.3.0**  ·  [下载最新版](https://github.com/datouy/xyzw-game-manager/releases/latest)  ·  [提交问题](https://github.com/datouy/xyzw-game-manager/issues)
 
 ## 界面预览
 
@@ -20,12 +20,34 @@
 
 ![XYZW 任务管理](docs/screenshots/tasks.png)
 
+### 微信登录自动抓号
+
+网页端和 EXE 会安装本机证书、启动抓号代理、拉起微信、等待游戏登录，并在停止抓号后恢复系统代理。识别成功后会自动保存账号并生成可传到手机导入的 bin。
+
+![XYZW 微信登录自动抓号](docs/screenshots/capture-auto-running.png)
+
+![XYZW 自动抓号完成](docs/screenshots/capture-auto.png)
+
+### Android bin 导入
+
+APK 的移动页面来自仓库内的 uni-app 工程，并由 Android 本地 WebView 封装层承载。没有 bin 时，先在电脑网页端或 EXE 自动抓号并下载 bin，再传到手机导入；APK 会转换 Token、连接验证、识别角色并保存在手机本地。
+
+![XYZW Android 导入 bin](docs/screenshots/mobile-bin-import.png)
+
 <details>
 <summary>查看移动端布局</summary>
 
 ![XYZW 移动端控制台](docs/screenshots/dashboard-mobile.png)
 
 </details>
+
+## v1.3.0 更新
+
+- 网页端与 EXE 新增“微信登录自动抓号”：自动准备证书和代理、拉起微信、轮询捕获，并在结束或取消后恢复系统代理。
+- 自动抓号成功后直接识别角色并保存账号，同时生成 bin；账号表和完成页均可下载 bin，用于 Android 导入。
+- 新增 uni-app Android 客户端与可复现的本地 APK 构建链，支持本地导入 bin、粘贴 Token、验证角色、保存账号并执行原有任务。
+- 修复浅色主题下抓号与 bin 工具页部分文字对比度不足的问题。
+- 新增抓号流程和移动端 bin 导入截图，并重新构建 Windows ZIP、单文件 EXE 与 Android APK。
 
 ## v1.2.2 更新
 
@@ -51,16 +73,33 @@
 
 ## 下载与安装
 
-前往 [Releases](https://github.com/datouy/xyzw-game-manager/releases/latest) 下载。普通用户建议使用单文件 EXE。
+前往 [Releases](https://github.com/datouy/xyzw-game-manager/releases/latest) 下载。Windows 用户建议使用单文件 EXE；Android 用户下载 APK。
 
 | 下载文件 | 适用场景 |
 | --- | --- |
-| `xyzw-game-manager-v1.2.2-windows.exe` | 推荐。双击即可运行，携带全部程序和 Node.js 运行环境。 |
-| `xyzw-game-manager-v1.2.2-windows.zip` | 需要查看或移动完整目录时使用，解压后运行 `启动服务.bat`。 |
+| `xyzw-game-manager-v1.3.0-android.apk` | Android 7.0 及以上。导入 bin 或 Token，在本机管理账号并执行任务。 |
+| `xyzw-game-manager-v1.3.0-windows.exe` | Windows 推荐。双击即可运行，携带全部程序和 Node.js 运行环境。 |
+| `xyzw-game-manager-v1.3.0-windows.zip` | 需要查看或移动完整目录时使用，解压后运行 `启动服务.bat`。 |
+
+### 使用 Android APK
+
+Android 系统不允许普通应用像电脑端一样修改全局代理和安装抓号证书，因此 APK 不直接抓微信登录流量。推荐流程如下：
+
+1. 在电脑浏览器打开 GitHub 网页端，或运行 Windows EXE。
+2. 进入“抓取角色”，点击“开始自动抓号”，按提示登录微信小游戏。
+3. 识别成功后点击“下载 bin（用于手机导入）”。
+4. 把 bin 发到手机，在 APK 的“bin 登录”中导入；也可以直接粘贴 Token。
+5. APK 会在本机把 bin 转换为 Token、验证角色并保存，不需要连接电脑服务。
+
+当前 Release 中的 APK 使用仓库内的 `mobile/android-shell` 将 uni-app H5 产物封装为 Android WebView 应用，并使用本仓库单独生成的 release 证书签名，不使用 DCloud 公共证书。保留 `mobile/uni-app` 是为了后续可通过 HBuilderX 云打包或 DCloud 离线 SDK 生成原生 uni-app 包；HBuilderX 云打包要求本机登录 DCloud 账号。
+
+如果知道 bin 是什么，也可以从自己已有的抓包结果导入。bin 是游戏登录接口的原始请求体；它包含账号登录凭证，请像 Token 一样妥善保管，不要公开上传。
+
+> Android 端账号保存在当前安装的本地 WebView 存储中。卸载或清除应用数据会删除账号、Token 和任务方案；升级安装前建议先使用应用内的账号备份功能导出 JSON。
 
 ### 使用单文件 EXE
 
-1. 下载 `xyzw-game-manager-v1.2.2-windows.exe`。
+1. 下载 `xyzw-game-manager-v1.3.0-windows.exe`。
 2. 双击运行，等待本地服务启动。
 3. 浏览器打开 `http://127.0.0.1:8123/`；通常会自动打开。
 4. 使用结束后关闭程序窗口，本地服务会随之停止。
@@ -69,7 +108,7 @@
 
 ### 使用便携 ZIP
 
-1. 下载并完整解压 `xyzw-game-manager-v1.2.2-windows.zip`，不要直接在压缩包内运行。
+1. 下载并完整解压 `xyzw-game-manager-v1.3.0-windows.zip`，不要直接在压缩包内运行。
 2. 双击 `启动服务.bat`。
 3. 浏览器打开 `http://127.0.0.1:8123/`。
 4. 关闭启动窗口即可停止服务。
@@ -86,7 +125,7 @@ EXE 和 ZIP 都已内置运行环境，不需要另外安装 Node.js。
 
 进入首页的“账号与 Token”区域，可以选择：
 
-- **抓取角色**：从 PC 微信小游戏获取当前登录角色。首次使用需按页面提示安装本机安全证书。
+- **微信登录自动抓号**：自动准备本机证书和代理、拉起微信、捕获登录请求、识别角色并保存账号。成功后可下载自动生成的 bin。
 - **导入 bin**：导入已有抓包文件并转换为 Token。
 - **添加 Token**：粘贴 JSON、base64 或纯字符串 Token，程序会尝试连接验证并补充角色信息。
 - **管理角色**：切换当前角色、重命名、刷新连接或删除本地记录。
@@ -115,7 +154,7 @@ EXE 和 ZIP 都已内置运行环境，不需要另外安装 Node.js。
 
 调度状态按角色保存在浏览器本地存储中。控制台页面打开时，程序会自动检查到期账号；切回页面时也会补检查。失败后约 30 分钟重试，并通过本地执行锁避免多个标签页重复操作同一角色。
 
-> 自动调度运行在控制台页面中。关闭浏览器或停止本地服务后，定时任务会暂停；下次打开控制台时再补充检查。
+> 自动调度运行在控制台页面中。关闭浏览器、停止本地服务或把 Android APK 切到后台后，定时任务都可能暂停；重新打开后会补充检查。
 
 ## 功能一览
 
@@ -150,6 +189,12 @@ npm start
 # 重新构建前端
 npm run build
 
+# 构建 uni-app 内置的离线移动端网页
+npm run build:mobile-web
+
+# 构建并签名 Android APK（需要 Android SDK 35、Build Tools 35.0.0、Gradle 8.10.2）
+npm run package:android
+
 # 生成 Windows ZIP 和单文件 EXE
 npm run package:exe
 ```
@@ -157,7 +202,7 @@ npm run package:exe
 单独启动盐罐守护：
 
 ```powershell
-.\xyzw-game-manager-v1.2.2-windows.exe --salt-daemon
+.\xyzw-game-manager-v1.3.0-windows.exe --salt-daemon
 ```
 
 可继续附加 `--interval`、`--threshold`、`--once` 或 `--dry` 等参数。
@@ -165,6 +210,7 @@ npm run package:exe
 ## 数据与隐私
 
 - Token、角色信息和任务方案只保存在当前电脑。
+- Android APK 不依赖本项目服务器，账号数据保存在手机应用本地；卸载应用会清除这些数据。
 - 仓库与发布包不包含真实账号凭证。
 - 抓号模式会临时切换当前 Windows 用户的系统代理，并生成仅用于本机抓号的证书。
 - 分享日志、截图或数据文件前，请移除角色 ID、Token、Cookie、证书私钥和其他账号信息。
@@ -188,11 +234,31 @@ npm run package:exe
 
 首次保存的角色需要到达调度间隔，或在任务页点击“立即检查”。自动调度还要求控制台页面与本机服务保持运行。
 
+### Android 端为什么不能直接抓微信号
+
+电脑端可以通过 Windows 用户证书和系统代理捕获微信小游戏的登录请求；普通 Android 应用无法静默完成这两件事。请在网页端或 EXE 使用“微信登录自动抓号”，下载 bin 后在 APK 导入。
+
+### 不知道 bin 是什么怎么办
+
+先运行电脑端的 GitHub 网页控制台或 Windows EXE，点击“微信登录自动抓号”。工具会自动捕获登录请求、保存账号并在本机生成 bin；随后点击“下载 bin（用于手机导入）”，把文件传到手机即可。用户不需要自行寻找抓包工具。
+
+### Android 切到后台后任务会停吗
+
+系统可能在后台暂停 WebView。任务执行期间请保持 APK 在前台；当前版本不提供 Android 原生常驻后台服务。
+
 ### 不再使用抓号
 
 进入个人设置卸载本机安全证书。若停止抓号后网络仍异常，请检查 Windows 的代理设置。
 
 ## 版本记录
+
+### v1.3.0
+
+- 网页端与 EXE 新增微信登录自动抓号、安全停止和系统代理恢复。
+- 自动识别并保存角色，生成 bin，支持从成功页和账号表下载。
+- 新增 uni-app Android 页面与本地 WebView APK 构建链，支持导入 bin、粘贴 Token、验证与本地保存账号。
+- 增加桌面抓号和 Android bin 导入截图，修复浅色主题文字可读性。
+- 发布 Windows EXE、Windows ZIP 与 Android APK。
 
 ### v1.2.2
 

@@ -16,10 +16,15 @@ xyzw-build/_bins/
 # Temporary probing scripts created during local protocol debugging
 _capture/probe-*.mjs
 _capture/smoke-*.mjs
+.playwright-cli/
 
 # Build and dependency output
 /node_modules/
 xyzw-build/.vue-dist/
 xyzw-build/node_modules/
+mobile/uni-app/unpackage/
+mobile/android-shell/local.properties
+mobile/android-shell/.gradle/
+mobile/android-shell/app/build/
 release/
 *.tgz
