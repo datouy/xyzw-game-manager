@@ -129,6 +129,8 @@ export async function verifyToken(token, timeoutMs = 20000) {
     return {
       ok: true,
       name: role.name || role.roleName || body.name || '',
+      roleId: role.roleId || role.id || '',
+      uid: role.uid || '',
       level: role.level || role.lv || body.level || '',
       server: role.serverName || role.server || '',
       raw: body,
