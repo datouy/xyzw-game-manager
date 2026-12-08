@@ -6,6 +6,7 @@
   "description": "XYZW 前端构建产物 + Vue 工具页源码 + 批量工具脚本",
   "scripts": {
     "build": "vite build --config vite.config.mjs && node scripts/deploy-vue.mjs",
+    "build:mobile": "vite build --config vite.mobile.config.mjs && node scripts/prepare-mobile-web.mjs",
     "dev": "vite --config vite.config.mjs"
   },
   "dependencies": {

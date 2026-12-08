@@ -1,11 +1,12 @@
-import { createRouter, createWebHistory } from 'vue-router';
+import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router';
+import { STANDALONE_MOBILE } from '../lib/buildMode.js';
 import AppShell from './AppShell.vue';
 import DashboardView from './views/DashboardView.vue';
 import TasksView from './views/TasksView.vue';
 import ProfileView from './views/ProfileView.vue';
 
 export const router = createRouter({
-  history: createWebHistory(),
+  history: STANDALONE_MOBILE ? createWebHashHistory() : createWebHistory(),
   routes: [
     {
       path: '/',

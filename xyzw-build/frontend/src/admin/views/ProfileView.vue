@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue';
 import { requestJson } from '../../lib/api.js';
+import { STANDALONE_MOBILE, pageHref } from '../../lib/buildMode.js';
 import { useAccounts } from '../composables/useAccounts.js';
 import { clearAccountStorage } from '../lib/resetStorage.js';
 
@@ -24,6 +25,7 @@ function setTheme(next) {
 }
 
 async function refreshSystem() {
+  if (STANDALONE_MOBILE) return;
   try { system.value = await requestJson('/api/capture/status'); } catch {}
 }
 
@@ -44,7 +46,7 @@ async function uninstallCertificate() {
 async function clearAccounts() {
   if (!window.confirm('确定清空全部账号、Token 和抓号 bin 缓存？此操作不可恢复。')) return;
   await clearAccountStorage();
-  await requestJson('/api/capture/clear', { method: 'POST' });
+  if (!STANDALONE_MOBILE) await requestJson('/api/capture/clear', { method: 'POST' });
   refresh();
   message.value = '所有账号和 Token 已清空';
 }
@@ -64,7 +66,9 @@ function exportData() {
   message.value = '账号备份已导出';
 }
 
-onMounted(refreshSystem);
+onMounted(() => {
+  if (!STANDALONE_MOBILE) refreshSystem();
+});
 </script>
 
 <template>
@@ -75,7 +79,7 @@ onMounted(refreshSystem);
         <h1 class="page-title">个人设置</h1>
         <p class="page-desc">管理主题、本机数据、安全证书和工具入口。</p>
       </div>
-      <button class="btn" @click="refreshSystem">刷新状态</button>
+      <button v-if="!STANDALONE_MOBILE" class="btn" @click="refreshSystem">刷新状态</button>
     </div>
 
     <section class="surface id-card">
@@ -101,7 +105,7 @@ onMounted(refreshSystem);
         </div>
       </div>
 
-      <div class="surface card">
+      <div v-if="!STANDALONE_MOBILE" class="surface card">
         <h2 class="section-title">环境状态</h2>
         <div class="profile-row"><span class="profile-label">本地服务</span><span class="pill ok">正常</span></div>
         <div class="profile-row"><span class="profile-label">安全证书</span><span class="pill" :class="system.certTrusted ? 'ok' : 'err'">{{ system.certTrusted ? '已安装' : '未安装' }}</span></div>
@@ -109,15 +113,22 @@ onMounted(refreshSystem);
         <button class="btn" style="width: 100%; margin-top: 10px" :disabled="system.certTrusted" @click="installCertificate">安装或修复安全证书</button>
         <button v-if="system.certTrusted" class="btn danger" style="width: 100%; margin-top: 8px" @click="uninstallCertificate">卸载安全证书</button>
       </div>
+      <div v-else class="surface card">
+        <h2 class="section-title">移动端离线模式</h2>
+        <div class="profile-row"><span class="profile-label">账号存储</span><span class="pill ok">仅本机 WebView</span></div>
+        <div class="profile-row"><span class="profile-label">bin 导入</span><span class="pill ok">本地转换</span></div>
+        <div class="profile-row"><span class="profile-label">任务连接</span><span class="pill ok">游戏 WebSocket</span></div>
+        <p class="hint" style="margin: 10px 0 0">Android 端不安装 Windows 证书，也不修改系统代理。应用切到后台后，正在执行的命令可能被系统暂停。</p>
+      </div>
     </section>
 
     <section class="surface card">
       <h2 class="section-title">工具与数据</h2>
       <div class="feature-grid">
-        <RouterLink class="feature-card" to="/capture.html"><span class="feature-icon">⌁</span><span class="feature-title">抓取角色</span><span class="feature-desc">打开抓号向导，为当前游戏角色获取登录 Token。</span><span class="feature-arrow">打开 →</span></RouterLink>
-        <RouterLink class="feature-card" to="/bin-login.html"><span class="feature-icon">◇</span><span class="feature-title">bin 登录</span><span class="feature-desc">上传 bin 文件，转换 Token 并验证连接。</span><span class="feature-arrow">打开 →</span></RouterLink>
-        <RouterLink class="feature-card" to="/clean-tokens.html"><span class="feature-icon">✓</span><span class="feature-title">清理 Token</span><span class="feature-desc">删除错误包、空 Token 和重复角色。</span><span class="feature-arrow">打开 →</span></RouterLink>
-        <RouterLink class="feature-card" to="/xyzw-batch.html"><span class="feature-icon">↻</span><span class="feature-title">批量续期</span><span class="feature-desc">批量检查并续期盐罐机器人。</span><span class="feature-arrow">打开 →</span></RouterLink>
+        <a v-if="!STANDALONE_MOBILE" class="feature-card" href="/capture.html"><span class="feature-icon">⌁</span><span class="feature-title">抓取角色</span><span class="feature-desc">打开抓号向导，为当前游戏角色获取登录 Token。</span><span class="feature-arrow">打开 →</span></a>
+        <a class="feature-card" :href="pageHref('/bin-login.html')"><span class="feature-icon">◇</span><span class="feature-title">bin 登录</span><span class="feature-desc">上传 bin 文件，转换 Token 并验证连接。</span><span class="feature-arrow">打开 →</span></a>
+        <a v-if="!STANDALONE_MOBILE" class="feature-card" href="/clean-tokens.html"><span class="feature-icon">✓</span><span class="feature-title">清理 Token</span><span class="feature-desc">删除错误包、空 Token 和重复角色。</span><span class="feature-arrow">打开 →</span></a>
+        <a v-if="!STANDALONE_MOBILE" class="feature-card" href="/xyzw-batch.html"><span class="feature-icon">↻</span><span class="feature-title">批量续期</span><span class="feature-desc">批量检查并续期盐罐机器人。</span><span class="feature-arrow">打开 →</span></a>
         <button class="feature-card" type="button" @click="exportData"><span class="feature-icon">⇩</span><span class="feature-title">导出账号备份</span><span class="feature-desc">导出本机角色和 Token 的 JSON 备份。</span><span class="feature-arrow">导出 →</span></button>
       </div>
       <div v-if="message" class="status-bar" style="margin-top: 12px"><span class="status-dot"></span>{{ message }}</div>

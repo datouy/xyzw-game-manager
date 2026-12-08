@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import SetupGuide from '../components/SetupGuide.vue';
 import { useAccounts } from '../composables/useAccounts.js';
+import { STANDALONE_MOBILE, assetHref, pageHref } from '../../lib/buildMode.js';
 import { requestJson, nowTime } from '../../lib/api.js';
 import { saveCapturedAccount } from '../../lib/tokens.js';
 import { normalizeToken } from '../../../../xyzw-proto.js';
@@ -51,6 +52,8 @@ const tokenInput = ref('');
 const tokenBusy = ref(false);
 const tokenMessage = ref('');
 const capture = ref({ running: false, certTrusted: false, pendingIdentity: 0, accounts: [], startedAt: '' });
+const importHref = pageHref('/bin-login.html');
+const avatarSrc = assetHref('/icons/xiaoyugan.png');
 let captureTimer = null;
 let logId = 0;
 
@@ -266,8 +269,10 @@ watch(selected, () => {
 onMounted(() => {
   refreshAccounts();
   loadRole();
-  pollCapture();
-  captureTimer = window.setInterval(pollCapture, 2000);
+  if (!STANDALONE_MOBILE) {
+    pollCapture();
+    captureTimer = window.setInterval(pollCapture, 2000);
+  }
 });
 
 onUnmounted(() => {
@@ -278,6 +283,7 @@ onUnmounted(() => {
 <template>
   <div class="page-stack">
     <SetupGuide
+      v-if="!STANDALONE_MOBILE"
       :account-count="accounts.length"
       :cert-trusted="Boolean(capture.certTrusted)"
       :capture-running="Boolean(capture.running)"
@@ -297,8 +303,8 @@ onUnmounted(() => {
         </div>
         <div class="button-row">
           <button class="btn small" type="button" @click="refreshAccounts">刷新</button>
-          <RouterLink class="btn small" to="/capture.html">抓取角色</RouterLink>
-          <RouterLink class="btn small" to="/bin-login.html">导入 bin</RouterLink>
+          <a v-if="!STANDALONE_MOBILE" class="btn small primary" href="/capture.html">微信登录自动抓号</a>
+          <a class="btn small" :class="{ primary: STANDALONE_MOBILE }" :href="importHref">导入 bin / Token</a>
           <button class="btn small primary" type="button" @click="showTokenForm = !showTokenForm">
             {{ showTokenForm ? '收起' : '添加或更新' }}
           </button>
@@ -339,11 +345,11 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
-      <div v-else class="empty">还没有角色。可以抓取角色、导入 bin，或直接添加 Token。</div>
+      <div v-else class="empty">还没有角色。{{ STANDALONE_MOBILE ? '请先导入 bin 或 Token。' : '可以抓取角色、导入 bin，或直接添加 Token。' }}</div>
     </section>
 
     <section class="surface id-card">
-      <img class="id-avatar" :src="'/icons/xiaoyugan.png'" alt="" />
+      <img class="id-avatar" :src="avatarSrc" alt="" />
       <div class="id-main">
         <div class="id-name-line">
           <span class="id-name">{{ role?.name || selectedAccount?.name || '未选择角色' }}</span>
@@ -372,7 +378,7 @@ onUnmounted(() => {
         <h3>阵容</h3>
         <div v-if="team.length" class="team-grid">
           <div v-for="member in team" :key="member.id" class="team-member">
-            <img :src="member.avatar" :alt="member.name" />
+            <img :src="assetHref(member.avatar)" :alt="member.name" />
             <div class="team-name">{{ member.name }}</div>
             <div class="team-star">{{ member.star ? `${member.star}星` : '' }}</div>
           </div>

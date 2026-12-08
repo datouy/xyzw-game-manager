@@ -1,6 +1,7 @@
 import { Agent, CLIENT_VERSION, normalizeToken } from '../../../../xyzw-proto.js';
 import ANSWER_BANK from '../../../../answer.json' assert { type: 'json' };
 import { accountIdentity } from '../../../../../account-identity.js';
+import { STANDALONE_MOBILE } from '../../lib/buildMode.js';
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const MIN_COMMAND_SPACING_MS = 1500;
@@ -47,6 +48,7 @@ async function accountLockRequest(action, body) {
 
 async function acquireRoleLease(account) {
   const identity = accountIdentity(account);
+  if (STANDALONE_MOBILE) return acquireLocalRoleLease(identity);
   const owner = lockOwner();
   await accountLockRequest('acquire', {
     identity,
@@ -68,12 +70,36 @@ async function acquireRoleLease(account) {
 
 async function releaseRoleLease(lease) {
   if (!lease) return;
+  if (lease.local) {
+    lease.release?.();
+    return;
+  }
   if (lease.timer) window.clearInterval(lease.timer);
   try {
     await accountLockRequest('release', { identity: lease.identity, owner: lease.owner });
   } catch (_) {
     // The lease expires automatically when the page closes or the server stops.
   }
+}
+
+async function acquireLocalRoleLease(identity) {
+  const lease = { identity, owner: lockOwner(), local: true, lost: false, release: null };
+  if (!navigator.locks?.request) return lease;
+
+  let started;
+  const ready = new Promise((resolve) => { started = resolve; });
+  let granted = false;
+  navigator.locks.request(`xyzw-account:${identity}`, { ifAvailable: true }, (lock) => {
+    started();
+    if (!lock) return undefined;
+    granted = true;
+    return new Promise((resolve) => { lease.release = resolve; });
+  }).catch(() => {
+    lease.lost = true;
+  });
+  await ready;
+  if (!granted) throw new AccountSafetyStopError('该账号正在被另一个任务页使用，本次操作已停止');
+  return lease;
 }
 
 function isRateLimitError(error) {

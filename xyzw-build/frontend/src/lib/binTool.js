@@ -71,6 +71,7 @@ export async function verifyToken(token, timeoutMs = 20000) {
     return {
       ok: true,
       name: role.name || role.roleName || body.name || '',
+      roleId: String(role.roleId || role.id || ''),
       level: role.level || role.lv || body.level || '',
       server: role.serverName || role.server || '',
       raw: body,

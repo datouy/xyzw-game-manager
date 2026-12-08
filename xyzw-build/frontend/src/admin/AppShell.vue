@@ -1,8 +1,12 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue';
 import { RouterLink, RouterView } from 'vue-router';
+import { STANDALONE_MOBILE, pageHref } from '../lib/buildMode.js';
 import { startHangupScheduler } from './lib/hangupScheduler.js';
 import { startLegacyScheduler } from './lib/legacyScheduler.js';
+
+const brandIcon = new URL('../../../icons/datou.svg', import.meta.url).href;
+const importHref = pageHref('/bin-login.html');
 
 const theme = ref('light');
 const username = ref('我的游戏账号');
@@ -40,7 +44,7 @@ onMounted(() => {
     <header class="dashboard-nav">
       <div class="nav-inner">
         <RouterLink class="brand" to="/admin/dashboard" aria-label="大头 · XYZW 控制台首页">
-          <img :src="'/icons/datou.svg'" alt="大头" />
+          <img :src="brandIcon" alt="大头" />
           <span class="brand-text">大头 · XYZW 控制台</span>
         </RouterLink>
         <nav class="nav-list" aria-label="主导航">
@@ -53,6 +57,9 @@ onMounted(() => {
           >
             <span class="nav-icon" aria-hidden="true">{{ item.icon }}</span>{{ item.label }}
           </RouterLink>
+          <a v-if="STANDALONE_MOBILE" class="nav-item" :href="importHref">
+            <span class="nav-icon" aria-hidden="true">◇</span>导入 bin / Token
+          </a>
         </nav>
         <div class="nav-right">
           <button

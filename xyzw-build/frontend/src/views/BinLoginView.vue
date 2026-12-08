@@ -6,12 +6,15 @@ import LogPanel from '../components/LogPanel.vue';
 import { nowTime } from '../lib/api.js';
 import { AUTH_URL, binToToken, parseBinName, verifyToken } from '../lib/binTool.js';
 import { readTokens, saveImportedAccount } from '../lib/tokens.js';
+import { STANDALONE_MOBILE, pageHref } from '../lib/buildMode.js';
 
-const links = [
-  { href: '/admin/dashboard', label: '← 返回控制台' },
-  { href: '/xyzw-batch.html', label: '批量工具 →' },
-  { href: '/clean-tokens.html', label: 'Token 清理' },
-];
+const links = STANDALONE_MOBILE
+  ? [{ href: `${pageHref('/console.html')}#/admin/dashboard`, label: '← 返回控制台' }]
+  : [
+      { href: '/admin/dashboard', label: '← 返回控制台' },
+      { href: '/xyzw-batch.html', label: '批量工具 →' },
+      { href: '/clean-tokens.html', label: 'Token 清理' },
+    ];
 
 const activeTab = ref('bin');
 const dragging = ref(false);
@@ -99,13 +102,13 @@ async function processBinBuffer({ filename, size, arrayBuffer }) {
       log('warn', `连接验证失败（Token 仍已保存）: ${error.message}`);
     }
 
-    const name = meta.displayName || info?.name || filename;
+    const name = info?.name || meta.displayName || filename;
     const server = meta.server || info?.server || '';
     await saveImportedAccount({
       name,
       server,
       token: converted.token,
-      roleId: meta.roleId,
+      roleId: meta.roleId || info?.roleId || '',
       binBuffer: buffer,
       onWarning: (message) => log('warn', message),
     });
@@ -185,7 +188,7 @@ async function handleToken() {
       name,
       server: server || info?.server || '',
       token,
-      roleId: '',
+      roleId: info?.roleId || '',
       binBuffer: null,
       onWarning: (message) => log('warn', message),
     });
@@ -202,6 +205,11 @@ async function handleToken() {
 }
 
 async function checkEnvironment() {
+  if (STANDALONE_MOBILE) {
+    envBadge.value = `Android 离线导入 · IndexedDB ${typeof indexedDB !== 'undefined' ? '可用' : '兼容模式'}`;
+    envTone.value = 'ok';
+    return;
+  }
   const isHttp = location.protocol === 'http:' || location.protocol === 'https:';
   const hasIndexedDb = typeof indexedDB !== 'undefined';
   if (!isHttp) {
@@ -265,7 +273,7 @@ async function importTokenUrl(tokenUrl) {
         name,
         server: item.server || info?.server || '',
         token,
-        roleId: item.roleId || '',
+        roleId: info?.roleId || item.roleId || '',
         binBuffer: null,
         onWarning: (message) => log('warn', message),
       });
@@ -377,9 +385,13 @@ onMounted(() => {
           <span class="dropzone-code">bin-&lt;服名&gt;服-&lt;0|1|2&gt;-&lt;roleId&gt;-&lt;角色名&gt;.bin</span><br />
           文件名不规范也能用，稍后可手动改角色名
         </button>
-        <div class="hint mt8">
-          没有 bin？bin 就是游戏客户端登录时发给 <code>POST /login/authuser</code> 的原始请求体，
-          必须在已登录的客户端上抓包拿到，安装包里没有（详见 <code>抓包与登录说明.md</code>）。
+        <div v-if="STANDALONE_MOBILE" class="hint mt8">
+          没有 bin？请先在电脑上打开 GitHub 网页端或 EXE，使用“微信登录自动抓号”生成并下载 bin，
+          再传回手机导入；也可以直接在“我只有 Token”里粘贴 Token。
+        </div>
+        <div v-else class="hint mt8">
+          没有 bin？bin 就是游戏客户端登录时发给 <code>POST /login/authuser</code> 的原始请求体。
+          推荐直接使用“微信登录自动抓号”，工具会自动生成并保存在本机。
         </div>
       </div>
 
@@ -420,7 +432,7 @@ onMounted(() => {
         </table>
       </div>
       <div class="button-row mt12 no-margin">
-        <a class="nav-link" href="/tokens">打开 Token 管理 →</a>
+        <a class="nav-link" :href="`${pageHref('/console.html')}#/admin/dashboard`">打开 Token 管理 →</a>
         <button @click="reloadSaved">重新读取已保存账号</button>
       </div>
     </section>

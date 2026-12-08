@@ -1,4 +1,6 @@
 <script setup>
+import { STANDALONE_MOBILE, assetHref, pageHref } from '../lib/buildMode.js';
+
 defineProps({
   title: { type: String, required: true },
   subtitle: { type: String, default: '' },
@@ -6,12 +8,17 @@ defineProps({
   badge: { type: String, default: '' },
   badgeTone: { type: String, default: '' },
 });
+
+const brandHref = STANDALONE_MOBILE
+  ? `${pageHref('/console.html')}#/admin/dashboard`
+  : '/admin/dashboard';
+const brandIcon = assetHref('/icons/datou.svg');
 </script>
 
 <template>
   <header class="app-header">
     <div class="brand">
-      <a class="brand-logo" href="/admin/dashboard" aria-label="大头 · 返回控制台"><img :src="'/icons/datou.svg'" alt="大头" /></a>
+      <a class="brand-logo" :href="brandHref" aria-label="大头 · 返回控制台"><img :src="brandIcon" alt="大头" /></a>
       <div class="brand-copy">
         <h1 class="page-title">{{ title }}</h1>
         <p v-if="subtitle" class="page-subtitle">{{ subtitle }}</p>
