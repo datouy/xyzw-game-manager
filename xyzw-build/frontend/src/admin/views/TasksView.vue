@@ -97,6 +97,24 @@ const STANDARD_PLAN_ID = '';
 const requestedTask = String(route.query.task || '').replaceAll('_', '-');
 const requestedTasks = requestedTask === 'towers' ? ['normal-tower', 'evo-tower'] : [requestedTask];
 const hasTaskQuery = requestedTasks.every((key) => allowedTasks.includes(key));
+const MOBILE_TABS = [
+  { key: 'daily', label: '日常任务', icon: '今' },
+  { key: 'club', label: '俱乐部', icon: '俱' },
+  { key: 'activity', label: '活动助手', icon: '活' },
+  { key: 'tools', label: '工具', icon: '工' },
+];
+const MOBILE_DAILY_GROUPS = TASK_GROUPS.filter((group) => group.key !== 'monthly');
+const MOBILE_CLUB_TASKS = TASK_TYPES.filter((item) => ['legion-sign-in', 'legion-boss'].includes(item.key));
+const MOBILE_ACTIVITY_TASKS = TASK_TYPES.filter((item) => item.group === 'monthly' || item.key === 'blackmarket');
+const mobileTaskTab = ref(
+  route.hash === '#automation'
+    ? 'tools'
+    : ['monthly-capture', 'monthly-arena', 'blackmarket'].includes(requestedTask)
+      ? 'activity'
+      : ['legion-sign-in', 'legion-boss'].includes(requestedTask)
+        ? 'club'
+        : 'daily',
+);
 const selected = ref(accounts.value.map((account) => accountKey(account)));
 const running = ref(false);
 const selectedTaskTypes = ref(hasTaskQuery ? requestedTasks : [...DEFAULT_TASK_TYPES]);
@@ -199,6 +217,10 @@ const automationGroups = computed(() => [
 
 function isTaskSelected(key) {
   return selectedTaskTypes.value.includes(key);
+}
+
+function selectedTaskCount(items) {
+  return items.filter((item) => isTaskSelected(item.key)).length;
 }
 
 function selectDefaultTasks() {
@@ -494,6 +516,17 @@ function clearSelection() {
 
 function persistAutomationSettings() {
   Object.assign(automationSettings, saveAutomationSettings(automationSettings));
+}
+
+function setAutomationEnabled(kind, enabled) {
+  const settingKey = {
+    hangup: 'hangupEnabled',
+    salt: 'saltEnabled',
+    legacy: 'legacyEnabled',
+  }[kind];
+  if (!settingKey) return;
+  automationSettings[settingKey] = enabled;
+  persistAutomationSettings();
 }
 
 function scrollToAutomation() {
@@ -928,7 +961,530 @@ async function run() {
 </script>
 
 <template>
-  <div class="page-stack">
+  <div class="page-stack tasks-page">
+    <div class="tasks-mobile">
+      <nav class="mobile-task-tabs" aria-label="任务分类">
+        <button
+          v-for="item in MOBILE_TABS"
+          :key="item.key"
+          type="button"
+          :class="{ active: mobileTaskTab === item.key }"
+          @click="mobileTaskTab = item.key"
+        >
+          <span>{{ item.icon }}</span>
+          <strong>{{ item.label }}</strong>
+        </button>
+      </nav>
+
+      <div class="mobile-task-list">
+        <details class="mobile-task-row mobile-role-row">
+          <summary>
+            <span class="mobile-task-icon">阵</span>
+            <span class="mobile-task-summary">
+              <strong>当前阵容</strong>
+              <small>{{ selected.length }} / {{ accounts.length }} 个角色 · {{ running ? '任务执行中' : '点击展开选择' }}</small>
+            </span>
+            <span class="mobile-task-badge" :class="{ on: selected.length }">{{ selected.length }} 个</span>
+            <span class="mobile-task-chevron">›</span>
+          </summary>
+          <div class="mobile-task-body">
+            <div class="button-row mobile-task-actions">
+              <button class="btn small" type="button" :disabled="connectionRefreshing" @click="refreshConnectionStatuses({ quiet: false })">
+                {{ connectionRefreshing ? '检测中…' : '刷新连接' }}
+              </button>
+              <a class="btn small" :href="importHref">重新登录 / Token</a>
+              <button class="btn small" type="button" :disabled="running" @click="selectAll">全选</button>
+              <button class="btn small" type="button" :disabled="running" @click="clearSelection">取消全选</button>
+            </div>
+            <div v-if="accounts.length" class="mobile-account-list">
+              <article
+                v-for="account in accounts"
+                :key="accountKey(account)"
+                class="mobile-account-card"
+                :class="{ active: isSelected(account) }"
+              >
+                <label class="mobile-account-main">
+                  <input type="checkbox" :checked="isSelected(account)" @change="toggle(account)" />
+                  <span>
+                    <strong>{{ account.name || '未命名角色' }}</strong>
+                    <small>{{ account.server || '未知服务器' }} · roleId {{ account.roleId || '待识别' }}</small>
+                  </span>
+                </label>
+                <div class="mobile-account-status">
+                  <span class="pill" :class="connectionStatusClass(account)">{{ connectionStatusLabel(account) }}</span>
+                  <span v-if="connectionState(account).locked" class="mobile-inline-note">{{ connectionHolderText(account) }}</span>
+                  <span v-else-if="connectionState(account).error" class="mobile-inline-note err">{{ connectionState(account).error }}</span>
+                  <button
+                    v-if="connectionState(account).locked"
+                    class="btn small danger"
+                    type="button"
+                    :disabled="connectionBusy[accountKey(account)] || running"
+                    @click.stop="releaseAccountConnection(account)"
+                  >
+                    {{ connectionBusy[accountKey(account)] ? '处理中…' : '强制释放' }}
+                  </button>
+                  <button
+                    class="btn small"
+                    type="button"
+                    :disabled="connectionBusy[accountKey(account)] || running"
+                    @click.stop="reconnectAccount(account)"
+                  >
+                    {{ connectionBusy[accountKey(account)] ? '连接中…' : '重新连接' }}
+                  </button>
+                </div>
+              </article>
+            </div>
+            <div v-else class="empty">还没有角色，请先导入 bin / Token。</div>
+          </div>
+        </details>
+
+        <template v-if="mobileTaskTab === 'daily'">
+          <details class="mobile-task-row">
+            <summary>
+              <span class="mobile-task-icon">案</span>
+              <span class="mobile-task-summary">
+                <strong>任务方案</strong>
+                <small>{{ savedTaskPlans.length }} 个自定义方案 · 当前 {{ selectedTaskTypes.length }} 项任务</small>
+              </span>
+              <span class="mobile-task-badge">{{ selectedTaskTypes.length }} 项</span>
+              <span class="mobile-task-chevron">›</span>
+            </summary>
+            <div class="mobile-task-body">
+              <select v-model="activePlanId" class="select" :disabled="running" @change="changeTaskPlan">
+                <option value="">标准任务清单（默认）</option>
+                <option v-for="plan in savedTaskPlans" :key="plan.id" :value="plan.id">{{ plan.name }}</option>
+              </select>
+              <div class="button-row mobile-task-actions">
+                <button class="btn small" type="button" :disabled="running" @click="beginSaveTaskPlanAs">保存为新方案</button>
+                <button class="btn small" type="button" :disabled="running || !activePlanId" @click="updateActiveTaskPlan">保存修改</button>
+                <button class="btn small" type="button" :disabled="running || !activePlanId" @click="deleteActiveTaskPlan">{{ deletePlanArmed ? '确认删除' : '删除方案' }}</button>
+                <button class="btn small" type="button" :disabled="running" @click="restoreStandardTaskPlan">恢复标准</button>
+              </div>
+              <div v-if="showPlanNameInput" class="mobile-task-inline-form">
+                <input v-model="newPlanName" class="input" maxlength="40" placeholder="方案名称" :disabled="running" @keyup.enter="confirmSaveTaskPlan" />
+                <button class="btn small primary" type="button" :disabled="running || !newPlanName.trim()" @click="confirmSaveTaskPlan">创建</button>
+                <button class="btn small" type="button" :disabled="running" @click="cancelSaveTaskPlan">取消</button>
+              </div>
+              <p v-if="planFeedback" class="mobile-inline-note">{{ planFeedback }}</p>
+            </div>
+          </details>
+
+          <details v-for="group in MOBILE_DAILY_GROUPS" :key="group.key" class="mobile-task-row">
+            <summary>
+              <span class="mobile-task-icon">{{ group.key === 'daily-free' ? '免' : group.key === 'daily-action' ? '日' : '挑' }}</span>
+              <span class="mobile-task-summary">
+                <strong>{{ group.title }}</strong>
+                <small>{{ group.description }}</small>
+              </span>
+              <span class="mobile-task-badge">{{ selectedTaskCount(group.items) }}/{{ group.items.length }}</span>
+              <span class="mobile-task-chevron">›</span>
+            </summary>
+            <div class="mobile-task-body">
+              <div class="mobile-check-list">
+                <label
+                  v-for="definition in group.items"
+                  :key="definition.key"
+                  class="mobile-check-row"
+                  :class="{ selected: isTaskSelected(definition.key) }"
+                >
+                  <input v-model="selectedTaskTypes" type="checkbox" :value="definition.key" :disabled="running" />
+                  <span>
+                    <strong>{{ definition.label }}</strong>
+                    <small>{{ definition.description }}</small>
+                  </span>
+                  <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
+                </label>
+              </div>
+              <div class="button-row mobile-task-actions">
+                <button class="btn small" type="button" :disabled="running" @click="selectDefaultTasks">恢复默认</button>
+                <button class="btn small" type="button" :disabled="running" @click="clearTaskSelection">全部取消</button>
+              </div>
+            </div>
+          </details>
+
+          <details v-if="selectedDailyTasks.length" class="mobile-task-row">
+            <summary>
+              <span class="mobile-task-icon">补</span>
+              <span class="mobile-task-summary">
+                <strong>每日任务补差</strong>
+                <small>{{ dailyMode === 'fill' ? '按各角色缺口自动补齐' : '自定义每项执行数量' }} · {{ selectedDailyTasks.length }} 项</small>
+              </span>
+              <span class="mobile-task-badge">{{ dailyMode === 'fill' ? '补齐' : '自定义' }}</span>
+              <span class="mobile-task-chevron">›</span>
+            </summary>
+            <div class="mobile-task-body">
+              <div class="button-row mobile-task-actions">
+                <button class="btn small" type="button" :disabled="dailyLoading || running || !selected.length" @click="loadDailyProgress">
+                  {{ dailyLoading ? '读取中…' : '读取每日进度' }}
+                </button>
+              </div>
+              <div class="daily-mode-tabs" role="group" aria-label="执行量模式">
+                <button type="button" :class="{ active: dailyMode === 'fill' }" @click="dailyMode = 'fill'">
+                  <strong>补齐到完成</strong><span>按当前缺口执行</span>
+                </button>
+                <button type="button" :class="{ active: dailyMode === 'custom' }" @click="dailyMode = 'custom'">
+                  <strong>自定义数量</strong><span>逐项填写执行量</span>
+                </button>
+              </div>
+              <div class="daily-safety-note">带消耗标记的任务会真实扣除资源，执行前请确认。</div>
+              <div class="daily-task-list">
+                <div v-for="item in selectedDailyTasks" :key="item.key" class="daily-task-row selected" :class="{ 'has-cost': taskCostClass(item) === 'warn' }">
+                  <div class="daily-task-main">
+                    <span class="daily-task-copy">
+                      <span class="daily-task-title">
+                        {{ item.label }}
+                        <span class="pill" :class="taskCostClass(item)">{{ item.daily.cost }}</span>
+                      </span>
+                      <span class="daily-task-desc">{{ item.description }}</span>
+                    </span>
+                  </div>
+                  <div class="daily-task-progress">
+                    <span>当前进度</span>
+                    <strong>{{ progressSummary(item.daily) }}</strong>
+                  </div>
+                  <div v-if="dailyMode === 'fill'" class="daily-task-action">
+                    {{ item.action === 7 ? '默认开箱 10 个' : item.action === 4 ? '仅执行 1 次免费招募' : '自动补齐缺口' }}
+                  </div>
+                  <div v-else class="daily-task-action daily-quantity">
+                    <span>{{ item.daily.quantityLabel }}</span>
+                    <div class="daily-stepper">
+                      <input
+                        v-model.number="dailyCounts[item.action]"
+                        class="input"
+                        type="number"
+                        min="1"
+                        :max="item.daily.maxQuantity"
+                        :disabled="running"
+                      />
+                      <span>{{ item.daily.quantityUnit || item.daily.unit }}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
+        </template>
+
+        <template v-else-if="mobileTaskTab === 'club'">
+          <details class="mobile-task-row">
+            <summary>
+              <span class="mobile-task-icon">俱</span>
+              <span class="mobile-task-summary">
+                <strong>俱乐部任务</strong>
+                <small>签到与免费 BOSS 挑战 · {{ selectedTaskCount(MOBILE_CLUB_TASKS) }} / {{ MOBILE_CLUB_TASKS.length }} 项已选</small>
+              </span>
+              <span class="mobile-task-badge">{{ selectedTaskCount(MOBILE_CLUB_TASKS) }} 项</span>
+              <span class="mobile-task-chevron">›</span>
+            </summary>
+            <div class="mobile-task-body">
+              <div class="mobile-check-list">
+                <label v-for="definition in MOBILE_CLUB_TASKS" :key="definition.key" class="mobile-check-row" :class="{ selected: isTaskSelected(definition.key) }">
+                  <input v-model="selectedTaskTypes" type="checkbox" :value="definition.key" :disabled="running" />
+                  <span>
+                    <strong>{{ definition.label }}</strong>
+                    <small>{{ definition.description }}</small>
+                  </span>
+                  <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
+                </label>
+              </div>
+            </div>
+          </details>
+        </template>
+
+        <template v-else-if="mobileTaskTab === 'activity'">
+          <details class="mobile-task-row">
+            <summary>
+              <span class="mobile-task-icon">活</span>
+              <span class="mobile-task-summary">
+                <strong>活动任务</strong>
+                <small>月度捕获、咸神争霸与黑市规划</small>
+              </span>
+              <span class="mobile-task-badge">{{ selectedTaskCount(MOBILE_ACTIVITY_TASKS) }}/{{ MOBILE_ACTIVITY_TASKS.length }}</span>
+              <span class="mobile-task-chevron">›</span>
+            </summary>
+            <div class="mobile-task-body">
+              <div class="mobile-check-list">
+                <label v-for="definition in MOBILE_ACTIVITY_TASKS" :key="definition.key" class="mobile-check-row" :class="{ selected: isTaskSelected(definition.key) }">
+                  <input v-model="selectedTaskTypes" type="checkbox" :value="definition.key" :disabled="running" />
+                  <span>
+                    <strong>{{ definition.label }}</strong>
+                    <small>{{ definition.description }}</small>
+                  </span>
+                  <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
+                </label>
+              </div>
+            </div>
+          </details>
+
+          <details v-if="selectedMonthlyTasks.length" class="mobile-task-row">
+            <summary>
+              <span class="mobile-task-icon">月</span>
+              <span class="mobile-task-summary">
+                <strong>月度活动进度</strong>
+                <small>{{ selectedMonthlyTasks.length }} 项活动 · 只读取和补齐已选项目</small>
+              </span>
+              <span class="mobile-task-badge">{{ monthlyLoading ? '读取中' : '查看' }}</span>
+              <span class="mobile-task-chevron">›</span>
+            </summary>
+            <div class="mobile-task-body">
+              <div class="button-row mobile-task-actions">
+                <button class="btn small" type="button" :disabled="monthlyLoading || running || !selected.length" @click="loadMonthlyProgress">
+                  {{ monthlyLoading ? '读取中…' : '读取月度进度' }}
+                </button>
+              </div>
+              <div class="daily-safety-note">普通捕获与咸神争霸独立执行，不会因为勾选一项而联动另一项。</div>
+              <div class="monthly-activity-list">
+                <div v-for="item in selectedMonthlyTasks" :key="item.key" class="daily-task-row monthly-activity-row selected">
+                  <div class="daily-task-main">
+                    <span class="daily-task-copy">
+                      <span class="daily-task-title">
+                        {{ item.label }}
+                        <span class="pill" :class="item.action === 'normalCapture' ? 'ok' : 'warn'">
+                          {{ item.action === 'normalCapture' ? '仅 type=1' : '慢慢打' }}
+                        </span>
+                      </span>
+                      <span class="daily-task-desc">{{ item.description }}</span>
+                    </span>
+                  </div>
+                  <div class="daily-task-progress monthly-progress">
+                    <span>当前进度</span>
+                    <strong>{{ monthlyProgressSummary(item) }}</strong>
+                    <div class="monthly-progress-track" aria-hidden="true">
+                      <i :style="{ width: monthlyPercent(item) + '%' }"></i>
+                    </div>
+                  </div>
+                  <div class="daily-task-action">{{ monthlyActionText(item) }}</div>
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <details v-if="isTaskSelected('blackmarket')" class="mobile-task-row">
+            <summary>
+              <span class="mobile-task-icon">市</span>
+              <span class="mobile-task-summary">
+                <strong>黑市购买规则</strong>
+                <small>{{ enabledBlackMarketRuleCount }} 条规则已启用 · 按实时折扣判断</small>
+              </span>
+              <span class="mobile-task-badge">{{ enabledBlackMarketRuleCount }} 条</span>
+              <span class="mobile-task-chevron">›</span>
+            </summary>
+            <div class="mobile-task-body">
+              <div class="button-row mobile-task-actions">
+                <button class="btn small" type="button" :disabled="running" @click="resetBlackMarketConfig">恢复示例规则</button>
+                <button class="btn small" type="button" :disabled="blackMarketLoading || running || !selected.length" @click="loadBlackMarketProgress">
+                  {{ blackMarketLoading ? '读取中…' : '读取当前黑市' }}
+                </button>
+              </div>
+              <div class="market-refresh-config">
+                <label>
+                  <input v-model="blackMarketConfig.refreshAfterPurchase" type="checkbox" :disabled="running" />
+                  <span>购买成功后使用免费刷新</span>
+                </label>
+                <div class="market-refresh-count">
+                  <span>刷新次数</span>
+                  <input
+                    v-model.number="blackMarketConfig.refreshTimes"
+                    class="input"
+                    type="number"
+                    min="0"
+                    max="1"
+                    :disabled="running || !blackMarketConfig.refreshAfterPurchase"
+                  />
+                </div>
+              </div>
+              <div class="daily-safety-note">黑市规则会真实消耗金币或金砖，请确认价格阈值。</div>
+              <div class="market-rule-list">
+                <div v-for="goods in BLACK_MARKET_GOODS" :key="goods.id" class="market-rule-row" :class="{ enabled: blackMarketConfig.rules[goods.id].enabled }">
+                  <label class="market-goods-main">
+                    <input v-model="blackMarketConfig.rules[goods.id].enabled" type="checkbox" :disabled="running" />
+                    <span class="market-goods-copy">
+                      <strong>{{ goods.name }}<small>×{{ goods.amount }}</small></strong>
+                      <span>原价 {{ goods.basePrice }}</span>
+                    </span>
+                  </label>
+                  <div class="market-current-offer">
+                    <span>当前黑市</span>
+                    <strong>{{ blackMarketOfferSummary(goods) }}</strong>
+                  </div>
+                  <div class="market-rule-editor">
+                    <select v-model="blackMarketConfig.rules[goods.id].condition" class="select" :disabled="running || !blackMarketConfig.rules[goods.id].enabled">
+                      <option value="always">每次购买</option>
+                      <option value="price">价格低于</option>
+                      <option value="discount">折扣达到</option>
+                    </select>
+                    <div v-if="blackMarketConfig.rules[goods.id].condition === 'price'" class="market-threshold">
+                      <span>&lt;</span>
+                      <input v-model.number="blackMarketConfig.rules[goods.id].maxPrice" class="input" type="number" min="0" :disabled="running || !blackMarketConfig.rules[goods.id].enabled" />
+                    </div>
+                    <div v-else-if="blackMarketConfig.rules[goods.id].condition === 'discount'" class="market-threshold">
+                      <span>≤</span>
+                      <input v-model.number="blackMarketConfig.rules[goods.id].discountPercent" class="input" type="number" min="0" max="100" :disabled="running || !blackMarketConfig.rules[goods.id].enabled" />
+                      <span>%</span>
+                    </div>
+                    <div v-else class="market-threshold muted">不看价格</div>
+                  </div>
+                  <div class="market-decision" :class="{ buy: blackMarketDecision(goods) === '本次购买' }">
+                    <span>{{ describeBlackMarketRule(blackMarketConfig.rules[goods.id]) }}</span>
+                    <strong>{{ blackMarketDecision(goods) }}</strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
+        </template>
+
+        <template v-else>
+          <details class="mobile-task-row">
+            <summary>
+              <span class="mobile-task-icon">自</span>
+              <span class="mobile-task-summary">
+                <strong>自动任务</strong>
+                <small>挂机、盐罐和功法会按设置在本机自动检查</small>
+              </span>
+              <span class="mobile-task-badge">{{ automationGroups.filter((group) => group.enabled).length }} 项开启</span>
+              <span class="mobile-task-chevron">›</span>
+            </summary>
+            <div class="mobile-task-body">
+              <div class="button-row mobile-task-actions">
+                <button class="btn small" type="button" :disabled="automationChecking.hangup || automationChecking.salt || automationChecking.legacy" @click="checkAllAutomation">
+                  检查全部到期项
+                </button>
+              </div>
+            </div>
+          </details>
+
+          <details
+            v-for="group in automationGroups"
+            :key="group.kind"
+            class="mobile-task-row"
+            @change="persistAutomationSettings"
+          >
+            <summary>
+              <span class="mobile-task-icon">{{ group.kind === 'hangup' ? '挂' : group.kind === 'salt' ? '罐' : '功' }}</span>
+              <span class="mobile-task-summary">
+                <strong>{{ group.title }}</strong>
+                <small>{{ group.enabled ? formatScheduleTime(group.schedule?.nextDueAt) : '自动执行已关闭' }}</small>
+              </span>
+              <span class="mobile-task-badge" :class="{ on: group.enabled }">{{ group.enabled ? '已开启' : '已关闭' }}</span>
+              <span class="mobile-task-chevron">›</span>
+            </summary>
+            <div class="mobile-task-body">
+              <label class="mobile-automation-toggle">
+                <input :checked="group.enabled" type="checkbox" @change="setAutomationEnabled(group.kind, $event.target.checked)" />
+                <span>{{ group.enabled ? '已开启自动执行' : '开启自动执行' }}</span>
+              </label>
+              <p class="mobile-inline-note">{{ group.description }}</p>
+              <div v-if="group.kind === 'hangup'" class="automation-controls">
+                <label class="automation-inline-field">
+                  每隔
+                  <input v-model.number="automationSettings.hangupIntervalHours" class="input" type="number" min="1" max="72" :disabled="!group.enabled" />
+                  小时领取挂机奖励
+                </label>
+              </div>
+              <div v-else-if="group.kind === 'salt'" class="automation-controls">
+                <label class="automation-inline-field">
+                  每隔
+                  <input v-model.number="automationSettings.saltCheckIntervalMinutes" class="input" type="number" min="5" max="360" :disabled="!group.enabled" />
+                  分钟检查一次
+                </label>
+                <label class="automation-inline-field">
+                  剩余不超过
+                  <input v-model.number="automationSettings.saltRenewBeforeMinutes" class="input" type="number" min="1" max="1440" :disabled="!group.enabled" />
+                  分钟时续期
+                </label>
+                <label class="automation-subswitch">
+                  <input v-model="automationSettings.saltOnlyRenew" type="checkbox" :disabled="!group.enabled" />
+                  <span>只续时长，不领取罐子</span>
+                </label>
+              </div>
+              <div v-else class="automation-controls">
+                <label class="automation-inline-field">
+                  每
+                  <input v-model.number="automationSettings.legacyIntervalHours" class="input" type="number" min="1" max="72" :disabled="!group.enabled" />
+                  小时领取一次
+                </label>
+              </div>
+              <div class="automation-panel-footer">
+                <div>
+                  <span>{{ group.enabled ? '下次检查' : '运行状态' }}</span>
+                  <strong>{{ group.enabled ? formatScheduleTime(group.schedule?.nextDueAt) : '自动执行已关闭' }}</strong>
+                </div>
+                <button class="btn small" type="button" :disabled="!group.enabled || automationChecking[group.kind] || group.schedule?.running" @click="checkAutomation(group.kind)">
+                  {{ automationChecking[group.kind] || group.schedule?.running ? '检查中…' : '立即检查' }}
+                </button>
+              </div>
+              <details v-if="group.schedule?.accounts?.length" class="automation-account-details">
+                <summary>{{ group.schedule.accounts.length }} 个角色状态</summary>
+                <div class="automation-account-list">
+                  <div v-for="item in group.schedule.accounts" :key="item.key" class="automation-account-row">
+                    <div>
+                      <strong>{{ item.name }}</strong>
+                      <span>{{ item.message }}</span>
+                    </div>
+                    <span class="pill" :class="automationStatusClass(group, item.status)">{{ automationStatusLabel(group, item.status) }}</span>
+                  </div>
+                </div>
+              </details>
+            </div>
+          </details>
+
+          <details class="mobile-task-row">
+            <summary>
+              <span class="mobile-task-icon">果</span>
+              <span class="mobile-task-summary">
+                <strong>执行结果</strong>
+                <small>{{ results.length ? results.length + ' 个角色有记录' : '还没有执行任务' }}</small>
+              </span>
+              <span class="mobile-task-badge">{{ results.length }}</span>
+              <span class="mobile-task-chevron">›</span>
+            </summary>
+            <div class="mobile-task-body">
+              <div class="button-row mobile-task-actions">
+                <button class="btn small" type="button" @click="results.splice(0)">清空结果</button>
+              </div>
+              <div v-if="results.length" class="mobile-result-list">
+                <article v-for="row in results" :key="row.key" class="mobile-result-card">
+                  <div><strong>{{ row.name }}</strong><span class="pill" :class="{ ok: row.status === '成功', err: row.status === '失败', warn: row.status === '执行中' || row.status === '部分完成' }">{{ row.status }}</span></div>
+                  <p>{{ row.detail }}</p>
+                </article>
+              </div>
+              <div v-else class="empty">还没有执行任务</div>
+            </div>
+          </details>
+
+          <details class="mobile-task-row">
+            <summary>
+              <span class="mobile-task-icon">志</span>
+              <span class="mobile-task-summary">
+                <strong>运行日志</strong>
+                <small>{{ logs.length ? logs.length + ' 条记录' : '等待操作' }}</small>
+              </span>
+              <span class="mobile-task-badge">{{ logs.length }}</span>
+              <span class="mobile-task-chevron">›</span>
+            </summary>
+            <div class="mobile-task-body">
+              <div class="button-row mobile-task-actions">
+                <button class="btn small" type="button" @click="logs = []">清空日志</button>
+              </div>
+              <div class="log"><div v-if="!logs.length" class="muted">等待操作…</div><div v-for="(item, index) in logs" :key="index" class="log-line" :class="item.level">{{ item.message }}</div></div>
+            </div>
+          </details>
+        </template>
+      </div>
+
+      <div class="mobile-run-dock">
+        <div>
+          <strong>{{ selected.length }} 个角色 · {{ selectedTaskTypes.length }} 项任务</strong>
+          <span>{{ blockingReasons[0] || (running ? '正在逐个角色执行' : '只执行当前勾选的项目') }}</span>
+        </div>
+        <button class="btn primary" type="button" :disabled="!canRun" @click="run">
+          {{ running ? '执行中…' : '执行任务' }}
+        </button>
+      </div>
+    </div>
+
+    <div class="tasks-desktop">
     <div class="page-heading">
       <div>
         <div class="page-kicker">Automation</div>
@@ -1385,5 +1941,6 @@ async function run() {
       <div class="section-head"><h2 class="section-title">运行日志</h2><button class="btn small" @click="logs = []">清空</button></div>
       <div class="log"><div v-if="!logs.length" class="muted">等待操作…</div><div v-for="(item, index) in logs" :key="index" class="log-line" :class="item.level">{{ item.message }}</div></div>
     </section>
+    </div>
   </div>
 </template>

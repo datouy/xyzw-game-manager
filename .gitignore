@@ -29,3 +29,9 @@ mobile/android-shell/.gradle/
 mobile/android-shell/app/build/
 release/
 *.tgz
+
+# Android signing credentials must stay outside the repository
+*.jks
+*.keystore
+*.p12
+*.secret
