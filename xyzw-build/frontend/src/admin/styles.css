@@ -663,6 +663,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
 .profile-row:last-child { border-bottom: 0; }
 .profile-label { font-size: 12px; }
 .profile-value { color: var(--muted); font-size: 11px; }
+.mobile-appbar, .mobile-bottom-nav { display: none; }
 .tasks-mobile { display: none; }
 
 @media (max-width: 920px) {
@@ -679,8 +680,60 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
 }
 
 @media (max-width: 700px) {
+  .nav-inner { display: none; }
+  .dashboard-nav { background: color-mix(in srgb, var(--surface) 96%, transparent); }
+  .mobile-appbar {
+    display: grid;
+    min-height: 50px;
+    padding: 0 10px;
+    grid-template-columns: 34px minmax(0, 1fr) 34px;
+    align-items: center;
+    gap: 6px;
+  }
+  .mobile-brand { display: grid; width: 28px; height: 28px; place-items: center; }
+  .mobile-brand img { width: 28px; height: 28px; object-fit: contain; }
+  .mobile-page-title { overflow: hidden; text-align: center; font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+  .mobile-theme-button { justify-self: end; }
+  .mobile-bottom-nav {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 60;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding: 4px 8px max(6px, env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line);
+    background: color-mix(in srgb, var(--surface) 96%, transparent);
+    box-shadow: 0 -8px 26px rgb(30 33 29 / 7%);
+    backdrop-filter: blur(18px);
+  }
+  .mobile-tab {
+    display: grid;
+    min-width: 0;
+    min-height: 48px;
+    padding: 3px 2px;
+    place-items: center;
+    align-content: center;
+    gap: 1px;
+    border-radius: 9px;
+    color: var(--sub);
+    font-size: 9.5px;
+  }
+  .mobile-tab.active { color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 66%, transparent); font-weight: 600; }
+  .mobile-tab-icon { display: grid; width: 23px; height: 23px; place-items: center; }
+  .mobile-tab-icon svg {
+    width: 22px;
+    height: 22px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .mobile-import-tab { color: var(--sub); }
   .tasks-desktop { display: none; }
-  .tasks-mobile { display: grid; gap: 8px; padding-bottom: 72px; }
+  .tasks-mobile { display: grid; gap: 8px; padding-bottom: 138px; }
   .mobile-task-tabs {
     position: sticky;
     top: 50px;
@@ -827,7 +880,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
   .mobile-result-card p { margin: 0; color: var(--sub); font-size: 9.5px; line-height: 1.5; overflow-wrap: anywhere; }
   .mobile-run-dock {
     position: sticky;
-    bottom: 8px;
+    bottom: 66px;
     z-index: 43;
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
@@ -855,7 +908,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
   .nav-right { gap: 4px; }
   .icon-button { width: 30px; height: 30px; }
   .user-avatar { width: 25px; height: 25px; border-radius: 6px; font-size: 10px; }
-  .admin-main { padding: 12px 9px 56px; }
+  .admin-main { padding: 10px 9px 88px; }
   .page-stack { gap: 12px; }
   .page-heading { gap: 8px; }
   .page-title { font-size: 22px; }
