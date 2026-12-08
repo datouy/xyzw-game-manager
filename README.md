@@ -2,13 +2,13 @@
 
 ![Latest Release](https://img.shields.io/github/v/release/datouy/xyzw-game-manager)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Android-0078D4)
-![Version](https://img.shields.io/badge/version-v1.4.0-3f6657)
+![Version](https://img.shields.io/badge/version-v1.4.1-3f6657)
 
 一个支持 Windows 网页端、Windows EXE 与 Android APK 的《咸鱼之王》多账号管理工具。集中管理角色 Token、日常任务、月度活动、俱乐部、咸将塔、挂机收益、功法探索和盐罐守护。
 
 所有账号数据与任务配置都保存在当前电脑，不需要部署服务器，也不会上传到云端。
 
-> **当前版本：v1.4.0**  ·  [下载最新版](https://github.com/datouy/xyzw-game-manager/releases/latest)  ·  [提交问题](https://github.com/datouy/xyzw-game-manager/issues)
+> **当前版本：v1.4.1**  ·  [下载最新版](https://github.com/datouy/xyzw-game-manager/releases/latest)  ·  [提交问题](https://github.com/datouy/xyzw-game-manager/issues)
 
 ## 界面预览
 
@@ -40,6 +40,13 @@ APK 的移动页面来自仓库内的 uni-app 工程，并由 Android 本地 Web
 ![XYZW 移动端控制台](docs/screenshots/dashboard-mobile.png)
 
 </details>
+
+## v1.4.1 更新
+
+- 修复 Android WebView 内容顶到系统状态栏的问题，状态栏与导航栏现在使用正确安全区。
+- 移动端主导航改为固定底栏，使用“首页 / 任务 / 导入 / 我的”四栏结构。
+- 移除顶部拥挤的导航项，页面顶部只保留当前页面标题和主题切换。
+- Android 版本升级到 `1.4.1`（versionCode `141`）。
 
 ## v1.4.0 更新
 
@@ -85,9 +92,9 @@ APK 的移动页面来自仓库内的 uni-app 工程，并由 Android 本地 Web
 
 | 下载文件 | 适用场景 |
 | --- | --- |
-| `xyzw-game-manager-v1.4.0-android.apk` | Android 7.0 及以上。导入 bin 或 Token，在本机管理账号并执行任务。 |
-| `xyzw-game-manager-v1.4.0-windows.exe` | Windows 推荐。双击即可运行，携带全部程序和 Node.js 运行环境。 |
-| `xyzw-game-manager-v1.4.0-windows.zip` | 需要查看或移动完整目录时使用，解压后运行 `启动服务.bat`。 |
+| `xyzw-game-manager-v1.4.1-android.apk` | Android 7.0 及以上。导入 bin 或 Token，在本机管理账号并执行任务。 |
+| `xyzw-game-manager-v1.4.1-windows.exe` | Windows 推荐。双击即可运行，携带全部程序和 Node.js 运行环境。 |
+| `xyzw-game-manager-v1.4.1-windows.zip` | 需要查看或移动完整目录时使用，解压后运行 `启动服务.bat`。 |
 
 ### 使用 Android APK
 
@@ -107,7 +114,7 @@ Android 系统不允许普通应用像电脑端一样修改全局代理和安装
 
 ### 使用单文件 EXE
 
-1. 下载 `xyzw-game-manager-v1.4.0-windows.exe`。
+1. 下载 `xyzw-game-manager-v1.4.1-windows.exe`。
 2. 双击运行，等待本地服务启动。
 3. 浏览器打开 `http://127.0.0.1:8123/`；通常会自动打开。
 4. 使用结束后关闭程序窗口，本地服务会随之停止。
@@ -116,7 +123,7 @@ Android 系统不允许普通应用像电脑端一样修改全局代理和安装
 
 ### 使用便携 ZIP
 
-1. 下载并完整解压 `xyzw-game-manager-v1.4.0-windows.zip`，不要直接在压缩包内运行。
+1. 下载并完整解压 `xyzw-game-manager-v1.4.1-windows.zip`，不要直接在压缩包内运行。
 2. 双击 `启动服务.bat`。
 3. 浏览器打开 `http://127.0.0.1:8123/`。
 4. 关闭启动窗口即可停止服务。
@@ -210,7 +217,7 @@ npm run package:exe
 单独启动盐罐守护：
 
 ```powershell
-.\xyzw-game-manager-v1.4.0-windows.exe --salt-daemon
+.\xyzw-game-manager-v1.4.1-windows.exe --salt-daemon
 ```
 
 可继续附加 `--interval`、`--threshold`、`--once` 或 `--dry` 等参数。
@@ -259,6 +266,12 @@ npm run package:exe
 进入个人设置卸载本机安全证书。若停止抓号后网络仍异常，请检查 Windows 的代理设置。
 
 ## 版本记录
+
+### v1.4.1
+
+- 修复 Android WebView 顶到系统状态栏的问题，适配状态栏和底部导航安全区。
+- 手机端改用固定底部导航和独立页面标题栏，贴近原生应用操作方式。
+- Android 端升级到 versionCode `141`。
 
 ### v1.4.0
 
