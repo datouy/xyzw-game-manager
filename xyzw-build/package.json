@@ -1,6 +1,7 @@
 {
   "name": "xyzw-build",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "XYZW 前端构建产物 + Vue 工具页源码 + 批量工具脚本",
   "scripts": {

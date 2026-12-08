@@ -2,13 +2,36 @@
 
 ![Latest Release](https://img.shields.io/github/v/release/datouy/xyzw-game-manager)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)
-![Version](https://img.shields.io/badge/version-v1.2.1-3f6657)
+![Version](https://img.shields.io/badge/version-v1.2.2-3f6657)
 
 一个运行在 Windows 本机的《咸鱼之王》多账号管理控制台。集中管理角色 Token、日常任务、月度活动、俱乐部、咸将塔、挂机收益、功法探索和盐罐守护。
 
 所有账号数据与任务配置都保存在当前电脑，不需要部署服务器，也不会上传到云端。
 
-> **当前版本：v1.2.1**  ·  [下载最新版](https://github.com/datouy/xyzw-game-manager/releases/latest)  ·  [提交问题](https://github.com/datouy/xyzw-game-manager/issues)
+> **当前版本：v1.2.2**  ·  [下载最新版](https://github.com/datouy/xyzw-game-manager/releases/latest)  ·  [提交问题](https://github.com/datouy/xyzw-game-manager/issues)
+
+## 界面预览
+
+### 控制台总览
+
+![XYZW 游戏管理系统控制台](docs/screenshots/dashboard.png)
+
+### 任务管理
+
+![XYZW 任务管理](docs/screenshots/tasks.png)
+
+<details>
+<summary>查看移动端布局</summary>
+
+![XYZW 移动端控制台](docs/screenshots/dashboard-mobile.png)
+
+</details>
+
+## v1.2.2 更新
+
+- 将成熟版本统一发布到 `main` 分支，仓库首页与下载入口使用稳定版本。
+- 新增控制台、任务管理和移动端布局截图，安装前可直接了解主要界面。
+- 项目正式采用 MIT License，并补充开源复用与分发说明。
 
 ## v1.2.1 更新
 
@@ -32,12 +55,12 @@
 
 | 下载文件 | 适用场景 |
 | --- | --- |
-| `xyzw-game-manager-v1.2.1-windows.exe` | 推荐。双击即可运行，携带全部程序和 Node.js 运行环境。 |
-| `xyzw-game-manager-v1.2.1-windows.zip` | 需要查看或移动完整目录时使用，解压后运行 `启动服务.bat`。 |
+| `xyzw-game-manager-v1.2.2-windows.exe` | 推荐。双击即可运行，携带全部程序和 Node.js 运行环境。 |
+| `xyzw-game-manager-v1.2.2-windows.zip` | 需要查看或移动完整目录时使用，解压后运行 `启动服务.bat`。 |
 
 ### 使用单文件 EXE
 
-1. 下载 `xyzw-game-manager-v1.2.1-windows.exe`。
+1. 下载 `xyzw-game-manager-v1.2.2-windows.exe`。
 2. 双击运行，等待本地服务启动。
 3. 浏览器打开 `http://127.0.0.1:8123/`；通常会自动打开。
 4. 使用结束后关闭程序窗口，本地服务会随之停止。
@@ -46,7 +69,7 @@
 
 ### 使用便携 ZIP
 
-1. 下载并完整解压 `xyzw-game-manager-v1.2.1-windows.zip`，不要直接在压缩包内运行。
+1. 下载并完整解压 `xyzw-game-manager-v1.2.2-windows.zip`，不要直接在压缩包内运行。
 2. 双击 `启动服务.bat`。
 3. 浏览器打开 `http://127.0.0.1:8123/`。
 4. 关闭启动窗口即可停止服务。
@@ -134,7 +157,7 @@ npm run package:exe
 单独启动盐罐守护：
 
 ```powershell
-.\xyzw-game-manager-v1.2.1-windows.exe --salt-daemon
+.\xyzw-game-manager-v1.2.2-windows.exe --salt-daemon
 ```
 
 可继续附加 `--interval`、`--threshold`、`--once` 或 `--dry` 等参数。
@@ -170,6 +193,12 @@ npm run package:exe
 进入个人设置卸载本机安全证书。若停止抓号后网络仍异常，请检查 Windows 的代理设置。
 
 ## 版本记录
+
+### v1.2.2
+
+- 默认分支切换为 `main`，稳定版入口不再指向开发分支。
+- 补充桌面端与移动端界面截图。
+- 采用 MIT License。
 
 ### v1.2.1
 
@@ -209,4 +238,4 @@ npm run package:exe
 
 本项目为非官方工具，与游戏开发商及运营方无关联。使用自动化工具可能受到游戏服务条款、账号状态或服务器策略影响，请自行评估并承担使用风险。
 
-本仓库未声明开源许可证。未经作者许可，请勿将本项目用于商业用途或重新分发修改版本。
+本项目采用 [MIT License](LICENSE) 开源，允许使用、复制、修改、合并、发布、分发、再许可和销售本项目，但须在副本或重要部分中保留原版权声明和许可声明。
