@@ -1,45 +1,64 @@
-# XYZW 游戏管理系统
+# 咸鱼之王自动化助手 - XYZW 游戏管理系统
 
 ![Latest Release](https://img.shields.io/github/v/release/datouy/xyzw-game-manager)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Android-0078D4)
-![Version](https://img.shields.io/badge/version-v1.4.1-3f6657)
+![Version](https://img.shields.io/badge/version-v1.4.2-3f6657)
+![License](https://img.shields.io/badge/license-MIT-3f6657)
 
-一个支持 Windows 网页端、Windows EXE 与 Android APK 的《咸鱼之王》多账号管理工具。集中管理角色 Token、日常任务、月度活动、俱乐部、咸将塔、挂机收益、功法探索和盐罐守护。
+XYZW 游戏管理系统是一款面向《咸鱼之王》的 Windows / Android 多账号自动化助手，集中支持咸鱼之王多账号管理、日常任务自动化、咸鱼大冲关自动答题、盐罐守护、挂机奖励、功法探索、咸将塔、俱乐部和月度活动，也适合微信小游戏中的多角色日常维护。
 
-所有账号数据与任务配置都保存在当前电脑，不需要部署服务器，也不会上传到云端。
+Windows 端提供网页控制台与单文件 EXE，Android 端提供 APK；所有账号数据与任务配置默认保存在本机，不需要部署服务器，也不会上传到云端。
 
-> **当前版本：v1.4.1**  ·  [下载最新版](https://github.com/datouy/xyzw-game-manager/releases/latest)  ·  [提交问题](https://github.com/datouy/xyzw-game-manager/issues)
+> **当前版本：v1.4.2**  ·  [下载最新版](https://github.com/datouy/xyzw-game-manager/releases/latest)  ·  [提交问题](https://github.com/datouy/xyzw-game-manager/issues)
+
+## 为什么选择 XYZW
+
+- **咸鱼之王多账号管理**：微信登录自动抓号、bin 导入、Token 验证、角色切换和本地账号管理集中在一个控制台。
+- **日常任务自动化**：按角色批量执行免费任务、日常福利、俱乐部、咸将塔和月度活动，完成后主动领取任务点、日活跃与周活跃奖励。
+- **咸鱼大冲关自动答题**：从游戏 `studyresp` 响应读取题目，使用仓库内 `answer.json` 题库匹配答案并逐题提交，完成后领取关卡奖励。
+- **挂机与守护**：自动领取挂机收益、补好友加钟、续盐罐、检查功法探索，并支持独立间隔和立即检查。
+- **Windows 与 Android**：电脑端可抓号并生成 bin，手机 APK 可离线导入 bin 或 Token，不依赖电脑常驻服务。
+- **本地优先**：账号、Token、任务方案和执行记录保存在当前设备；开源代码可审查，不需要云端账号系统。
 
 ## 界面预览
 
 ### 控制台总览
 
-![XYZW 游戏管理系统控制台](docs/screenshots/dashboard.png)
+![咸鱼之王多账号管理控制台](docs/screenshots/dashboard.png)
 
 ### 任务管理
 
-![XYZW 任务管理](docs/screenshots/tasks.png)
+![咸鱼之王日常任务与自动答题管理](docs/screenshots/tasks.png)
 
 ### 微信登录自动抓号
 
 网页端和 EXE 会安装本机证书、启动抓号代理、拉起微信、等待游戏登录，并在停止抓号后恢复系统代理。识别成功后会自动保存账号并生成可传到手机导入的 bin。
 
-![XYZW 微信登录自动抓号](docs/screenshots/capture-auto-running.png)
+![咸鱼之王微信小游戏自动抓号](docs/screenshots/capture-auto-running.png)
 
-![XYZW 自动抓号完成](docs/screenshots/capture-auto.png)
+![咸鱼之王自动抓号完成](docs/screenshots/capture-auto.png)
 
 ### Android bin 导入
 
 APK 的移动页面来自仓库内的 uni-app 工程，并由 Android 本地 WebView 封装层承载。没有 bin 时，先在电脑网页端或 EXE 自动抓号并下载 bin，再传到手机导入；APK 会转换 Token、连接验证、识别角色并保存在手机本地。
 
-![XYZW Android 导入 bin](docs/screenshots/mobile-bin-import.png)
+![咸鱼之王 Android 客户端导入 bin](docs/screenshots/mobile-bin-import.png)
 
 <details>
 <summary>查看移动端布局</summary>
 
-![XYZW 移动端控制台](docs/screenshots/dashboard-mobile.png)
+![咸鱼之王移动端多账号控制台](docs/screenshots/dashboard-mobile.png)
 
 </details>
+
+## v1.4.2 更新
+
+- 修复任务勾选和角色勾选在切换页面后重置的问题，当前选择会保存在本机并在重新打开时恢复。
+- 修复咸鱼大冲关未解析 `studyresp` 题目响应的问题，改为按题目文本匹配 `answer.json` 题库后逐题提交，并在结果中显示题数、未匹配数量和完成状态。
+- 每日任务执行后会自动检查并领取单项任务、日活跃和周活跃奖励，结果中显示活跃积分变化。
+- 重新构建桌面端和移动端资源，并发布 Windows ZIP、单文件 EXE 与 Android APK。
+- Android 版本升级到 `1.4.2`（versionCode `142`）。
+- v1.4.2 APK 签名证书与 v1.4.0 / v1.4.1 不同；覆盖安装提示签名冲突时，请先导出账号备份、卸载旧版，再安装并恢复备份。
 
 ## v1.4.1 更新
 
@@ -92,9 +111,11 @@ APK 的移动页面来自仓库内的 uni-app 工程，并由 Android 本地 Web
 
 | 下载文件 | 适用场景 |
 | --- | --- |
-| `xyzw-game-manager-v1.4.1-android.apk` | Android 7.0 及以上。导入 bin 或 Token，在本机管理账号并执行任务。 |
-| `xyzw-game-manager-v1.4.1-windows.exe` | Windows 推荐。双击即可运行，携带全部程序和 Node.js 运行环境。 |
-| `xyzw-game-manager-v1.4.1-windows.zip` | 需要查看或移动完整目录时使用，解压后运行 `启动服务.bat`。 |
+| `xyzw-game-manager-v1.4.2-android.apk` | Android 7.0 及以上。导入 bin 或 Token，在本机管理账号并执行任务。 |
+| `xyzw-game-manager-v1.4.2-windows.exe` | Windows 推荐。双击即可运行，携带全部程序和 Node.js 运行环境。 |
+| `xyzw-game-manager-v1.4.2-windows.zip` | 需要查看或移动完整目录时使用，解压后运行 `启动服务.bat`。 |
+
+> **Android 升级提示：** v1.4.2 APK 签名证书与 v1.4.0 / v1.4.1 不同。若覆盖安装时提示签名冲突，请先在应用中导出账号备份，再卸载旧版并安装 v1.4.2，最后恢复备份。
 
 ### 使用 Android APK
 
@@ -114,7 +135,7 @@ Android 系统不允许普通应用像电脑端一样修改全局代理和安装
 
 ### 使用单文件 EXE
 
-1. 下载 `xyzw-game-manager-v1.4.1-windows.exe`。
+1. 下载 `xyzw-game-manager-v1.4.2-windows.exe`。
 2. 双击运行，等待本地服务启动。
 3. 浏览器打开 `http://127.0.0.1:8123/`；通常会自动打开。
 4. 使用结束后关闭程序窗口，本地服务会随之停止。
@@ -123,7 +144,7 @@ Android 系统不允许普通应用像电脑端一样修改全局代理和安装
 
 ### 使用便携 ZIP
 
-1. 下载并完整解压 `xyzw-game-manager-v1.4.1-windows.zip`，不要直接在压缩包内运行。
+1. 下载并完整解压 `xyzw-game-manager-v1.4.2-windows.zip`，不要直接在压缩包内运行。
 2. 双击 `启动服务.bat`。
 3. 浏览器打开 `http://127.0.0.1:8123/`。
 4. 关闭启动窗口即可停止服务。
@@ -217,7 +238,7 @@ npm run package:exe
 单独启动盐罐守护：
 
 ```powershell
-.\xyzw-game-manager-v1.4.1-windows.exe --salt-daemon
+.\xyzw-game-manager-v1.4.2-windows.exe --salt-daemon
 ```
 
 可继续附加 `--interval`、`--threshold`、`--once` 或 `--dry` 等参数。
@@ -266,6 +287,14 @@ npm run package:exe
 进入个人设置卸载本机安全证书。若停止抓号后网络仍异常，请检查 Windows 的代理设置。
 
 ## 版本记录
+
+### v1.4.2
+
+- 任务项目和执行角色选择改为本地持久化，切换页面后不再自动重置。
+- 咸鱼大冲关接入 `studyresp` 题目响应与题库文本匹配，自动提交答案并领取奖励。
+- 日常任务完成后自动领取单项任务点、日活跃与周活跃奖励。
+- 重新构建 Windows 与 Android 发布包，Android versionCode 升级到 `142`。
+- Android v1.4.2 使用当前可用的 release 签名；从 v1.4.0 / v1.4.1 升级需按下载区提示处理签名冲突。
 
 ### v1.4.1
 

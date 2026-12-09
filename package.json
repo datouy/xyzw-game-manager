@@ -1,10 +1,23 @@
 {
   "name": "@datouy/xyzw-game-manager",
-  "version": "1.4.1",
-  "description": "本地运行的咸鱼之王多账号管理控制台，支持抓号、Token 管理、日常与月度活动自动化、俱乐部、咸鱼塔、功法、挂机加钟与盐罐守护。",
+  "version": "1.4.2",
+  "description": "咸鱼之王多账号自动化助手，支持日常任务、咸鱼大冲关自动答题、Token 与 bin 管理、俱乐部、咸将塔、功法、挂机加钟和盐罐守护。",
   "type": "module",
   "license": "MIT",
   "private": false,
+  "keywords": [
+    "咸鱼之王",
+    "咸鱼之王助手",
+    "咸鱼之王自动化",
+    "咸鱼大冲关",
+    "XYZW",
+    "xyzw",
+    "多账号管理",
+    "微信小游戏",
+    "游戏自动化",
+    "Windows",
+    "Android"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/datouy/xyzw-game-manager.git"
