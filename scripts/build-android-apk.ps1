@@ -13,6 +13,21 @@ $shell = Join-Path $root 'mobile\android-shell'
 $packageJson = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'package.json') | ConvertFrom-Json
 $version = [string]$packageJson.version
 
+function Get-Sha256Hex([string]$Path) {
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $hasher = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $bytes = $hasher.ComputeHash($stream)
+            return ([System.BitConverter]::ToString($bytes)).Replace('-', '')
+        } finally {
+            $hasher.Dispose()
+        }
+    } finally {
+        $stream.Dispose()
+    }
+}
+
 if (-not $AndroidSdk) { throw 'ANDROID_SDK_ROOT is required' }
 if (-not $Gradle) {
     $Gradle = Split-Path -Parent (Split-Path -Parent (Get-Command gradle.bat -ErrorAction Stop).Source)
@@ -59,7 +74,7 @@ if ($LASTEXITCODE -ne 0) { throw 'apksigner sign failed' }
 & $apksigner verify --verbose --print-certs $signed
 if ($LASTEXITCODE -ne 0) { throw 'apksigner verify failed' }
 
-$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $signed).Hash
+$hash = Get-Sha256Hex $signed
 $size = (Get-Item -LiteralPath $signed).Length
 Write-Output $signed
 Write-Output "size=$size"
