@@ -1158,60 +1158,216 @@ export async function runChallengeActions(agent, role, options = {}) {
   };
 }
 
-function answerForStudyQuestion(questionId) {
-  // 游戏题库 ID 与 answer.json 下标固定相差 2，和旧版答题代码使用同一套题库。
-  const entry = ANSWER_BANK[Number(questionId) + 2];
-  return entry && Number(entry.value) > 0 ? Number(entry.value) : null;
+function normalizeQuestionText(value) {
+  return String(value || '')
+    .normalize('NFKC')
+    .replace(/[\s\p{P}\p{S}]+/gu, '')
+    .toLowerCase();
+}
+
+function questionSimilarity(left, right) {
+  const a = Array.from(left || '');
+  const b = Array.from(right || '');
+  if (!a.length || !b.length) return 0;
+  const row = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i += 1) {
+    let previous = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const current = row[j];
+      row[j] = Math.min(
+        row[j] + 1,
+        row[j - 1] + 1,
+        previous + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+      previous = current;
+    }
+  }
+  return 1 - row[b.length] / Math.max(a.length, b.length);
+}
+
+function answerForStudyQuestion(question) {
+  const text = normalizeQuestionText(typeof question === 'string' ? question : question?.question);
+  if (!text) return null;
+  const exact = ANSWER_BANK.find((entry) => normalizeQuestionText(entry?.name) === text);
+  if (exact) return Number(exact.value) > 0 ? Number(exact.value) : null;
+  const fuzzy = ANSWER_BANK.find((entry) => {
+    const name = normalizeQuestionText(entry?.name);
+    return name && (name.includes(text) || text.includes(name));
+  });
+  if (fuzzy) return Number(fuzzy.value) > 0 ? Number(fuzzy.value) : null;
+  let best = null;
+  let bestScore = 0;
+  for (const entry of ANSWER_BANK) {
+    const score = questionSimilarity(text, normalizeQuestionText(entry?.name));
+    if (score > bestScore) {
+      best = entry;
+      bestScore = score;
+    }
+  }
+  return bestScore >= 0.9 && Number(best?.value) > 0 ? Number(best.value) : null;
+}
+
+function waitForAgentPush(agent, command, timeoutMs = 15000) {
+  const expected = String(command || '').toLowerCase();
+  const previous = typeof agent.onPush === 'function' ? agent.onPush : null;
+  let timer = null;
+  let listener = null;
+  const promise = new Promise((resolve, reject) => {
+    const finish = (callback, value) => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      if (listener && agent.onPush === listener) agent.onPush = previous;
+      callback(value);
+    };
+    listener = (message) => {
+      try {
+        previous?.(message);
+      } catch {
+        // 其他监听器异常不能影响当前命令等待。
+      }
+      if (String(message?.cmd || '').toLowerCase() === expected) {
+        finish(resolve, message);
+      }
+    };
+    timer = setTimeout(() => {
+      finish(reject, new Error(`等待 ${command} 返回超时`));
+    }, timeoutMs);
+    agent.onPush = listener;
+  });
+  return promise;
+}
+
+function studyQuestionsFrom(payload) {
+  const body = payload?.body || payload || {};
+  const role = body.role || {};
+  const candidates = [
+    body.questionList,
+    body.questions,
+    body.study?.questionList,
+    body.study?.question,
+    body.study?.questions,
+    role.study?.questionList,
+    role.study?.question,
+    role.study?.questions,
+  ];
+  const list = candidates.find((item) => Array.isArray(item) && item.length);
+  if (!list) return [];
+  return list
+    .map((item) => {
+      const source = item?.question && typeof item.question === 'object' ? item.question : item || {};
+      return {
+        ...source,
+        id: source.id ?? source.questionId ?? item?.questionId ?? item?.id,
+        question: source.question ?? source.name ?? source.title ?? source.text ?? item?.question,
+        state: source.state ?? item?.state,
+      };
+    })
+    .filter((item) => item && item.id != null && item.question);
+}
+
+function studyIdFrom(payload, fallbackRole) {
+  const body = payload?.body || payload || {};
+  return body.id
+    || body.studyId
+    || body.studyid
+    || body.role?.study?.id
+    || body.study?.id
+    || fallbackRole?.study?.id;
+}
+
+function completedStudyToday(study) {
+  const beginTime = Number(study?.beginTime || 0) * 1000;
+  if (!beginTime || Number(study?.dailyMaxCorrectNum || 0) < 10) return false;
+  const played = new Date(beginTime);
+  const now = new Date();
+  return played.getFullYear() === now.getFullYear()
+    && played.getMonth() === now.getMonth()
+    && played.getDate() === now.getDate();
 }
 
 export async function runTriviaChallenge(agent, role) {
   let currentRole = role;
-  const study = currentRole?.study || {};
-  const taskStates = Object.values(study.taskComplete || {});
-  const needsPlay = taskStates.some((value) => value === 'not') || !taskStates.length;
+  // 10/10 和 claimed 可能是往期状态；只有 beginTime 是今天且 10/10 才算今天已完成。
+  const needsPlay = !completedStudyToday(currentRole?.study);
   let answered = 0;
+  let questionCount = 0;
+  let unknownAnswers = 0;
   let started = false;
+  let responseCommand = null;
 
   if (needsPlay) {
     await waitForCommandSlot(agent);
-    agent.sendNoWait('study_startgame', {});
+    const studyResponse = waitForAgentPush(agent, 'studyresp', 15000);
+    const startReply = agent.send('study_startgame', {}, 15000).catch((error) => ({ error }));
+    let payload = null;
+    try {
+      payload = await studyResponse;
+      responseCommand = 'studyresp';
+    } catch (pushError) {
+      const reply = await startReply;
+      if (reply?.error) throw pushError;
+      const code = reply?.code == null ? 0 : Number(reply.code);
+      if (code !== 0 || reply?.error) throw new Error(reply?.error || `开始答题失败 code=${code}`);
+      payload = reply;
+      responseCommand = reply?.cmd || 'study_startgameresp';
+    }
     started = true;
-    await sleep(900);
-    currentRole = await readRole(agent);
-    const studyId = currentRole.study?.id;
-    const questions = (currentRole.study?.question || []).filter((item) => item.state === 'init');
-    if (!studyId) throw new Error('没有获取到答题场次');
+    currentRole = payload?.body?.role || payload?.role || currentRole;
+    const studyId = studyIdFrom(payload, currentRole);
+    const questions = studyQuestionsFrom(payload);
+    questionCount = questions.length;
+    if (!studyId) throw new Error('开始答题后没有获取到答题场次');
+    if (!questions.length) {
+      const studyKeys = Object.keys(payload?.body?.role?.study || payload?.body?.study || payload?.body || {}).slice(0, 12);
+      throw new Error(`开始答题后没有解析到题目（${responseCommand}，字段：${studyKeys.join(', ') || '空'}）`);
+    }
     for (const question of questions) {
-      const answer = answerForStudyQuestion(question.id);
-      if (!answer) continue;
+      let answer = answerForStudyQuestion(question);
+      if (!answer) {
+        answer = 1;
+        unknownAnswers += 1;
+      }
       await waitForCommandSlot(agent);
       agent.sendNoWait('study_answer', { id: studyId, option: [answer], questionId: [question.id] });
       answered += 1;
-      await sleep(320);
+      await sleep(120);
     }
-    await sleep(1000);
+    await sleep(700);
     currentRole = await readRole(agent);
   }
 
-  let claimed = 0;
+  let claimAttempts = 0;
   for (let rewardId = 1; rewardId <= 10; rewardId += 1) {
     await waitForCommandSlot(agent);
     agent.sendNoWait('study_claimreward', { rewardId });
-    claimed += 1;
+    claimAttempts += 1;
     await sleep(120);
   }
   await sleep(500);
   currentRole = await readRole(agent);
   const correct = Number(currentRole.study?.maxCorrectNum || 0);
-  const completed = correct >= 10 || Object.values(currentRole.study?.taskComplete || {}).every((value) => value === 'claimed');
+  const dailyCorrect = Number(currentRole.study?.dailyMaxCorrectNum || 0);
+  const finalTaskStates = Object.values(currentRole.study?.taskComplete || {});
+  const allRewardsClaimed = finalTaskStates.length > 0 && finalTaskStates.every((value) => value === 'claimed');
+  const completed = needsPlay ? dailyCorrect >= 10 : (dailyCorrect >= 10 || allRewardsClaimed);
+  const unknownText = unknownAnswers ? `，${unknownAnswers} 题未匹配题库已按默认答案提交` : '';
   return {
     ok: completed,
     started,
     answered,
-    claimed,
+    claimed: claimAttempts,
+    unknownAnswers,
     correct,
-    dailyMaxCorrectNum: Number(currentRole.study?.dailyMaxCorrectNum || 0),
-    detail: completed ? `答题完成 ${correct}/10，已领取 ${claimed} 项奖励` : `答题完成 ${correct}/10`,
+    dailyMaxCorrectNum: dailyCorrect,
+    questionCount,
+    responseCommand,
+    skipped: !needsPlay,
+    detail: !needsPlay
+      ? `今天已经完成 ${dailyCorrect}/10，未重复消耗答题次数`
+      : completed
+        ? `收到并提交 ${answered}/${questionCount || answered} 题，今日最高 ${dailyCorrect}/10，已发送 ${claimAttempts} 个奖励领取请求${unknownText}`
+        : `收到并提交 ${answered}/${questionCount || answered} 题，今日最高 ${dailyCorrect}/10${unknownText}`,
     role: currentRole,
   };
 }
@@ -1621,34 +1777,46 @@ async function executeDailyTask(agent, task, quantity, options = {}) {
 }
 
 async function claimDailyTaskRewards(agent, role) {
-  let claimed = 0;
-  const complete = role?.dailyTask?.complete || {};
-  // 游戏返回的 complete 以完成条件编号为键，而 claimDailyPoint 要的是 DailyTaskConf 的任务 ID。
-  const taskIdByCondition = { 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8, 9: 9, 10: 10, 12: 9, 13: 8, 14: 10 };
-  const targets = { 1: 1, 2: 1, 3: 3, 4: 2, 5: 5, 6: 3, 7: 3, 8: 1, 9: 1, 10: 1, 12: 1, 13: 1, 14: 1 };
-  const conditions = Object.entries(complete)
-    .filter(([condition, value]) => value === -1 || Number(value) >= Number(targets[condition] || 1))
-    .map(([condition]) => Number(condition))
-    .filter((condition) => Number.isFinite(condition) && taskIdByCondition[condition])
-    .sort((left, right) => left - right);
-  for (const condition of conditions) {
-    const taskId = taskIdByCondition[condition];
+  let latestRole = role;
+  try {
+    latestRole = await readRole(agent);
+  } catch {
+    // 使用调用方刚读取到的角色快照继续领取。
+  }
+  const beforePoint = Number(latestRole?.dailyTask?.dailyPoint || 0);
+  let attempts = 0;
+  // 原版游戏固定检查 1-10 号任务点；未完成的任务会由服务器拒绝，不会产生消耗。
+  for (let taskId = 1; taskId <= 10; taskId += 1) {
     try {
       await sendNoReply(agent, 'task_claimdailypoint', { taskId }, 1200);
-      claimed += 1;
-    } catch {
+      attempts += 1;
+    } catch (error) {
+      if (error?.safetyStop) throw error;
       // 未达到领取条件时游戏会拒绝，这里只领取已满足条件的奖励。
     }
   }
   for (const command of ['task_claimdailyreward', 'task_claimweekreward']) {
     try {
-      await sendNoReply(agent, command, { rewardId: 0 }, 1800);
-      claimed += 1;
-    } catch {
+      await sendCommand(agent, command, { rewardId: 0 }, 5000);
+      attempts += 1;
+    } catch (error) {
+      if (error?.safetyStop) throw error;
       // 没有可领取的总奖励时继续，不影响已经完成的日常任务。
     }
   }
-  return claimed;
+  try {
+    latestRole = await readRole(agent);
+  } catch {
+    // 领取请求已经发送时，刷新失败不影响任务本身。
+  }
+  const afterPoint = Number(latestRole?.dailyTask?.dailyPoint || 0);
+  return {
+    attempts,
+    beforePoint,
+    afterPoint,
+    pointGain: Math.max(0, afterPoint - beforePoint),
+    role: latestRole,
+  };
 }
 
 export const BENEFIT_CLAIM_OPTIONS = Object.freeze([
@@ -1740,12 +1908,18 @@ export async function runBenefitClaims(agent, role, options = {}) {
   }
 
   if (settings.taskRewards) {
-    const claimed = await claimDailyTaskRewards(agent, role);
+    const claimResult = await claimDailyTaskRewards(agent, role);
+    role = claimResult.role || role;
+    const pointMessage = claimResult.pointGain
+      ? `，活跃积分 +${claimResult.pointGain}（${claimResult.beforePoint}→${claimResult.afterPoint}）`
+      : '';
     items.push({
       key: 'taskRewards',
       label: '任务奖励',
       ok: true,
-      message: claimed ? `已发送 ${claimed} 项领取请求` : '没有可领取的任务奖励',
+      message: claimResult.attempts
+        ? `已检查并领取单项、日活跃与周活跃奖励${pointMessage}`
+        : '没有可领取的任务奖励',
     });
   }
 
@@ -1775,10 +1949,11 @@ export async function runBenefitClaims(agent, role, options = {}) {
   }
 
   const failed = items.filter((item) => !item.ok);
+  const detail = items.length === 1 ? items[0].message : items.map((item) => `${item.label}：${item.message}`).join('；');
   return {
     ok: failed.length === 0,
     status: failed.length ? '部分完成' : '成功',
-    detail: failed.length ? `完成 ${items.length - failed.length} 项，失败 ${failed.length} 项` : `完成 ${items.length} 项目常与福利操作`,
+    detail: detail || '没有执行日常与福利操作',
     items,
     role,
   };
@@ -1852,21 +2027,27 @@ export async function runDailyPlan(agent, role, options = {}) {
     await sleep(180);
   }
 
-  const claimedRewards = options.claimRewards ? await claimDailyTaskRewards(agent, role) : 0;
   let nextRole = role;
   try {
     nextRole = await readRole(agent);
   } catch {
     // 任务命令已经完成时，即使刷新失败也保留本次逐项结果。
   }
+  const rewardClaim = options.claimRewards ? await claimDailyTaskRewards(agent, nextRole) : null;
+  if (rewardClaim?.role) nextRole = rewardClaim.role;
 
   const executed = items.filter((item) => item.ok && !item.skipped);
   const failed = items.filter((item) => !item.ok);
   const skipped = items.filter((item) => item.ok && item.skipped);
   const performed = executed.reduce((total, item) => total + Number(item.performed || 0), 0);
+  const rewardDetail = rewardClaim
+    ? rewardClaim.pointGain
+      ? `，活跃积分 +${rewardClaim.pointGain}（${rewardClaim.beforePoint}→${rewardClaim.afterPoint}）`
+      : '，已检查任务点奖励'
+    : '';
   const detail = failed.length
-    ? `完成 ${executed.length} 项，失败 ${failed.length} 项${claimedRewards ? `，领取奖励 ${claimedRewards} 项` : ''}`
-    : `完成 ${executed.length} 项，跳过 ${skipped.length} 项${performed ? `，执行 ${performed} 次` : ''}${claimedRewards ? `，领取奖励 ${claimedRewards} 项` : ''}`;
+    ? `完成 ${executed.length} 项，失败 ${failed.length} 项${rewardDetail}`
+    : `完成 ${executed.length} 项，跳过 ${skipped.length} 项${performed ? `，执行 ${performed} 次` : ''}${rewardDetail}`;
 
   return {
     ok: failed.length === 0,
@@ -1874,7 +2055,7 @@ export async function runDailyPlan(agent, role, options = {}) {
     detail,
     items,
     role: nextRole,
-    claimedRewards,
+    rewardClaim,
   };
 }
 

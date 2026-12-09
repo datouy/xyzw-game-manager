@@ -91,6 +91,8 @@ const TASK_GROUPS = TASK_GROUP_DEFS.map((group) => ({
 }));
 const TASK_PLANS_STORAGE_KEY = 'xyzwTaskPlansV1';
 const ACTIVE_TASK_PLAN_STORAGE_KEY = 'xyzwTaskPlanActiveV1';
+const TASK_SELECTION_STORAGE_KEY = 'xyzwTaskSelectionV1';
+const SELECTED_ACCOUNTS_STORAGE_KEY = 'xyzwTaskSelectedAccountsV1';
 const STANDARD_PLAN_REVISION_KEY = 'xyzwTaskStandardRevision';
 const STANDARD_PLAN_REVISION = 'separate-operations-v1';
 const STANDARD_PLAN_ID = '';
@@ -115,9 +117,15 @@ const mobileTaskTab = ref(
         ? 'club'
         : 'daily',
 );
-const selected = ref(accounts.value.map((account) => accountKey(account)));
+const selectedAccountKeys = loadSelectedAccountKeys();
+const selected = ref(
+  selectedAccountKeys == null
+    ? accounts.value.map((account) => accountKey(account))
+    : accounts.value.filter((account) => selectedAccountKeys.includes(accountKey(account))).map(accountKey),
+);
 const running = ref(false);
-const selectedTaskTypes = ref(hasTaskQuery ? requestedTasks : [...DEFAULT_TASK_TYPES]);
+const storedTaskSelection = hasTaskQuery ? null : loadTaskSelection();
+const selectedTaskTypes = ref(hasTaskQuery ? requestedTasks : (storedTaskSelection ?? [...DEFAULT_TASK_TYPES]));
 const results = reactive([]);
 const logs = ref([]);
 const dailyMode = ref('fill');
@@ -263,6 +271,26 @@ function loadTaskPlans() {
   }
 }
 
+function loadTaskSelection() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(TASK_SELECTION_STORAGE_KEY) || 'null');
+    if (!Array.isArray(stored)) return null;
+    const validTasks = new Set(allowedTasks);
+    return [...new Set(stored.filter((key) => validTasks.has(key)))];
+  } catch {
+    return null;
+  }
+}
+
+function loadSelectedAccountKeys() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(SELECTED_ACCOUNTS_STORAGE_KEY) || 'null');
+    return Array.isArray(stored) ? stored.map(String) : null;
+  } catch {
+    return null;
+  }
+}
+
 function createStandardTaskPlan() {
   return {
     id: STANDARD_PLAN_ID,
@@ -381,7 +409,16 @@ watch(activePlanId, (value) => {
 });
 
 const initialSavedPlan = savedTaskPlans.value.find((plan) => plan.id === activePlanId.value);
-if (initialSavedPlan) applyTaskPlan(initialSavedPlan);
+if (!hasTaskQuery && storedTaskSelection == null && initialSavedPlan) applyTaskPlan(initialSavedPlan);
+
+watch(selectedTaskTypes, (value) => {
+  const validTasks = new Set(allowedTasks);
+  localStorage.setItem(TASK_SELECTION_STORAGE_KEY, JSON.stringify(value.filter((key) => validTasks.has(key))));
+}, { deep: true });
+
+watch(selected, (value) => {
+  localStorage.setItem(SELECTED_ACCOUNTS_STORAGE_KEY, JSON.stringify([...new Set(value)]));
+}, { deep: true });
 
 function accountKey(account) {
   return account.id || account.name;
@@ -860,7 +897,7 @@ async function executeDailyAction(account, agent, role, task) {
     selectedIds: [task.action],
     mode: dailyMode.value,
     counts: { ...dailyCounts },
-    claimRewards: false,
+    claimRewards: true,
     blackMarket: blackMarketConfig,
   });
 
