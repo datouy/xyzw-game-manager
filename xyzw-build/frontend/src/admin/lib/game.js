@@ -1,5 +1,5 @@
 import { Agent, CLIENT_VERSION, normalizeToken } from '../../../../xyzw-proto.js';
-import ANSWER_BANK from '../../../../answer.json' assert { type: 'json' };
+import ANSWER_BANK from '../../../../answer.json' with { type: 'json' };
 import { accountIdentity } from '../../../../../account-identity.js';
 import { STANDALONE_MOBILE } from '../../lib/buildMode.js';
 
@@ -14,6 +14,25 @@ export class AccountSafetyStopError extends Error {
     this.name = 'AccountSafetyStopError';
     this.safetyStop = true;
   }
+}
+
+export class TaskConnectionRecovery extends Error {
+  constructor(message, details = {}) {
+    super(message);
+    this.name = 'TaskConnectionRecovery';
+    Object.assign(this, details);
+    this.reconnectRecommended = true;
+  }
+}
+
+export function isConnectionFailure(error, agent = null) {
+  if (error?.reconnectRecommended) return true;
+  if (error?.safetyStop || error?.connectionBusy) return false;
+  if (agent && agent.connected === false) return true;
+  const text = typeof error === 'string'
+    ? error
+    : String(error?.message || error?.error || '');
+  return /WebSocket\s*(?:未连接|连接错误|连接超时|被关闭)|连接已关闭|请求超时|WS\s*断开|网络不通|主动关闭|socket\s*(?:closed|is not open)|ECONN(?:RESET|REFUSED|ABORTED)/i.test(text);
 }
 
 function lockOwner() {
@@ -402,7 +421,15 @@ function pickArenaTargetId(targets, selfRoleId) {
   return candidate?.roleId || candidate?.id || targets?.targetId || targets?.roleId || null;
 }
 
-export async function runArena(agent, count = 1) {
+export function normalizeArenaCount(value, fallback = 3) {
+  if (value == null || value === '') return fallback;
+  const number = Math.floor(Number(value));
+  if (!Number.isFinite(number)) return fallback;
+  return Math.max(1, Math.min(99, number));
+}
+
+export async function runArena(agent, count = 3) {
+  count = normalizeArenaCount(count);
   const hour = new Date().getHours();
   if (hour < 6 || hour >= 22) {
     throw new Error('竞技场仅在 06:00–22:00 开放，当前时段无法挑战');
@@ -419,18 +446,33 @@ export async function runArena(agent, count = 1) {
       completed += 1;
     } catch (error) {
       const latest = await readRole(agent).catch(() => null);
-      if (Number(latest?.dailyTask?.complete?.[13] || 0) > 0 || Number(latest?.dailyTask?.complete?.['13'] || 0) > 0) completed += 1;
+      if (getArenaDailyCount(latest, 3) > 0) completed += 1;
       else throw error;
     }
   }
   return completed;
 }
 
-export async function runTower(agent, role, limit = 50) {
+export function getArenaDailyCount(role, target = 3) {
+  const raw = role?.dailyTask?.complete?.[13] ?? role?.dailyTask?.complete?.['13'];
+  if (raw === -1 || raw === '-1') return Math.max(0, Number(target) || 3);
+  const value = Number(raw);
+  return Number.isFinite(value) ? Math.max(0, value) : 0;
+}
+
+export function arenaRemainingToGoal(role, goal = 3) {
+  const normalizedGoal = normalizeArenaCount(goal);
+  const current = getArenaDailyCount(role, Math.min(3, normalizedGoal));
+  return { current, goal: normalizedGoal, remaining: Math.max(0, normalizedGoal - current) };
+}
+
+export async function runTower(agent, role, limit = 300) {
+  const safeLimit = Math.max(1, Math.min(500, Math.floor(Number(limit) || 300)));
   let currentRole = role;
   let energy = Number(currentRole?.tower?.energy || 0);
   let climbed = 0;
-  while (energy > 0 && climbed < limit) {
+  let noProgress = 0;
+  while (energy > 0 && climbed < safeLimit) {
     const towerId = Number(currentRole?.tower?.id || 0);
     const rewardId = Math.floor(Math.max(0, towerId - 1) / 10) + 1;
     if (towerId > 0 && towerId % 10 === 0 && !currentRole?.tower?.reward?.[rewardId]) {
@@ -443,17 +485,53 @@ export async function runTower(agent, role, limit = 50) {
       if (energy <= 0) break;
       await sleep(1200);
     }
-    const body = await sendCommand(agent, 'fight_starttower', {}, 15000);
-    climbed += 1;
-    if (body?.role) {
+
+    const beforeEnergy = energy;
+    const beforeTowerId = Number(currentRole?.tower?.id || 0);
+    let fightError = null;
+    let body = null;
+    try {
+      body = await sendCommand(agent, 'fight_starttower', {}, 15000);
+    } catch (error) {
+      if (error?.safetyStop) throw error;
+      if (isConnectionFailure(error, agent)) throw error;
+      fightError = error;
+    }
+
+    await sleep(900);
+    let roleRefreshed = false;
+    if (body?.role?.tower) {
       currentRole = {
         ...currentRole,
         ...body.role,
         tower: { ...(currentRole?.tower || {}), ...(body.role.tower || {}) },
       };
-      energy = Number(currentRole?.tower?.energy || 0);
+      roleRefreshed = true;
     } else {
-      energy = Math.max(0, energy - 1);
+      try {
+        currentRole = await readRole(agent);
+        roleRefreshed = true;
+      } catch (error) {
+        if (error?.safetyStop) throw error;
+        if (isConnectionFailure(error, agent)) throw error;
+        if (fightError) throw fightError;
+      }
+    }
+    if (!roleRefreshed) {
+      currentRole = {
+        ...currentRole,
+        tower: { ...(currentRole?.tower || {}), energy: Math.max(0, beforeEnergy - 1) },
+      };
+    }
+    energy = Math.max(0, Number(currentRole?.tower?.energy ?? (fightError ? beforeEnergy : beforeEnergy - 1)));
+
+    const progressed = !fightError || energy < beforeEnergy || Number(currentRole?.tower?.id || 0) !== beforeTowerId;
+    if (progressed) {
+      climbed += 1;
+      noProgress = 0;
+    } else {
+      noProgress += 1;
+      if (noProgress >= 3) throw new Error(`咸将塔连续 3 次没有推进，剩余 ${energy} 次体力`);
     }
     await sleep(1200);
   }
@@ -484,15 +562,19 @@ export async function getEvotowerState(agent) {
     return {
       available: Boolean(evoTower),
       evoTower: evoTower || null,
+      raw: body,
       energy: Math.max(0, Number(evoTower?.energy || 0)),
       towerId: Number(evoTower?.towerId ?? evoTower?.clientTowerId ?? 0),
     };
   } catch (error) {
+    if (error?.safetyStop) throw error;
+    if (isConnectionFailure(error, agent)) throw error;
     return { available: false, evoTower: null, energy: 0, towerId: 0, error: error.message };
   }
 }
 
-export async function runEvotower(agent, limit = 50) {
+export async function runEvotower(agent, limit = 100) {
+  const safeLimit = Math.max(1, Math.min(300, Math.floor(Number(limit) || 100)));
   let snapshot = await getEvotowerState(agent);
   if (!snapshot.available) {
     return {
@@ -517,12 +599,14 @@ export async function runEvotower(agent, limit = 50) {
   }
 
   let climbed = 0;
-  while (energy > 0 && climbed < limit) {
+  let noProgress = 0;
+  while (energy > 0 && climbed < safeLimit) {
     snapshot = await claimEvotowerRewardIfNeeded(agent, snapshot);
     energy = snapshot.available ? snapshot.energy : energy;
     if (!energy) break;
     const before = energy;
-    let completed = false;
+    const beforeTowerId = Number(snapshot.towerId || 0);
+    let fightError = null;
     try {
       await sendCommand(agent, 'evotower_readyfight', {}, 12000);
       await sendCommand(agent, 'evotower_fight', {
@@ -531,32 +615,35 @@ export async function runEvotower(agent, limit = 50) {
         isSkip: false,
         isAuto: false,
       }, 20000);
-      completed = true;
     } catch (error) {
-      await sleep(650);
-      const next = await getEvotowerState(agent);
-      if (next.available && next.energy < before) {
-        completed = true;
-        snapshot = next;
-        energy = next.energy;
-      } else {
+      if (error?.safetyStop) throw error;
+      if (isConnectionFailure(error, agent)) throw error;
+      fightError = error;
+    }
+
+    await sleep(1000);
+    snapshot = await getEvotowerState(agent);
+    energy = snapshot.available ? snapshot.energy : Math.max(0, fightError ? before : before - 1);
+    const progressed = !fightError || energy < before || Number(snapshot.towerId || 0) !== beforeTowerId;
+    if (progressed) {
+      climbed += 1;
+      noProgress = 0;
+    } else {
+      noProgress += 1;
+      if (noProgress >= 3) {
         return {
           ok: false,
           skipped: false,
           available: true,
           climbed,
           energy,
-          message: error.message,
+          message: `连续 3 次没有推进，剩余 ${energy} 次体力${fightError ? `：${fightError.message}` : ''}`,
         };
       }
     }
-
-    if (completed) climbed += 1;
-    await sleep(1000);
-    snapshot = await getEvotowerState(agent);
-    energy = snapshot.available ? snapshot.energy : Math.max(0, before - 1);
   }
 
+  const limitReached = energy > 0 && climbed >= safeLimit;
   return {
     ok: true,
     skipped: false,
@@ -564,7 +651,10 @@ export async function runEvotower(agent, limit = 50) {
     climbed,
     energy,
     towerId: snapshot.towerId,
-    message: `怪异咸将塔完成 ${climbed} 次，剩余体力 ${energy}`,
+    limitReached,
+    message: limitReached
+      ? `怪异咸将塔达到 ${safeLimit} 次安全上限，剩余体力 ${energy}`
+      : `怪异咸将塔完成 ${climbed} 次，剩余体力 ${energy}`,
   };
 }
 
@@ -630,8 +720,10 @@ export const MONTHLY_ACTIVITY_OPTIONS = Object.freeze([
 const NORMAL_CAPTURE_TYPE = 1;
 const MONTHLY_CAPTURE_BATCH_SIZE = 10;
 const MONTHLY_CAPTURE_PACE_MS = 1200;
-const MONTHLY_ARENA_PACE_MS = 3200;
+const MONTHLY_ARENA_PACE_MS = 1800;
 const MONTHLY_ARENA_MAX_BATTLES = 300;
+const MONTHLY_CAPTURE_SESSION_BATCHES = 16;
+const MONTHLY_ARENA_SESSION_BATTLES = 36;
 
 export function createDefaultMonthlyActivityOptions() {
   return Object.fromEntries(MONTHLY_ACTIVITY_OPTIONS.map((item) => [item.key, true]));
@@ -658,10 +750,18 @@ export async function loadMonthlyActivity(agent) {
   return normalizeMonthlyActivityProgress(response);
 }
 
-async function fillMonthlyNormalCapture(agent, initial, onProgress) {
+function monthlyConnectionRecovery(message, cause, details = {}) {
+  const recovery = new TaskConnectionRecovery(message, details);
+  recovery.cause = cause;
+  return recovery;
+}
+
+async function fillMonthlyNormalCapture(agent, initial, onProgress, options = {}) {
   const target = MONTHLY_ACTIVITY_TARGETS.normalCapture;
+  const sessionBatchLimit = Math.max(1, Number(options.sessionBatchLimit || MONTHLY_CAPTURE_SESSION_BATCHES));
   let current = initial;
   let performed = 0;
+  let batches = 0;
   if (current >= target) return { ok: true, current, target, performed, message: `普通捕获已满 ${current}/${target}` };
 
   while (current < target) {
@@ -675,6 +775,13 @@ async function fillMonthlyNormalCapture(agent, initial, onProgress) {
       }, 15000);
     } catch (error) {
       if (error?.safetyStop) throw error;
+      if (isConnectionFailure(error, agent)) {
+        throw monthlyConnectionRecovery(
+          `普通捕获已确认 ${current}/${target}，连接中断，切换新连接后继续`,
+          error,
+          { current, target, performed },
+        );
+      }
       return {
         ok: false,
         current,
@@ -691,6 +798,13 @@ async function fillMonthlyNormalCapture(agent, initial, onProgress) {
       latest = await loadMonthlyActivity(agent);
     } catch (error) {
       if (error?.safetyStop) throw error;
+      if (isConnectionFailure(error, agent)) {
+        throw monthlyConnectionRecovery(
+          `普通捕获已确认 ${current}/${target}，刷新进度时连接中断，切换新连接后继续`,
+          error,
+          { current, target, performed },
+        );
+      }
       return {
         ok: false,
         current,
@@ -709,14 +823,23 @@ async function fillMonthlyNormalCapture(agent, initial, onProgress) {
       };
     }
     current = latest.normalCapture;
+    batches += 1;
     onProgress?.({ key: 'normalCapture', current, target, performed });
+    if (current < target && batches >= sessionBatchLimit) {
+      throw monthlyConnectionRecovery(
+        `普通捕获已推进到 ${current}/${target}，主动切换新连接继续`,
+        null,
+        { current, target, performed, sessionRotation: true },
+      );
+    }
   }
 
   return { ok: true, current, target, performed, message: `普通捕获已补全 ${current}/${target}` };
 }
 
-async function fillMonthlyArena(agent, initial, onProgress) {
+async function fillMonthlyArena(agent, initial, onProgress, options = {}) {
   const target = MONTHLY_ACTIVITY_TARGETS.arena;
+  const sessionBattleLimit = Math.max(1, Number(options.sessionBattleLimit || MONTHLY_ARENA_SESSION_BATTLES));
   let current = initial;
   let battles = 0;
   if (current >= target) return { ok: true, current, target, battles, message: `咸神争霸已满 ${current}/${target}` };
@@ -733,10 +856,16 @@ async function fillMonthlyArena(agent, initial, onProgress) {
   }
 
   const { battleVersion, selfRoleId } = await prepareArenaBattle(agent);
+  if (isConnectionFailure(null, agent)) {
+    throw monthlyConnectionRecovery('读取竞技场状态时连接中断，切换新连接后继续', null, { current, target, battles });
+  }
   try {
     await sendCommand(agent, 'arena_startarea', battleVersion ? { battleVersion } : {}, 10000);
   } catch (error) {
     if (error?.safetyStop) throw error;
+    if (isConnectionFailure(error, agent)) {
+      throw monthlyConnectionRecovery('开始咸神争霸时连接中断，切换新连接后继续', error, { current, target, battles });
+    }
     return {
       ok: false,
       current,
@@ -760,6 +889,9 @@ async function fillMonthlyArena(agent, initial, onProgress) {
       targetId = pickArenaTargetId(targets, selfRoleId);
     } catch (error) {
       if (error?.safetyStop) throw error;
+      if (isConnectionFailure(error, agent)) {
+        throw monthlyConnectionRecovery('获取竞技场目标时连接中断，切换新连接后继续', error, { current, target, battles });
+      }
       stopReason = `获取竞技场目标失败：${error.message}`;
       break;
     }
@@ -776,6 +908,9 @@ async function fillMonthlyArena(agent, initial, onProgress) {
       }, 20000);
     } catch (error) {
       if (error?.safetyStop) throw error;
+      if (isConnectionFailure(error, agent)) {
+        throw monthlyConnectionRecovery('竞技场战斗后连接中断，切换新连接并核对真实积分', error, { current, target, battles });
+      }
       fightError = error;
     }
     battles += 1;
@@ -786,6 +921,9 @@ async function fillMonthlyArena(agent, initial, onProgress) {
       latest = await loadMonthlyActivity(agent);
     } catch (error) {
       if (error?.safetyStop) throw error;
+      if (isConnectionFailure(error, agent)) {
+        throw monthlyConnectionRecovery('战斗后刷新月度积分时连接中断，切换新连接后继续', error, { current, target, battles });
+      }
       stopReason = `战斗后刷新月度积分失败：${error.message}`;
       break;
     }
@@ -796,6 +934,9 @@ async function fillMonthlyArena(agent, initial, onProgress) {
         latest = await loadMonthlyActivity(agent);
       } catch (error) {
         if (error?.safetyStop) throw error;
+        if (isConnectionFailure(error, agent)) {
+          throw monthlyConnectionRecovery('再次刷新月度积分时连接中断，切换新连接后继续', error, { current, target, battles });
+        }
         stopReason = `战斗后刷新月度积分失败：${error.message}`;
         break;
       }
@@ -809,6 +950,13 @@ async function fillMonthlyArena(agent, initial, onProgress) {
 
     current = latest.arena;
     onProgress?.({ key: 'arena', current, target, battles });
+    if (current < target && battles >= sessionBattleLimit) {
+      throw monthlyConnectionRecovery(
+        `咸神争霸已推进到 ${current}/${target}，主动切换新连接继续`,
+        null,
+        { current, target, battles, sessionRotation: true },
+      );
+    }
   }
 
   if (current >= target) {
@@ -831,17 +979,30 @@ export async function runMonthlyActivityFill(agent, role, options = {}) {
   const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
   if (!settings.normalCapture && !settings.arena) throw new Error('请至少选择一个月度活动');
 
-  let progress = await loadMonthlyActivity(agent);
+  let progress;
+  try {
+    progress = await loadMonthlyActivity(agent);
+  } catch (error) {
+    if (error?.safetyStop) throw error;
+    if (isConnectionFailure(error, agent)) {
+      throw monthlyConnectionRecovery('读取月度活动进度时连接中断，切换新连接后继续', error);
+    }
+    throw error;
+  }
   const items = [];
 
   if (settings.normalCapture) {
-    const result = await fillMonthlyNormalCapture(agent, progress.normalCapture, onProgress);
+    const result = await fillMonthlyNormalCapture(agent, progress.normalCapture, onProgress, {
+      sessionBatchLimit: options.sessionCaptureBatches,
+    });
     progress = { ...progress, normalCapture: result.current };
     items.push({ key: 'normalCapture', label: '捕获达标', ok: result.ok, message: result.message, ...result });
   }
 
   if (settings.arena) {
-    const result = await fillMonthlyArena(agent, progress.arena, onProgress);
+    const result = await fillMonthlyArena(agent, progress.arena, onProgress, {
+      sessionBattleLimit: options.sessionArenaBattles,
+    });
     progress = { ...progress, arena: result.current };
     items.push({ key: 'arena', label: '咸神争霸', ok: result.ok, message: result.message, ...result });
   }
@@ -935,11 +1096,437 @@ export async function runGenieDaily(agent, role, options = {}) {
   return { claimedTickets, swept, failed, skipped };
 }
 
+function keyedValues(value) {
+  if (Array.isArray(value)) return value.map((item, index) => ({ key: item?.activityId ?? item?.id ?? index, item }));
+  if (!value || typeof value !== 'object') return [];
+  return Object.entries(value).map(([key, item]) => ({ key, item }));
+}
+
+function activityGoodsList(entry) {
+  const data = entry?.data && typeof entry.data === 'object' ? entry.data : entry;
+  const value = data?.goodsList ?? data?.goods ?? data?.storeGoodsList ?? entry?.goodsList;
+  return keyedValues(value).map(({ item }, goodsIndex) => ({ ...item, goodsIndex }));
+}
+
+function activityStoreInfo(myStoreInfo, activityId) {
+  if (Array.isArray(myStoreInfo)) {
+    return myStoreInfo.find((item) => Number(item?.activityId ?? item?.id) === Number(activityId)) || null;
+  }
+  return myStoreInfo?.[activityId] ?? myStoreInfo?.[String(activityId)] ?? null;
+}
+
+function storeProgressValue(value, index) {
+  if (Array.isArray(value)) return value[index];
+  if (value && typeof value === 'object') return value[index] ?? value[String(index)];
+  return undefined;
+}
+
+function freeGoodsHandled(storeInfo, item) {
+  const completed = storeProgressValue(storeInfo?.complete, item.goodsIndex)
+    ?? storeProgressValue(storeInfo?.claimed, item.goodsIndex)
+    ?? storeProgressValue(storeInfo?.buyNum, item.goodsIndex)
+    ?? storeProgressValue(storeInfo?.buyCount, item.goodsIndex);
+  if (completed === true || completed === 'true' || completed === 'claimed') return true;
+  const number = Number(completed);
+  return Number.isFinite(number) && number !== 0;
+}
+
+export async function loadWeeklyActivitySnapshot(agent) {
+  const response = await sendCommand(agent, 'activity_get', {}, 10000);
+  const root = response?.activity ?? response?.body?.activity ?? response?.data?.activity ?? {};
+  const myStoreInfo = response?.myStoreInfo ?? response?.body?.myStoreInfo ?? response?.data?.myStoreInfo ?? {};
+  const activities = keyedValues(root).map(({ key, item }) => {
+    const data = item?.data && typeof item.data === 'object' ? item.data : item || {};
+    const activityId = Number(item?.activityId ?? item?.id ?? data?.activityId ?? data?.id ?? key);
+    const activityName = item?.name ?? item?.title ?? data?.name ?? data?.title ?? `活动 ${activityId}`;
+    const goods = activityGoodsList(item);
+    const storeInfo = activityStoreInfo(myStoreInfo, activityId);
+    return { activityId, activityName, goods, storeInfo };
+  }).filter((item) => Number.isFinite(item.activityId));
+
+  const freeGoods = activities.flatMap((activity) => activity.goods
+    .filter((goods) => Number(goods?.price) === 0)
+    .map((goods) => ({
+      ...goods,
+      activityId: activity.activityId,
+      activityName: activity.activityName,
+      handled: freeGoodsHandled(activity.storeInfo, goods),
+    })));
+  return { activities, freeGoods, loadedAt: new Date().toISOString() };
+}
+
+export async function runWeeklyFreeGoods(agent) {
+  let snapshot = await loadWeeklyActivitySnapshot(agent);
+  const pending = snapshot.freeGoods.filter((goods) => !goods.handled);
+  if (!snapshot.freeGoods.length) {
+    return { ok: true, skipped: true, claimed: [], snapshot, message: '当前周活动没有零价格商品' };
+  }
+  if (!pending.length) {
+    return { ok: true, skipped: true, claimed: [], snapshot, message: '本周零价格商品已经全部领取' };
+  }
+
+  const claimed = [];
+  const failures = [];
+  for (const goods of pending) {
+    try {
+      await sendCommand(agent, 'activity_buystoregoods', {
+        activityId: goods.activityId,
+        goodsIndex: goods.goodsIndex,
+        buyNum: 1,
+      }, 12000);
+      claimed.push(goods);
+      await sleep(350);
+    } catch (error) {
+      if (error?.safetyStop) throw error;
+      failures.push(`${goods.activityName} 商品 ${goods.goodsIndex + 1}：${error.message}`);
+    }
+  }
+
+  await sleep(500);
+  let refreshed = false;
+  try {
+    snapshot = await loadWeeklyActivitySnapshot(agent);
+    refreshed = true;
+  } catch {}
+  if (refreshed) {
+    const handled = new Set(snapshot.freeGoods.filter((goods) => goods.handled)
+      .map((goods) => `${goods.activityId}:${goods.goodsIndex}`));
+    for (const goods of claimed) {
+      if (!handled.has(`${goods.activityId}:${goods.goodsIndex}`)) {
+        failures.push(`${goods.activityName} 免费物品 ${goods.goodsIndex + 1} 领取后状态未更新`);
+      }
+    }
+  }
+  const claimedText = claimed.length
+    ? claimed.map((goods) => `${goods.activityName}免费物品 ${goods.goodsIndex + 1}`).join('、')
+    : '没有领取成功';
+  return {
+    ok: failures.length === 0,
+    skipped: false,
+    claimed,
+    failures,
+    snapshot,
+    message: `${claimedText}${failures.length ? `；失败 ${failures.length} 项` : ''}`,
+  };
+}
+
+const LEGION_PEARL_GOODS_ID = 6;
+const LEGION_PEARL_GOODS_NAME = '宝珠碎片';
+
+function legionStoreGoodsList(response) {
+  const value = response?.goodsList ?? response?.storeGoodsList ?? response?.goods ?? response?.list ?? [];
+  return keyedValues(value).map(({ key, item }) => ({
+    ...(item || {}),
+    id: Number(item?.id ?? item?.goodsId ?? key),
+  }));
+}
+
+function legionPearlBought(goods) {
+  const bought = Number(goods?.buyNum ?? goods?.buyQuantity ?? goods?.buyCount ?? goods?.purchaseNum ?? 0);
+  if (bought > 0) return true;
+  const limit = Number(goods?.limit ?? goods?.limitNum ?? goods?.maxNum ?? 1);
+  const soldOut = goods?.soldOut === true || goods?.complete === true;
+  return soldOut && limit > 0;
+}
+
+export async function loadLegionPearlState(agent) {
+  const response = await sendCommand(agent, 'legion_storegoodslist', {}, 12000);
+  const goods = legionStoreGoodsList(response).find((item) => Number(item.id) === LEGION_PEARL_GOODS_ID) || null;
+  return {
+    available: Boolean(goods),
+    goods,
+    bought: Boolean(goods && legionPearlBought(goods)),
+    loadedAt: new Date().toISOString(),
+  };
+}
+
+export async function runWeeklyLegionPearl(agent) {
+  let snapshot = await loadLegionPearlState(agent);
+  if (!snapshot.available) {
+    return { ok: true, skipped: true, snapshot, message: '俱乐部商店没有找到商品 6 宝珠碎片' };
+  }
+  if (snapshot.bought) {
+    return { ok: true, skipped: true, snapshot, message: '本周俱乐部宝珠碎片已经购买' };
+  }
+  try {
+    await sendCommand(agent, 'legion_storebuygoods', { id: LEGION_PEARL_GOODS_ID, num: 1 }, 12000);
+  } catch (error) {
+    if (error?.safetyStop) throw error;
+    if (/已购买|上限|次数|售罄|already|limit/i.test(String(error.message || ''))) {
+      return { ok: true, skipped: true, snapshot, message: '本周俱乐部宝珠碎片已经购买' };
+    }
+    throw error;
+  }
+  await sleep(500);
+  let refreshed = false;
+  try {
+    snapshot = await loadLegionPearlState(agent);
+    refreshed = true;
+  } catch {}
+  return {
+    ok: !refreshed || snapshot.bought,
+    skipped: false,
+    snapshot,
+    message: refreshed && !snapshot.bought
+      ? `已发送${LEGION_PEARL_GOODS_NAME}购买请求，但刷新后未确认限购状态`
+      : `已购买${LEGION_PEARL_GOODS_NAME} 1 个（商品 ${LEGION_PEARL_GOODS_ID}）`,
+  };
+}
+
+function mergeItemsFromState(state) {
+  const candidates = [
+    state?.grid,
+    state?.gridList,
+    state?.itemList,
+    state?.items,
+    state?.merges,
+    state?.boxList,
+    state?.board,
+  ];
+  const sourceList = candidates.find((item) => item && (Array.isArray(item) || typeof item === 'object')) || [];
+  const entries = keyedValues(sourceList);
+  return entries.map(({ key, item: entry }, index) => {
+    const source = entry?.item && typeof entry.item === 'object' ? entry.item : entry || {};
+    return {
+      ...source,
+      pos: Number(entry?.pos ?? entry?.position ?? entry?.index ?? source?.pos ?? key ?? index),
+      itemId: Number(source?.itemId ?? source?.goodsId ?? source?.id ?? 0),
+      gridItemId: Number(source?.gridItemId ?? source?.gridId ?? source?.mergeItemId ?? 0),
+      level: Number(source?.level ?? source?.lv ?? 1),
+    };
+  });
+}
+
+function taskNodesFromState(state) {
+  const found = [];
+  const seen = new Set();
+  function walk(node, depth) {
+    if (!node || typeof node !== 'object' || depth > 5 || found.length >= 80) return;
+    for (const [key, value] of Object.entries(node)) {
+      if (value && typeof value === 'object' && /task|progress|mission/i.test(key)) {
+        for (const { item } of keyedValues(value)) {
+          if (!item || typeof item !== 'object' || seen.has(item)) continue;
+          seen.add(item);
+          const taskId = Number(item.taskId ?? item.id ?? item.missionId ?? 0);
+          if (taskId > 0) found.push({ ...item, taskId });
+        }
+      }
+      if (value && typeof value === 'object') walk(value, depth + 1);
+    }
+  }
+  walk(state, 0);
+  return found;
+}
+
+function completedUnclaimedTaskIds(state) {
+  return taskNodesFromState(state).filter((task) => {
+    const stateText = String(task.state ?? task.status ?? '').toLowerCase();
+    if (/claimed|received|已领取/.test(stateText)) return false;
+    const complete = task.complete ?? task.finished ?? task.received;
+    if (complete === true || complete === -1 || complete === '-1') return true;
+    const progress = Number(task.progress ?? task.current ?? task.num ?? 0);
+    const target = Number(task.target ?? task.max ?? task.total ?? 1);
+    return target > 0 && progress >= target;
+  }).map((task) => task.taskId);
+}
+
+async function claimEvotowerLegionKeys(agent, state, failures) {
+  const parsed = [...new Set(completedUnclaimedTaskIds(state))].filter((id) => id >= 4 && id <= 9);
+  const taskIds = parsed.length ? parsed : [4, 5, 6, 7, 8, 9];
+  const claimed = [];
+  for (const taskId of taskIds) {
+    try {
+      await sendCommand(agent, 'evotower_claimlegiontask', { taskId }, 12000);
+      claimed.push(taskId);
+      await sleep(250);
+    } catch (error) {
+      if (error?.safetyStop) throw error;
+      if (!/未完成|未达成|已领取|不存在|没有|不可领取|not/i.test(String(error.message || ''))) {
+        failures.push(`俱乐部任务 ${taskId}：${error.message}`);
+      }
+    }
+  }
+  return claimed;
+}
+
+async function claimEvotowerFreeEnergy(agent) {
+  try {
+    await sendCommand(agent, 'mergebox_claimfreeenergy', { actType: 5 }, 12000);
+    return { claimed: true, message: '已领取怪异塔免费钥匙' };
+  } catch (error) {
+    if (error?.safetyStop) throw error;
+    if (/未到|暂无可|冷却|已领取|上限|not/i.test(String(error.message || ''))) {
+      return { claimed: false, message: '免费钥匙尚未到领取时间或已经领取' };
+    }
+    throw error;
+  }
+}
+
+async function loadMergeState(agent) {
+  return sendCommand(agent, 'mergebox_getinfo', { actType: 5 }, 12000);
+}
+
+async function useEvotowerKeys(agent, failures) {
+  let used = 0;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    let state;
+    try {
+      state = await loadMergeState(agent);
+    } catch (error) {
+      if (error?.safetyStop) throw error;
+      throw error;
+    }
+    const key = mergeItemsFromState(state).find((item) => item.itemId === 37001 && item.pos >= 0);
+    if (!key) break;
+    try {
+      await sendCommand(agent, 'mergebox_useboxitem', { pos: key.pos, actType: 5 }, 12000);
+      used += 1;
+      await sleep(250);
+    } catch (error) {
+      if (error?.safetyStop) throw error;
+      failures.push(`使用免费钥匙：${error.message}`);
+      break;
+    }
+  }
+  return used;
+}
+
+async function mergeEvotowerItems(agent, failures) {
+  let autoMerged = 0;
+  try {
+    await sendCommand(agent, 'mergebox_automergeitem', { actType: 5 }, 12000);
+    autoMerged = 1;
+    await sleep(350);
+  } catch (error) {
+    if (error?.safetyStop) throw error;
+    if (!/未解锁|没有可|无可合成|not/i.test(String(error.message || ''))) failures.push(`自动合成：${error.message}`);
+  }
+
+  let manualMerged = 0;
+  for (let round = 0; round < 80; round += 1) {
+    const items = mergeItemsFromState(await loadMergeState(agent))
+      .filter((item) => item.pos >= 0 && item.gridItemId > 0 && item.itemId !== 37001);
+    const pairs = new Map();
+    let pair = null;
+    for (const item of items) {
+      const pairKey = `${item.gridItemId}:${item.level}`;
+      const first = pairs.get(pairKey);
+      if (first) {
+        pair = [first, item];
+        break;
+      }
+      pairs.set(pairKey, item);
+    }
+    if (!pair) break;
+    try {
+      await sendCommand(agent, 'mergebox_mergeitem', {
+        actType: 5,
+        sourcePos: pair[0].pos,
+        targetPos: pair[1].pos,
+      }, 12000);
+      manualMerged += 1;
+      await sleep(220);
+    } catch (error) {
+      if (error?.safetyStop) throw error;
+      failures.push(`手动合成：${error.message}`);
+      break;
+    }
+  }
+  return { autoMerged, manualMerged };
+}
+
+async function claimMergeProgressRewards(agent, state, failures) {
+  const parsedTaskIds = [...new Set(completedUnclaimedTaskIds(state))].filter((id) => id > 0 && id <= 30);
+  const taskIds = parsedTaskIds.length ? parsedTaskIds : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  let mergeClaims = 0;
+  for (const taskId of taskIds) {
+    try {
+      await sendCommand(agent, 'mergebox_claimmergeprogress', { actType: 5, taskId }, 10000);
+      mergeClaims += 1;
+      await sleep(180);
+    } catch (error) {
+      if (error?.safetyStop) throw error;
+      if (!/未完成|未达成|已领取|不存在|没有|不可领取|not/i.test(String(error.message || ''))) {
+        failures.push(`合成任务 ${taskId}：${error.message}`);
+      }
+    }
+  }
+
+  let costClaimed = false;
+  try {
+    await sendCommand(agent, 'mergebox_claimcostprogress', { actType: 5 }, 10000);
+    costClaimed = true;
+  } catch (error) {
+    if (error?.safetyStop) throw error;
+    if (!/未完成|未达成|已领取|不存在|没有|不可领取|not/i.test(String(error.message || ''))) {
+      failures.push(`合成消耗奖励：${error.message}`);
+    }
+  }
+  return { mergeClaims, costClaimed };
+}
+
+export async function runEvotowerKeyRoutine(agent) {
+  const tower = await getEvotowerState(agent);
+  if (!tower.available) {
+    return { ok: true, skipped: true, message: '怪异咸将塔本周未开放，钥匙与合成已跳过' };
+  }
+
+  const failures = [];
+  let freeEnergy;
+  let mergeUnavailable = false;
+  try {
+    freeEnergy = await claimEvotowerFreeEnergy(agent);
+  } catch (error) {
+    if (/活动未开放/.test(String(error.message || ''))) {
+      mergeUnavailable = true;
+      freeEnergy = { claimed: false, message: '合成盘当前未开放' };
+    } else {
+      failures.push(`免费钥匙：${error.message}`);
+      freeEnergy = { claimed: false };
+    }
+  }
+
+  let legionTaskIds = [];
+  try {
+    legionTaskIds = await claimEvotowerLegionKeys(agent, tower.raw || tower.evoTower, failures);
+  } catch (error) {
+    failures.push(`俱乐部任务钥匙：${error.message}`);
+  }
+
+  let state;
+  try {
+    state = await loadMergeState(agent);
+  } catch (error) {
+    if (mergeUnavailable || /活动未开放/.test(String(error.message || ''))) {
+      const message = `免费钥匙${freeEnergy.claimed ? '已领取' : '未领取'}，俱乐部任务钥匙已领取 ${legionTaskIds.length} 项；合成盘当前未开放`;
+      return { ok: failures.length === 0, skipped: false, failures, freeEnergy, legionTaskIds, message };
+    }
+    throw error;
+  }
+
+  const usedKeys = await useEvotowerKeys(agent, failures);
+  const merge = await mergeEvotowerItems(agent, failures);
+  state = await loadMergeState(agent);
+  const rewards = await claimMergeProgressRewards(agent, state, failures);
+  return {
+    ok: failures.length === 0,
+    skipped: false,
+    failures,
+    freeEnergy,
+    legionTaskIds,
+    usedKeys,
+    ...merge,
+    ...rewards,
+    message: `免费钥匙${freeEnergy.claimed ? '已领取' : '未到时间'}；俱乐部任务钥匙领取 ${legionTaskIds.length} 项；使用免费钥匙 ${usedKeys} 把；合成 ${merge.autoMerged + merge.manualMerged} 轮；领取合成任务奖励 ${rewards.mergeClaims + (rewards.costClaimed ? 1 : 0)} 项${failures.length ? `；${failures.length} 项失败` : ''}`,
+  };
+}
+
 export const CHALLENGE_ACTIONS = Object.freeze([
-  { key: 'normalTower', label: '咸将塔自动爬塔' },
-  { key: 'evoTower', label: '怪异咸将塔（开放时自动爬塔）' },
+  { key: 'normalTower', label: '普通咸将塔（安全上限 300 次）' },
+  { key: 'evoTower', label: '怪异咸将塔（安全上限 100 次）' },
+  { key: 'evoTowerKeys', label: '怪异塔免费钥匙、合成与奖励' },
   { key: 'dailyBoss', label: '每日咸王挑战 1 次' },
-  { key: 'arena', label: '竞技场挑战 3 场' },
+  { key: 'arena', label: '竞技场挑战（场次可设置）' },
   { key: 'battlePass', label: '通行证奖励领取' },
   { key: 'genieSweep', label: '灯神四阵营免费扫荡' },
   { key: 'genieTickets', label: '领取 3 次免费扫荡魔毯' },
@@ -1055,12 +1642,13 @@ export async function runLegionDaily(agent, role) {
 
 export async function runChallengeActions(agent, role, options = {}) {
   const settings = { ...createDefaultChallengeActions(), ...options };
+  const arenaCount = normalizeArenaCount(options.arenaCount);
   const items = [];
 
   if (settings.normalTower) {
     try {
       const climbed = await runTower(agent, role);
-      items.push({ key: 'normalTower', label: '咸将塔', ok: true, message: `自动完成 ${climbed} 次` });
+      items.push({ key: 'normalTower', label: '咸将塔', ok: true, message: `自动完成 ${climbed} 次（安全上限 300 次）` });
     } catch (error) {
       items.push({ key: 'normalTower', label: '咸将塔', ok: false, message: error.message });
     }
@@ -1072,6 +1660,15 @@ export async function runChallengeActions(agent, role, options = {}) {
       items.push({ key: 'evoTower', label: '怪异咸将塔', ok: result.ok, message: result.message });
     } catch (error) {
       items.push({ key: 'evoTower', label: '怪异咸将塔', ok: false, message: error.message });
+    }
+  }
+
+  if (settings.evoTowerKeys) {
+    try {
+      const result = await runEvotowerKeyRoutine(agent);
+      items.push({ key: 'evoTowerKeys', label: '怪异塔钥匙与合成', ok: result.ok, message: result.message });
+    } catch (error) {
+      items.push({ key: 'evoTowerKeys', label: '怪异塔钥匙与合成', ok: false, message: error.message });
     }
   }
 
@@ -1100,8 +1697,17 @@ export async function runChallengeActions(agent, role, options = {}) {
 
   if (settings.arena) {
     try {
-      const completed = await runArena(agent, 3);
-      items.push({ key: 'arena', label: '竞技场挑战', ok: completed === 3, message: `完成 ${completed}/3 场` });
+      const progress = arenaRemainingToGoal(role, arenaCount);
+      const completed = progress.remaining ? await runArena(agent, progress.remaining) : 0;
+      const current = Math.min(arenaCount, progress.current + completed);
+      items.push({
+        key: 'arena',
+        label: '竞技场挑战',
+        ok: current >= arenaCount,
+        message: progress.remaining
+          ? `完成 ${completed}/${progress.remaining} 场，今日目标 ${current}/${arenaCount}`
+          : `今日竞技场已达到设置目标 ${arenaCount} 场`,
+      });
     } catch (error) {
       items.push({ key: 'arena', label: '竞技场挑战', ok: false, message: error.message });
     }
@@ -1449,8 +2055,8 @@ export const DAILY_TASKS = Object.freeze([
   {
     id: 7,
     label: '开启每日宝箱',
-    target: 1,
-    unit: '项',
+    target: 3,
+    unit: '个',
     executable: true,
     cost: '消耗宝箱',
     description: '每次默认开启 10 个宝箱；自定义模式可直接填写本次开箱数量。',
@@ -1479,10 +2085,10 @@ export const DAILY_TASKS = Object.freeze([
     unit: '场',
     executable: true,
     cost: '会消耗竞技场次数',
-    description: '逐场挑战竞技场，按角色当前缺口计算场次。',
+    description: '默认完成 3 场，可在任务页设置本日目标场次。',
     quantityLabel: '挑战场次',
-    defaultQuantity: 1,
-    maxQuantity: 3,
+    defaultQuantity: 3,
+    maxQuantity: 99,
   },
   {
     id: 14,
@@ -1822,7 +2428,7 @@ async function claimDailyTaskRewards(agent, role) {
 export const BENEFIT_CLAIM_OPTIONS = Object.freeze([
   { key: 'renewSalt', label: '盐罐机器人续期' },
   { key: 'hangUp', label: '领取挂机奖励' },
-  { key: 'arena', label: '竞技场挑战 3 场' },
+  { key: 'arena', label: '竞技场挑战（场次可设置）' },
   { key: 'freeFishing', label: '每日 3 次免费钓鱼' },
   { key: 'studyChallenge', label: '咸鱼大冲关自动答题' },
   { key: 'taskRewards', label: '任务奖励（单项任务、日活跃、周活跃）' },
@@ -1839,6 +2445,7 @@ export function createDefaultBenefitClaimOptions() {
 
 export async function runBenefitClaims(agent, role, options = {}) {
   const settings = { ...createDefaultBenefitClaimOptions(), ...options };
+  const arenaCount = normalizeArenaCount(options.arenaCount);
   const items = [];
 
   if (settings.legionSignIn) {
@@ -1875,8 +2482,15 @@ export async function runBenefitClaims(agent, role, options = {}) {
 
   if (settings.arena) {
     try {
-      const completed = await runArena(agent, 3);
-      items.push({ key: 'arena', label: '竞技场', ok: completed === 3, message: `已完成 ${completed}/3 场` });
+      const progress = arenaRemainingToGoal(role, arenaCount);
+      const completed = progress.remaining ? await runArena(agent, progress.remaining) : 0;
+      const current = Math.min(arenaCount, progress.current + completed);
+      items.push({
+        key: 'arena',
+        label: '竞技场',
+        ok: current >= arenaCount,
+        message: `今日目标 ${current}/${arenaCount} 场`,
+      });
     } catch (error) {
       items.push({ key: 'arena', label: '竞技场', ok: false, message: error.message });
     }
@@ -1963,6 +2577,7 @@ export async function runDailyPlan(agent, role, options = {}) {
   const mode = options.mode === 'custom' ? 'custom' : 'fill';
   const selectedIds = new Set((options.selectedIds || []).map(Number));
   const counts = options.counts || {};
+  const arenaCount = normalizeArenaCount(options.arenaCount);
   const items = [];
 
   for (const task of DAILY_TASKS) {
@@ -1973,7 +2588,8 @@ export async function runDailyPlan(agent, role, options = {}) {
     }
 
     const progress = getDailyTaskProgress(role, task.id);
-    if (progress.complete) {
+    const arenaProgress = task.id === 13 ? arenaRemainingToGoal(role, arenaCount) : null;
+    if (progress.complete && !(arenaProgress && arenaProgress.remaining > 0)) {
       items.push({
         id: task.id,
         label: task.label,
@@ -1987,7 +2603,9 @@ export async function runDailyPlan(agent, role, options = {}) {
     }
 
     let quantity;
-    if (mode === 'custom') {
+    if (arenaProgress) {
+      quantity = arenaProgress.remaining;
+    } else if (mode === 'custom') {
       quantity = Math.floor(Number(counts[task.id] ?? task.defaultQuantity));
       quantity = Math.max(1, Math.min(task.maxQuantity || 99, quantity));
     } else if (task.id === 7) {
@@ -2008,7 +2626,7 @@ export async function runDailyPlan(agent, role, options = {}) {
         ok: true,
         skipped: false,
         current: progress.current,
-        target: progress.target,
+        target: arenaProgress?.goal || progress.target,
         performed: result.performed,
         quantity: result.quantity,
         message: result.detail || `已执行 ${result.performed} 次${task.quantityIsResourceAmount ? `，共 ${result.quantity} ${task.quantityUnit || '个'}` : ''}`,
@@ -2020,7 +2638,7 @@ export async function runDailyPlan(agent, role, options = {}) {
         ok: false,
         skipped: false,
         current: progress.current,
-        target: progress.target,
+        target: arenaProgress?.goal || progress.target,
         message: error.message,
       });
     }
@@ -2064,6 +2682,7 @@ export async function runDailyTasks(agent, role) {
   const report = await runDailyPlan(agent, role, {
     selectedIds: DAILY_TASKS.filter((task) => task.executable).map((task) => task.id),
     mode: 'fill',
+    arenaCount: 3,
     claimRewards: true,
     blackMarket: createDefaultBlackMarketConfig(),
   });
