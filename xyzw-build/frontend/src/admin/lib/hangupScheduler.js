@@ -13,8 +13,8 @@ const scheduler = createAccountScheduler({
   isEnabled: () => loadAutomationSettings().hangupEnabled,
   refreshEventName: AUTOMATION_SETTINGS_EVENT,
   eventName: 'xyzw:hangup-schedule',
-  label: '自动挂机领取',
-  runningMessage: '正在领取挂机奖励',
+  label: '挂机奖励与好友加钟自动领取',
+  runningMessage: '正在领取挂机奖励并补好友加钟',
   async execute(account) {
     const result = await withRole(
       account,

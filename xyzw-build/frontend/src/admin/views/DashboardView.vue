@@ -395,10 +395,10 @@ onUnmounted(() => {
     <section class="quick-grid" aria-label="游戏快捷操作">
       <button class="quick-action" :disabled="!!action" @click="runQuick('normal-tower')">⌁ 咸将塔</button>
       <button class="quick-action" :disabled="!!action" @click="runQuick('evo-tower')">⌁ 怪异塔</button>
-      <button class="quick-action" :disabled="!!action" @click="runQuick('salt')">◇ 盐罐机器人</button>
+      <button class="quick-action" :disabled="!!action" @click="runQuick('salt')">◇ 重启盐罐</button>
       <button class="quick-action" :disabled="!!action" @click="runQuick('arena')">⚔ 竞技场</button>
-      <button class="quick-action" :disabled="!!action" @click="runQuick('hangup')">◷ 挂机时长</button>
-      <button class="quick-action" :disabled="!!action" @click="runQuick('legacy')">功 功法领取</button>
+      <button class="quick-action" :disabled="!!action" @click="runQuick('hangup')">◷ 领挂机奖励</button>
+      <button class="quick-action" :disabled="!!action" @click="runQuick('legacy')">功 领功法奖励</button>
       <button class="quick-action primary" :disabled="!!action" @click="openDailyTaskPicker">✓ 选择日常任务</button>
     </section>
 
@@ -426,7 +426,7 @@ onUnmounted(() => {
         <div class="metric-foot"><span>已领取</span><span>{{ Object.values(role?.bottleHelpers?.bottleHelper || {}).map((pot) => pot.obtainCnt ?? 0).join(' / ') || '—' }}</span></div>
       </div>
       <div class="surface metric-card">
-        <h3>挂机</h3>
+        <h3>挂机奖励</h3>
         <div class="metric-big">{{ formatDuration(Number(role?.hangUp?.hangUpTime || 0)) }}</div>
         <div class="metric-foot"><span>加钟位</span><span>{{ role?.hangUp?.helpFriend?.length || 0 }}</span></div>
       </div>

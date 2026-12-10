@@ -1,6 +1,6 @@
 {
   "name": "@datouy/xyzw-game-manager",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "description": "咸鱼之王多账号自动化助手，支持日常任务、咸鱼大冲关自动答题、Token 与 bin 管理、俱乐部、咸将塔、功法、挂机加钟和盐罐守护。",
   "type": "module",
   "license": "MIT",

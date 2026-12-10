@@ -291,24 +291,33 @@ const selectedTaskLabels = computed(() => {
 const automationGroups = computed(() => [
   {
     kind: 'hangup',
-    title: '挂机奖励',
+    title: '领挂机奖励 + 好友加钟',
+    shortLabel: '挂机奖励与好友加钟',
+    actionLabel: '立即领取并加钟',
+    runningLabel: '领取中…',
     enabled: automationSettings.hangupEnabled,
     schedule: hangupSchedule.value,
     description: `每 ${automationSettings.hangupIntervalHours} 小时领取挂机收益，并补足最多 4 位好友加钟。`,
   },
   {
     kind: 'salt',
-    title: '盐罐',
+    title: '重启盐罐（重置 8 小时）',
+    shortLabel: '盐罐重启',
+    actionLabel: automationSettings.saltOnlyRenew ? '立即重启' : '重启并领罐',
+    runningLabel: '重启中…',
     enabled: automationSettings.saltEnabled,
     schedule: saltSchedule.value,
-    description: `每 ${automationSettings.saltCheckIntervalMinutes} 分钟检查；剩余不超过 ${automationSettings.saltRenewBeforeMinutes} 分钟时续期。`,
+    description: `每 ${automationSettings.saltCheckIntervalMinutes} 分钟重启一次，把盐罐计时重置为 8 小时；当前${automationSettings.saltOnlyRenew ? '不领取罐子' : '会在重启后领取可用罐子'}。`,
   },
   {
     kind: 'legacy',
-    title: '功法',
+    title: '领功法探索奖励',
+    shortLabel: '功法探索奖励',
+    actionLabel: '立即领取',
+    runningLabel: '领取中…',
     enabled: automationSettings.legacyEnabled,
     schedule: legacySchedule.value,
-    description: `每 ${automationSettings.legacyIntervalHours} 小时检查并领取一次；领取后重新开始探索。`,
+    description: `每 ${automationSettings.legacyIntervalHours} 小时领取一次；奖励领取后自动重新开始下一轮功法探索。`,
   },
 ]);
 
@@ -737,8 +746,8 @@ async function checkAutomation(kind) {
     if (kind === 'hangup') await checkHangupSchedule({ force: true });
     if (kind === 'salt') await checkSaltSchedule({ force: true });
     if (kind === 'legacy') await checkLegacySchedule({ force: true });
-    const label = { hangup: '挂机奖励', salt: '盐罐', legacy: '功法' }[kind];
-    log('info', `已检查${label}的全部到期角色`);
+    const label = automationGroups.value.find((group) => group.kind === kind)?.shortLabel || kind;
+    log('info', `已执行${label}的全部角色`);
   } finally {
     automationChecking[kind] = false;
   }
@@ -1849,8 +1858,8 @@ async function run() {
             <summary>
               <span class="mobile-task-icon">自</span>
               <span class="mobile-task-summary">
-                <strong>自动任务</strong>
-                <small>挂机、盐罐和功法会按设置在本机自动检查</small>
+                <strong>自动领取与守护</strong>
+                <small>挂机奖励、盐罐重启和功法领取会按设置自动执行</small>
               </span>
               <span class="mobile-task-badge">{{ automationGroups.filter((group) => group.enabled).length }} 项开启</span>
               <span class="mobile-task-chevron">›</span>
@@ -1858,7 +1867,7 @@ async function run() {
             <div class="mobile-task-body">
               <div class="button-row mobile-task-actions">
                 <button class="btn small" type="button" :disabled="automationChecking.hangup || automationChecking.salt || automationChecking.legacy" @click="checkAllAutomation">
-                  检查全部到期项
+                  执行全部已开启项目
                 </button>
               </div>
             </div>
@@ -1896,16 +1905,11 @@ async function run() {
                 <label class="automation-inline-field">
                   每隔
                   <input v-model.number="automationSettings.saltCheckIntervalMinutes" class="input" type="number" min="5" max="360" :disabled="!group.enabled" />
-                  分钟检查一次
-                </label>
-                <label class="automation-inline-field">
-                  剩余不超过
-                  <input v-model.number="automationSettings.saltRenewBeforeMinutes" class="input" type="number" min="1" max="1440" :disabled="!group.enabled" />
-                  分钟时续期
+                  分钟重启一次，重置为 8 小时
                 </label>
                 <label class="automation-subswitch">
                   <input v-model="automationSettings.saltOnlyRenew" type="checkbox" :disabled="!group.enabled" />
-                  <span>只续时长，不领取罐子</span>
+                  <span>重启后不领取罐子</span>
                 </label>
               </div>
               <div v-else class="automation-controls">
@@ -1917,11 +1921,11 @@ async function run() {
               </div>
               <div class="automation-panel-footer">
                 <div>
-                  <span>{{ group.enabled ? '下次检查' : '运行状态' }}</span>
+                  <span>{{ group.enabled ? '下次自动执行' : '运行状态' }}</span>
                   <strong>{{ group.enabled ? formatScheduleTime(group.schedule?.nextDueAt) : '自动执行已关闭' }}</strong>
                 </div>
                 <button class="btn small" type="button" :disabled="!group.enabled || automationChecking[group.kind] || group.schedule?.running" @click="checkAutomation(group.kind)">
-                  {{ automationChecking[group.kind] || group.schedule?.running ? '检查中…' : '立即检查' }}
+                  {{ automationChecking[group.kind] || group.schedule?.running ? group.runningLabel : group.actionLabel }}
                 </button>
               </div>
               <details v-if="group.schedule?.accounts?.length" class="automation-account-details">
@@ -2003,7 +2007,7 @@ async function run() {
       <div>
         <div class="page-kicker">Automation</div>
         <h1 class="page-title">任务管理</h1>
-        <p class="page-desc">上方是一次性任务，下方“挂机任务”单独控制自动挂机、盐罐和功法。两套功能在当前页面清楚分区，执行记录互不混用。</p>
+        <p class="page-desc">上方是一次性任务，下方“自动领取与守护”分别执行挂机奖励与好友加钟、盐罐重启并重置为 8 小时、功法奖励领取。两套功能在当前页面清楚分区，执行记录互不混用。</p>
       </div>
       <RouterLink class="btn" to="/admin/dashboard">返回控制台</RouterLink>
     </div>
@@ -2071,7 +2075,7 @@ async function run() {
               <div class="muted">按角色组合需要的动作；每个任务只执行一次。</div>
             </div>
             <div class="button-row">
-              <button class="btn small" type="button" :disabled="running" @click="scrollToAutomation">挂机任务</button>
+              <button class="btn small" type="button" :disabled="running" @click="scrollToAutomation">自动任务</button>
               <button class="btn small" type="button" :disabled="running" @click="selectDefaultTasks">恢复默认</button>
               <button class="btn small" type="button" :disabled="running" @click="selectAllTasks">全选</button>
               <button class="btn small" type="button" :disabled="running" @click="clearTaskSelection">全不选</button>
@@ -2211,8 +2215,8 @@ async function run() {
     <section id="automation" class="surface card automation-card" @change="persistAutomationSettings">
       <div class="section-head automation-head">
         <div>
-          <h2 class="section-title">挂机任务</h2>
-          <div class="muted">独立开关和记录。设置修改后立即保存在本机，并重新安排下一次自动检查。</div>
+          <h2 class="section-title">自动领取与守护</h2>
+          <div class="muted">分别设置领挂机奖励、重启盐罐和领功法奖励；修改后立即保存并重新安排自动执行。</div>
         </div>
         <button
           class="btn small"
@@ -2220,7 +2224,7 @@ async function run() {
           :disabled="automationChecking.hangup || automationChecking.salt || automationChecking.legacy"
           @click="checkAllAutomation"
         >
-          检查全部到期项
+          执行全部已开启项目
         </button>
       </div>
 
@@ -2256,19 +2260,14 @@ async function run() {
             <label class="automation-inline-field">
               每隔
               <input v-model.number="automationSettings.saltCheckIntervalMinutes" class="input" type="number" min="5" max="360" :disabled="!group.enabled" />
-              分钟检查一次
-            </label>
-            <label class="automation-inline-field">
-              剩余不超过
-              <input v-model.number="automationSettings.saltRenewBeforeMinutes" class="input" type="number" min="1" max="1440" :disabled="!group.enabled" />
-              分钟时续期
+              分钟重启一次，重置为 8 小时
             </label>
             <label class="automation-subswitch">
               <input v-model="automationSettings.saltOnlyRenew" type="checkbox" :disabled="!group.enabled" />
-              <span>只续时长，不领取罐子</span>
+              <span>重启后不领取罐子</span>
             </label>
             <span class="automation-note">
-              {{ automationSettings.saltOnlyRenew ? '不会发送领取罐子命令' : '续期后会尝试领取当前可用罐子' }}
+              {{ automationSettings.saltOnlyRenew ? '不会发送领取罐子命令' : '重启后会尝试领取当前可用罐子' }}
             </span>
           </div>
 
@@ -2283,7 +2282,7 @@ async function run() {
 
           <div class="automation-panel-footer">
             <div>
-              <span>{{ group.enabled ? '下次检查' : '运行状态' }}</span>
+              <span>{{ group.enabled ? '下次自动执行' : '运行状态' }}</span>
               <strong>{{ group.enabled ? formatScheduleTime(group.schedule?.nextDueAt) : '自动执行已关闭' }}</strong>
             </div>
             <button
@@ -2292,7 +2291,7 @@ async function run() {
               :disabled="!group.enabled || automationChecking[group.kind] || group.schedule?.running"
               @click="checkAutomation(group.kind)"
             >
-              {{ automationChecking[group.kind] || group.schedule?.running ? '检查中…' : '立即检查' }}
+              {{ automationChecking[group.kind] || group.schedule?.running ? group.runningLabel : group.actionLabel }}
             </button>
           </div>
 

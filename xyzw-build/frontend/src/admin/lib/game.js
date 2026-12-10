@@ -212,52 +212,15 @@ export async function testAccount(account) {
   return withRole(account, async (_agent, role) => role);
 }
 
-export async function renewSalt(agent, role, { thresholdMinutes = 30, onlyRenew = true } = {}) {
-  const helpers = role.bottleHelpers || {};
-  const pots = Object.values(helpers.bottleHelper || {});
-  const running = pots.length > 0 && pots.every((pot) => pot.helperState === 1);
-  const remain = (helpers.helperStopTime || 0) - Math.floor(Date.now() / 1000);
-  const thresholdSeconds = Math.max(1, Number(thresholdMinutes || 30)) * 60;
-  let before = helpers.helperStopTime || 0;
-  let after = before;
-  let renewed = false;
-
-  if (!running || remain <= thresholdSeconds) {
-    const response = await sendCommand(agent, 'bottlehelper_start', { bottleType: -1 }, 15000);
-    after = (((response.role || {}).bottleHelpers || {}).helperStopTime) || before;
-    renewed = true;
+async function claimSaltIfRequested(agent, onlyRenew) {
+  if (onlyRenew) return false;
+  try {
+    await sendCommand(agent, 'bottlehelper_claim', {}, 10000);
+    return true;
+  } catch (error) {
+    if (!/未|没有|不存在|暂无可领取|not/i.test(String(error.message || ''))) throw error;
+    return false;
   }
-
-  let claimed = false;
-  if (!onlyRenew) {
-    try {
-      await sendCommand(agent, 'bottlehelper_claim', {}, 10000);
-      claimed = true;
-    } catch (error) {
-      if (!/未|没有|不存在|暂无可领取|not/i.test(String(error.message || ''))) throw error;
-    }
-  }
-
-  const remainingAfter = Math.max(0, after - Math.floor(Date.now() / 1000));
-  const value = renewed ? Math.max(0, after - before) : Math.max(0, remain);
-  const renewalMessage = renewed
-    ? `盐罐已续期 ${formatDuration(value)}，当前剩余 ${formatDuration(remainingAfter)}`
-    : `剩余 ${formatDuration(remain)}，未到续期阈值`;
-  const claimMessage = onlyRenew
-    ? '未领取罐子'
-    : claimed
-      ? '已领取可用罐子'
-      : '暂无可领取罐子';
-
-  return {
-    skipped: !renewed,
-    renewed,
-    claimed,
-    before,
-    after,
-    remain: after || remain,
-    message: `${renewalMessage}；${claimMessage}`,
-  };
 }
 
 export async function runHangup(agent) {
@@ -328,7 +291,7 @@ export async function runHangupWithHelpers(agent, role) {
   };
 }
 
-export async function resetSaltTimer(agent, role) {
+export async function resetSaltTimer(agent, role, { onlyRenew = true } = {}) {
   let currentRole = role;
   try {
     const body = await sendCommand(agent, 'bottlehelper_stop', { bottleType: -1 }, 12000);
@@ -343,10 +306,20 @@ export async function resetSaltTimer(agent, role) {
   try { currentRole = await readRole(agent); } catch {}
   const stopTime = Number(currentRole?.bottleHelpers?.helperStopTime || 0);
   const remain = Math.max(0, stopTime - Math.floor(Date.now() / 1000));
+  const claimed = await claimSaltIfRequested(agent, onlyRenew);
+  const restartMessage = remain > 0
+    ? `盐罐已重启，当前计时剩余 ${formatDuration(remain)}`
+    : '盐罐重启后未返回有效剩余时间';
+  const claimMessage = onlyRenew
+    ? '未领取罐子'
+    : claimed
+      ? '已领取可用罐子'
+      : '暂无可领取罐子';
   return {
     ok: remain > 0,
     remain,
-    message: remain > 0 ? `盐罐计时已重置，剩余 ${formatDuration(remain)}` : '盐罐启动后未返回有效剩余时间',
+    claimed,
+    message: `${restartMessage}；${claimMessage}`,
     role: currentRole,
   };
 }
@@ -2426,7 +2399,7 @@ async function claimDailyTaskRewards(agent, role) {
 }
 
 export const BENEFIT_CLAIM_OPTIONS = Object.freeze([
-  { key: 'renewSalt', label: '盐罐机器人续期' },
+  { key: 'renewSalt', label: '重启盐罐并重置为 8 小时' },
   { key: 'hangUp', label: '领取挂机奖励' },
   { key: 'arena', label: '竞技场挑战（场次可设置）' },
   { key: 'freeFishing', label: '每日 3 次免费钓鱼' },
@@ -2459,15 +2432,15 @@ export async function runBenefitClaims(agent, role, options = {}) {
 
   if (settings.renewSalt) {
     try {
-      const renewed = await renewSalt(agent, role);
+      const restarted = await resetSaltTimer(agent, role);
       items.push({
         key: 'renewSalt',
-        label: '盐罐续期',
-        ok: true,
-        message: renewed.skipped ? '盐罐时间充足，无需续期' : '盐罐机器人已续期',
+        label: '重启盐罐',
+        ok: restarted.ok,
+        message: restarted.message,
       });
     } catch (error) {
-      items.push({ key: 'renewSalt', label: '盐罐续期', ok: false, message: error.message });
+      items.push({ key: 'renewSalt', label: '重启盐罐', ok: false, message: error.message });
     }
   }
 

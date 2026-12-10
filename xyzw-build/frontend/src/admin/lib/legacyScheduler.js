@@ -13,8 +13,8 @@ const scheduler = createAccountScheduler({
   isEnabled: () => loadAutomationSettings().legacyEnabled,
   refreshEventName: AUTOMATION_SETTINGS_EVENT,
   eventName: 'xyzw:legacy-schedule',
-  label: '功法探索自动领取',
-  runningMessage: '正在检查并领取功法探索奖励',
+  label: '功法探索奖励自动领取',
+  runningMessage: '正在领取功法探索奖励',
   async execute(account) {
     return withRole(
       account,

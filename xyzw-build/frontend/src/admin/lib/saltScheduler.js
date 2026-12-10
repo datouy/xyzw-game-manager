@@ -1,6 +1,6 @@
 import { createAccountScheduler } from './accountScheduler.js';
 import { AUTOMATION_SETTINGS_EVENT, loadAutomationSettings } from './automationSettings.js';
-import { renewSalt, withRole } from './game.js';
+import { resetSaltTimer, withRole } from './game.js';
 
 export const SALT_INTERVAL_MS = 30 * 60 * 1000;
 
@@ -13,14 +13,15 @@ const scheduler = createAccountScheduler({
   isEnabled: () => loadAutomationSettings().saltEnabled,
   refreshEventName: AUTOMATION_SETTINGS_EVENT,
   eventName: 'xyzw:salt-schedule',
-  label: '盐罐自动续期',
-  runningMessage: '正在检查盐罐剩余时间',
+  label: '盐罐自动重启',
+  runningMessage: '正在重启盐罐并重置为 8 小时',
   async execute(account) {
     const settings = loadAutomationSettings();
-    return withRole(account, async (agent, role) => renewSalt(agent, role, {
-      thresholdMinutes: settings.saltRenewBeforeMinutes,
-      onlyRenew: settings.saltOnlyRenew,
-    }), { source: '盐罐自动任务', leaseWaitMs: 60_000 });
+    return withRole(
+      account,
+      async (agent, role) => resetSaltTimer(agent, role, { onlyRenew: settings.saltOnlyRenew }),
+      { source: '盐罐自动重启任务', leaseWaitMs: 60_000 },
+    );
   },
 });
 

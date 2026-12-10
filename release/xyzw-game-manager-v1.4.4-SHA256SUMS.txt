@@ -1,0 +1,3 @@
+5ca5f3323a2d92ddab90f988dea62f33cf8767ccd20d3fac109419ff3d176c93  xyzw-game-manager-v1.4.4-windows.zip
+c719f73ef0c034bb937f94b7974785d4db6a64df0d869157bfd48f87f9b9da78  xyzw-game-manager-v1.4.4-windows.exe
+2412d2f86826ff2a63ab07e258b68c82fec4f0c9eee6abe13a55c0774b817623  xyzw-game-manager-v1.4.4-android.apk

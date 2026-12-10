@@ -6,7 +6,6 @@ import LogPanel from '../components/LogPanel.vue';
 import { nowTime } from '../lib/api.js';
 import { readTokens, roleIdOf } from '../lib/tokens.js';
 
-const THRESHOLD_MIN = 30;
 const links = [
   { href: '/capture.html', label: '抓号' },
   { href: '/clean-tokens.html', label: '清理' },
@@ -91,18 +90,15 @@ async function renewOne(account) {
     const now = Math.floor(Date.now() / 1000);
     const remain = (bottleHelpers.helperStopTime || 0) - now;
     const pots = Object.values(bottleHelpers.bottleHelper || {}).map((pot) => pot.helperState);
-    const allRunning = pots.length > 0 && pots.every((state) => state === 1);
     setResult(name, { remain: formatDuration(remain) });
     log('info', `${name}｜盐罐剩余 ${formatDuration(remain)}｜罐子状态 ${pots.join('/')}`);
 
-    if (remain > THRESHOLD_MIN * 60 && allRunning) {
-      setResult(name, { action: '无需续期', result: '时间充足' });
-      log('info', `  ${name} 时间充足，跳过`);
-      return;
+    setResult(name, { action: '重启中' });
+    const stopped = await agent.send('bottlehelper_stop', { bottleType: -1 }, 12000);
+    if (stopped.code !== 0) {
+      log('warn', `  ${name} 停止返回 code=${stopped.code} ${stopped.error || ''}，继续尝试启动`);
     }
-
-    setResult(name, { action: '续期中' });
-    const before = bottleHelpers.helperStopTime || 0;
+    await sleep(700);
     const response = await agent.send('bottlehelper_start', { bottleType: -1 }, 15000);
     if (response.code !== 0) {
       throw new Error(`bottlehelper_start code=${response.code} ${response.error || ''}`);
@@ -110,17 +106,13 @@ async function renewOne(account) {
 
     const nextHelpers = (response.body.role || {}).bottleHelpers || {};
     const after = nextHelpers.helperStopTime || 0;
-    const delta = after - before;
     const remainingAfter = after - Math.floor(Date.now() / 1000);
     setResult(name, {
       remain: formatDuration(remainingAfter),
-      action: '已续期',
-      result: delta > 0 ? `+${formatDuration(delta)}` : '已在运行',
+      action: '已重启',
+      result: `重置为 ${formatDuration(remainingAfter)}`,
     });
-    log(
-      'ok',
-      `  ${name} 续期成功，剩余 ${formatDuration(remainingAfter)}${delta > 0 ? `（+${formatDuration(delta)}）` : ''}`,
-    );
+    log('ok', `  ${name} 重启成功，计时剩余 ${formatDuration(remainingAfter)}`);
   } catch (error) {
     setResult(name, { action: '失败', result: error.message.slice(0, 60) });
     log('err', `  ${name} 失败: ${error.message}`);
@@ -136,7 +128,7 @@ async function runSelected() {
     return;
   }
   running.value = true;
-  log('info', `===== 开始续期，共 ${list.length} 个账号 =====`);
+  log('info', `===== 开始重启盐罐，共 ${list.length} 个账号 =====`);
   try {
     for (const account of list) {
       await renewOne(account);
@@ -150,15 +142,15 @@ async function runSelected() {
 
 onMounted(() => {
   readAccounts();
-  log('info', '盐罐续期阈值：剩余 30 分钟以内自动续；本页不会领取罐子');
+  log('info', '盐罐会先停止再启动，把计时重置为 8 小时；本页不会领取罐子');
 });
 </script>
 
 <template>
   <main class="page">
     <PageHeader
-      title="一键续期"
-      subtitle="只做已验证可用的两件事：盐罐续期 · 账号管理"
+      title="重启盐罐"
+      subtitle="盐罐计时重置为 8 小时 · 不领取罐子"
       :links="links"
     />
 
@@ -196,9 +188,9 @@ onMounted(() => {
         <div class="task-item">
           <div class="task-icon">🏺</div>
           <div class="task-copy">
-            <div class="task-title">盐罐机器人续期</div>
+            <div class="task-title">盐罐机器人重启</div>
             <div class="task-description">
-              剩余 &lt; 30 分钟 → <code>bottlehelper_start</code> 续到最长；<b>不领罐</b>
+              <code>bottlehelper_stop</code> + <code>bottlehelper_start</code>，把当前计时重置为 8 小时；<b>不领罐</b>
             </div>
           </div>
           <span class="pill ok task-status">已验证可用</span>
@@ -238,7 +230,7 @@ onMounted(() => {
       </div>
       <div class="button-row mt12 no-margin">
         <button class="primary" :disabled="running" @click="runSelected">
-          ⚡ {{ running ? '执行中…' : '对选中账号执行续期' }}
+          ⚡ {{ running ? '执行中…' : '对选中账号重启盐罐' }}
         </button>
         <button @click="logs = []">清空日志</button>
       </div>
@@ -270,7 +262,7 @@ onMounted(() => {
     <section class="card">
       <h2 class="card-heading"><span class="dot"></span>常驻自动（不用点）</h2>
       <div class="hint">
-        已经装了 Windows 计划任务 <code>XYZW-Salt-KeepAlive</code>：<b>每 30 分钟</b>静默跑一次检查，剩余 &lt; 30 分钟就自动续，开机也在。<br />
+        已经装了 Windows 计划任务 <code>XYZW-Salt-KeepAlive</code>：<b>每 30 分钟</b>静默重启盐罐，把计时重置为 8 小时，开机也在。<br />
         查看：<code>Get-ScheduledTaskInfo -TaskName 'XYZW-Salt-KeepAlive'</code>　日志：<code>logs\salt-daemon.log</code>
       </div>
     </section>

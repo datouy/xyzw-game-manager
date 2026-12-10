@@ -2,8 +2,8 @@
   "name": "XYZW 游戏助手",
   "appid": "__UNI__25A9D80",
   "description": "离线导入 bin、验证 Token、管理账号并执行咸鱼之王任务的 uni-app 客户端",
-  "versionName": "1.4.3",
-  "versionCode": "143",
+  "versionName": "1.4.4",
+  "versionCode": "144",
   "transformPx": false,
   "vueVersion": "3",
   "app-plus": {
