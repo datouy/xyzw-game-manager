@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { useAccounts } from '../composables/useAccounts.js';
 import { pageHref } from '../../lib/buildMode.js';
-import { uidFromAccount } from '../../lib/tokens.js';
+import { refreshAccountTokenFromBin, uidFromAccount } from '../../lib/tokens.js';
 import { forceReleaseConnection, loadConnectionStatus } from '../lib/accountConnection.js';
 import {
   loadAutomationSettings,
@@ -188,6 +188,8 @@ const automationChecking = reactive({ hangup: false, salt: false, legacy: false 
 const connectionStatuses = reactive({});
 const connectionBusy = reactive({});
 const connectionRefreshing = ref(false);
+const tokenRegeneratingAll = ref(false);
+const tokenRegeneratingAccount = ref('');
 const importHref = pageHref('/bin-login.html');
 let unsubscribeHangupSchedule = null;
 let unsubscribeSaltSchedule = null;
@@ -614,6 +616,42 @@ async function refreshConnectionStatuses({ quiet = true } = {}) {
   }
 }
 
+async function regenerateAllTokens() {
+  if (tokenRegeneratingAll.value || running.value || !accounts.value.length) return;
+  tokenRegeneratingAll.value = true;
+  let succeeded = 0;
+  let failed = 0;
+  let skipped = 0;
+  log('info', `开始为 ${accounts.value.length} 个角色重新生成 Token`);
+  try {
+    for (const [index, account] of accounts.value.entries()) {
+      const key = accountKey(account);
+      if (connectionBusy[key]) {
+        skipped += 1;
+        continue;
+      }
+      tokenRegeneratingAccount.value = `${index + 1}/${accounts.value.length} · ${account.name || key}`;
+      connectionBusy[key] = true;
+      try {
+        const refreshed = await refreshAccountTokenFromBin(account, { forceRefresh: true, manual: true });
+        succeeded += 1;
+        log('ok', `${refreshed.account.name || account.name || key}：Token 已重新生成并验证成功`);
+      } catch (error) {
+        failed += 1;
+        log('err', `${account.name || key}：Token 重新生成失败：${error.message}`);
+      } finally {
+        connectionBusy[key] = false;
+        await refreshConnectionStatus(account);
+      }
+    }
+    refreshAccounts();
+  } finally {
+    tokenRegeneratingAccount.value = '';
+    tokenRegeneratingAll.value = false;
+    log(failed ? 'warn' : 'ok', `Token 批量重新生成完成：成功 ${succeeded}，失败 ${failed}${skipped ? `，跳过 ${skipped}` : ''}`);
+  }
+}
+
 async function releaseAccountConnection(account) {
   const key = accountKey(account);
   if (connectionBusy[key] || running.value) return;
@@ -672,6 +710,7 @@ function handleAccountStorage(event) {
 
 function handleTokenRefreshed(event) {
   const detail = event?.detail || {};
+  if (detail.manual) return;
   log('ok', `${detail.name || detail.roleId || '账号'}：Token 已过期，已使用本地 bin 自动续签`);
 }
 
@@ -1422,8 +1461,11 @@ async function run() {
           </summary>
           <div class="mobile-task-body">
             <div class="button-row mobile-task-actions">
-              <button class="btn small" type="button" :disabled="connectionRefreshing" @click="refreshConnectionStatuses({ quiet: false })">
+              <button class="btn small" type="button" :disabled="connectionRefreshing || tokenRegeneratingAll" @click="refreshConnectionStatuses({ quiet: false })">
                 {{ connectionRefreshing ? '检测中…' : '刷新连接' }}
+              </button>
+              <button class="btn small primary" type="button" :disabled="running || tokenRegeneratingAll || !accounts.length" @click="regenerateAllTokens">
+                {{ tokenRegeneratingAll ? `续签中 ${tokenRegeneratingAccount}` : '全部重新生成 Token' }}
               </button>
               <a class="btn small" :href="importHref">重新登录 / Token</a>
               <button class="btn small" type="button" :disabled="running" @click="selectAll">全选</button>
@@ -2025,8 +2067,11 @@ async function run() {
           <div class="section-head">
             <h2 class="section-title">选择角色</h2>
             <div class="button-row">
-              <button class="btn small" :disabled="connectionRefreshing" @click="refreshConnectionStatuses({ quiet: false })">
+              <button class="btn small" :disabled="connectionRefreshing || tokenRegeneratingAll" @click="refreshConnectionStatuses({ quiet: false })">
                 {{ connectionRefreshing ? '检测中…' : '刷新连接' }}
+              </button>
+              <button class="btn small primary" type="button" :disabled="running || tokenRegeneratingAll || !accounts.length" @click="regenerateAllTokens">
+                {{ tokenRegeneratingAll ? `续签中 ${tokenRegeneratingAccount}` : '全部重新生成 Token' }}
               </button>
               <a class="btn small" :href="importHref">重新登录 / Token</a>
               <button class="btn small" @click="selectAll">全选</button>

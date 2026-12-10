@@ -289,7 +289,7 @@ export async function refreshAccountTokenFromBin(account, dependencies = {}) {
   if (!key) throw new Error('账号缺少身份信息，无法自动续签 Token');
 
   const failedAt = tokenRefreshFailures.get(key);
-  if (failedAt && Date.now() - failedAt.at < TOKEN_REFRESH_COOLDOWN_MS) {
+  if (!dependencies.forceRefresh && failedAt && Date.now() - failedAt.at < TOKEN_REFRESH_COOLDOWN_MS) {
     throw new Error(failedAt.message);
   }
   if (tokenRefreshInFlight.has(key)) return tokenRefreshInFlight.get(key);
@@ -359,6 +359,7 @@ export async function refreshAccountTokenFromBin(account, dependencies = {}) {
           name: updated.name,
           roleId: updated.roleId,
           refreshedAt: updated.tokenRefreshedAt,
+          manual: Boolean(dependencies.manual),
         },
       }));
     }

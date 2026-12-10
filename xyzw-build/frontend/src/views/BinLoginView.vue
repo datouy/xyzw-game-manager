@@ -5,7 +5,7 @@ import PageHeader from '../components/PageHeader.vue';
 import LogPanel from '../components/LogPanel.vue';
 import { nowTime } from '../lib/api.js';
 import { AUTH_URL, binToToken, parseBinName, verifyToken } from '../lib/binTool.js';
-import { readTokens, saveImportedAccount } from '../lib/tokens.js';
+import { readTokens, refreshAccountTokenFromBin, saveImportedAccount } from '../lib/tokens.js';
 import { STANDALONE_MOBILE, pageHref } from '../lib/buildMode.js';
 
 const links = STANDALONE_MOBILE
@@ -26,6 +26,9 @@ const rows = ref([]);
 const logs = ref([]);
 const envBadge = ref('检测中…');
 const envTone = ref('');
+const batchBusy = ref(false);
+const batchProgress = ref('');
+const regeneratingAll = ref(false);
 let logId = 0;
 
 function log(level, message, data) {
@@ -121,19 +124,36 @@ async function processBinBuffer({ filename, size, arrayBuffer }) {
         : '已保存（连接未验证）· 自动续签已启用',
     });
     log('ok', `${name} 已写入账号列表，bin 已缓存；Token 过期后会自动续签`);
+    return true;
   } catch (error) {
     upsertRow(key, { status: '失败', detail: error.message });
     log('error', `${filename} 失败: ${error.message}`);
+    return false;
   }
 }
 
 async function handleFiles(files) {
-  for (const file of files) {
-    await processBinBuffer({
-      filename: file.name,
-      size: file.size,
-      arrayBuffer: () => file.arrayBuffer(),
-    });
+  const list = Array.from(files || []);
+  if (!list.length || batchBusy.value) return;
+  batchBusy.value = true;
+  let succeeded = 0;
+  let failed = 0;
+  try {
+    log('info', `批量导入开始：共 ${list.length} 个 bin 文件`);
+    for (const [index, file] of list.entries()) {
+      batchProgress.value = `${index + 1}/${list.length} · ${file.name}`;
+      const ok = await processBinBuffer({
+        filename: file.name,
+        size: file.size,
+        arrayBuffer: () => file.arrayBuffer(),
+      });
+      if (ok) succeeded += 1;
+      else failed += 1;
+    }
+    log(failed ? 'warn' : 'ok', `批量导入完成：成功 ${succeeded}，失败 ${failed}`);
+  } finally {
+    batchBusy.value = false;
+    batchProgress.value = '';
   }
 }
 
@@ -205,6 +225,49 @@ async function handleToken() {
   } catch (error) {
     upsertRow(key, { status: '失败', detail: error.message });
     log('error', `保存失败: ${error.message}`);
+  }
+}
+
+async function regenerateAllTokens() {
+  if (regeneratingAll.value) return;
+  const accounts = readTokens().filter((account) => account?.token);
+  if (!accounts.length) {
+    log('warn', '没有可重新生成的账号');
+    return;
+  }
+  regeneratingAll.value = true;
+  let succeeded = 0;
+  let failed = 0;
+  log('info', `开始为 ${accounts.length} 个账号重新生成 Token`);
+  try {
+    for (const [index, account] of accounts.entries()) {
+      const key = `regen:${account.roleId || account.id || account.name}`;
+      upsertRow(key, {
+        name: account.name || '未命名角色',
+        server: account.server || '',
+        status: '续签中',
+        detail: `${index + 1}/${accounts.length} · 正在使用本地 bin 换 Token`,
+      });
+      try {
+        const refreshed = await refreshAccountTokenFromBin(account, { forceRefresh: true, manual: true });
+        succeeded += 1;
+        upsertRow(key, {
+          name: refreshed.account.name || account.name || '未命名角色',
+          server: refreshed.account.server || account.server || '',
+          status: '成功',
+          detail: 'Token 已重新生成并验证通过',
+          token: refreshed.token,
+        });
+        log('ok', `${refreshed.account.name || account.name || '账号'}：Token 已重新生成`);
+      } catch (error) {
+        failed += 1;
+        upsertRow(key, { status: '失败', detail: error.message });
+        log('err', `${account.name || '账号'}：重新生成失败: ${error.message}`);
+      }
+    }
+  } finally {
+    regeneratingAll.value = false;
+    log(failed ? 'warn' : 'ok', `全部重新生成完成：成功 ${succeeded}，失败 ${failed}`);
   }
 }
 
@@ -380,14 +443,15 @@ onMounted(() => {
           type="button"
           class="dropzone"
           :class="{ dragging }"
+          :disabled="batchBusy"
           @click="chooseFiles"
           @dragenter.prevent="onDragOver"
           @dragover.prevent="onDragOver"
           @dragleave.prevent="onDragLeave"
           @drop.prevent="onDrop"
         >
-          <span class="dropzone-title">把 bin 文件拖到这里，或点击选择</span>
-          支持多选；文件名格式
+          <span class="dropzone-title">{{ batchBusy ? batchProgress : '把 bin 文件拖到这里，或点击多选' }}</span>
+          {{ STANDALONE_MOBILE ? 'Android 文件选择器支持多选，可一次导入多个 bin；' : '支持一次选择多个 bin；' }}文件名格式
           <span class="dropzone-code">bin-&lt;服名&gt;服-&lt;0|1|2&gt;-&lt;roleId&gt;-&lt;角色名&gt;.bin</span><br />
           文件名不规范也能用，稍后可手动改角色名
         </button>
@@ -438,6 +502,9 @@ onMounted(() => {
         </table>
       </div>
       <div class="button-row mt12 no-margin">
+        <button :disabled="regeneratingAll || !rows.length" @click="regenerateAllTokens">
+          {{ regeneratingAll ? '正在全部重新生成…' : '全部一键重新生成 Token' }}
+        </button>
         <a class="nav-link" :href="`${pageHref('/console.html')}#/admin/dashboard`">打开 Token 管理 →</a>
         <button @click="reloadSaved">重新读取已保存账号</button>
       </div>

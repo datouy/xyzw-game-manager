@@ -237,6 +237,7 @@ async function pollCapture() {
 
 function handleTokenRefreshed(event) {
   const detail = event?.detail || {};
+  if (detail.manual) return;
   log('ok', `${detail.name || detail.roleId || '账号'}：Token 已过期，已使用本地 bin 自动续签`);
 }
 
