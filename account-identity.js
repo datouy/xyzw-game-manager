@@ -10,17 +10,15 @@ function stableHash(value) {
   return first.toString(16).padStart(8, '0') + second.toString(16).padStart(8, '0');
 }
 
-function roleIdFromToken(token) {
+function tokenRecord(token) {
   if (!token) return '';
   const text = String(token).trim();
   try {
-    const parsed = JSON.parse(text);
-    return parsed && parsed.roleId ? String(parsed.roleId) : '';
+    return JSON.parse(text);
   } catch {
     try {
       if (typeof atob !== 'function') return '';
-      const parsed = JSON.parse(atob(text));
-      return parsed && parsed.roleId ? String(parsed.roleId) : '';
+      return JSON.parse(atob(text));
     } catch {
       return '';
     }
@@ -29,11 +27,15 @@ function roleIdFromToken(token) {
 
 /** Stable identity shared by the browser console, local server and salt daemon. */
 export function accountIdentity(account = {}) {
-  const roleId = String(account.roleId || roleIdFromToken(account.token) || '').trim();
+  const token = tokenRecord(account.token);
+  const uid = String(account.uid || token?.uid || token?.roleId || '').trim();
+  if (uid) return `uid:${uid}`;
+
+  const roleId = String(account.roleId || '').trim();
   if (roleId) return `role:${roleId}`;
 
-  const token = String(account.token || '').trim();
-  if (token) return `token:${stableHash(token)}`;
+  const rawToken = String(account.token || '').trim();
+  if (rawToken) return `token:${stableHash(rawToken)}`;
 
   const id = String(account.id || '').trim();
   if (id) return `id:${id}`;

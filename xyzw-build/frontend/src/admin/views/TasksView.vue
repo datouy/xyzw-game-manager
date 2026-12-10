@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { useAccounts } from '../composables/useAccounts.js';
 import { pageHref } from '../../lib/buildMode.js';
+import { uidFromAccount } from '../../lib/tokens.js';
 import { forceReleaseConnection, loadConnectionStatus } from '../lib/accountConnection.js';
 import {
   loadAutomationSettings,
@@ -58,11 +59,12 @@ const {
   refresh: refreshAccounts,
 } = useAccounts();
 const TASK_GROUP_DEFS = [
-  { key: 'daily', title: '每日任务', description: '免费与消耗项目统一管理；竞技场默认 3 场，其他消耗项目默认不勾选。' },
+  { key: 'daily', title: '每日任务', description: '免费与有消耗项目合并管理；竞技场默认 3 场，其他消耗项目默认不勾选。' },
   { key: 'weekly', title: '周活动日常', description: '咸鱼大冲关、零价格免费物品与俱乐部宝珠碎片。' },
-  { key: 'tower', title: '爬塔', description: '普通塔与怪异塔独立执行，各自带安全上限。' },
-  { key: 'shop', title: '购买', description: '黑市按规则购买，会真实消耗货币。' },
-  { key: 'monthly', title: '月度补齐', description: '竞技场和普通捕获独立读取真实剩余进度后补齐。' },
+  { key: 'monthly', title: '月度补齐', description: '挑战补齐与月度补齐独立读取真实进度，两项默认都不勾选。' },
+  { key: 'normal-tower', title: '普通爬塔', description: '用完全部普通塔体力；失败但仍有次数会继续，连续成功最多执行 300 次。' },
+  { key: 'evo-tower', title: '怪异塔', description: '怪异塔独立爬塔，最多执行 100 次；免费钥匙、俱乐部任务钥匙、使用、合成和奖励领取集中在这里。' },
+  { key: 'shop', title: '黑市购买', description: '黑市按规则购买，会真实消耗货币。' },
 ];
 const TASK_TYPES = [
   { key: 'task-rewards', label: '任务与活跃奖励', description: '领取单项任务、日活跃与周活跃奖励。', group: 'daily', kind: 'benefit', actions: ['taskRewards'], cost: '免费', defaultSelected: true },
@@ -85,12 +87,12 @@ const TASK_TYPES = [
   { key: 'trivia', label: '咸鱼大冲关', description: '自动完成答题并领取答题奖励。', group: 'weekly', kind: 'benefit', actions: ['studyChallenge'], cost: '免费', defaultSelected: true },
   { key: 'weekly-free-goods', label: '周活动零价格物品', description: '只领取当前周活动中价格严格为 0 的商品。', group: 'weekly', kind: 'weekly', action: 'freeGoods', cost: '免费', defaultSelected: true },
   { key: 'legion-pearl', label: '俱乐部宝珠碎片', description: '每周仅购买俱乐部商品 6，调用时固定 num=1。', group: 'weekly', kind: 'weekly', action: 'legionPearl', cost: '消耗俱乐部资源' },
-  { key: 'normal-tower', label: '普通咸将塔', description: '独立连续爬塔，失败但仍有体力时继续，安全上限 300 次。', group: 'tower', kind: 'challenge', actions: ['normalTower'], cost: '消耗体力' },
-  { key: 'evo-tower', label: '怪异咸将塔', description: '独立连续爬塔，失败但仍有体力时继续，安全上限 100 次。', group: 'tower', kind: 'challenge', actions: ['evoTower'], cost: '消耗体力' },
-  { key: 'evo-tower-keys', label: '怪异塔钥匙与合成', description: '领取免费钥匙和已完成俱乐部任务钥匙，使用后合成并领取合成奖励；绝不购买付费钥匙。', group: 'tower', kind: 'challenge', actions: ['evoTowerKeys'], cost: '仅免费钥匙' },
+  { key: 'normal-tower', label: '普通咸将塔', description: '独立连续爬塔，失败但仍有体力时继续，连续成功最多 300 次。', group: 'normal-tower', kind: 'challenge', actions: ['normalTower'], cost: '消耗体力' },
+  { key: 'evo-tower', label: '怪异咸将塔', description: '独立连续爬塔，失败但仍有体力时继续，连续成功最多 100 次。', group: 'evo-tower', kind: 'challenge', actions: ['evoTower'], cost: '消耗体力' },
+  { key: 'evo-tower-keys', label: '钥匙、合成与奖励', description: '领取每 3 小时 1 把的免费钥匙和已完成俱乐部任务钥匙，使用后自动或手动合成并领取合成奖励；不购买付费钥匙。', group: 'evo-tower', kind: 'challenge', actions: ['evoTowerKeys'], cost: '仅免费钥匙' },
   { key: 'blackmarket', label: '黑市按规则购买', description: '按下方价格或折扣规则购买，会消耗金币或金砖。', group: 'shop', kind: 'blackmarket', cost: '消耗金币/金砖' },
-  { key: 'monthly-capture', label: '月度普通捕获', description: '只调用普通捕获，逐批补齐到 320 次。', group: 'monthly', kind: 'monthly', action: 'normalCapture', target: 320, unit: '次', cost: '消耗普通捕获次数', defaultSelected: true },
-  { key: 'monthly-arena', label: '月度咸神争霸', description: '逐场挑战并累计积分，直到本月 240 分。', group: 'monthly', kind: 'monthly', action: 'arena', target: 240, unit: '积分', cost: '消耗挑战次数', defaultSelected: true },
+  { key: 'monthly-arena', label: '挑战补齐（咸神争霸）', description: '逐场挑战并累计积分，直到本月 240 分；默认不勾选。', group: 'monthly', kind: 'monthly', action: 'arena', target: 240, unit: '积分', cost: '消耗挑战次数' },
+  { key: 'monthly-capture', label: '月度补齐（普通捕获）', description: '只调用普通捕获，逐批补齐到 320 次；默认不勾选。', group: 'monthly', kind: 'monthly', action: 'normalCapture', target: 320, unit: '次', cost: '消耗普通捕获次数' },
 ];
 const allowedTasks = TASK_TYPES.map((item) => item.key);
 const DEFAULT_TASK_TYPES = TASK_TYPES.filter((item) => item.defaultSelected).map((item) => item.key);
@@ -104,13 +106,10 @@ const TASK_PLANS_STORAGE_KEY = 'xyzwTaskPlansV1';
 const ACTIVE_TASK_PLAN_STORAGE_KEY = 'xyzwTaskPlanActiveV1';
 const TASK_SELECTION_STORAGE_KEY = 'xyzwTaskSelectionV1';
 const SELECTED_ACCOUNTS_STORAGE_KEY = 'xyzwTaskSelectedAccountsV1';
-const TASK_CONCURRENCY_STORAGE_KEY = 'xyzwTaskConcurrencyV1';
 const ARENA_COUNT_STORAGE_KEY = 'xyzwArenaCountV1';
 const STANDARD_PLAN_REVISION_KEY = 'xyzwTaskStandardRevision';
-const STANDARD_PLAN_REVISION = 'weekly-tower-routine-v2';
+const STANDARD_PLAN_REVISION = 'daily-weekly-tower-monthly-v3';
 const STANDARD_PLAN_ID = '';
-const DEFAULT_TASK_CONCURRENCY = 4;
-const MAX_TASK_CONCURRENCY = 6;
 const MAX_CONNECTION_SESSIONS = 24;
 const requestedTask = String(route.query.task || '').replaceAll('_', '-');
 const requestedTasks = requestedTask === 'towers' ? ['normal-tower', 'evo-tower', 'evo-tower-keys'] : [requestedTask];
@@ -121,13 +120,16 @@ const MOBILE_TABS = [
   { key: 'activity', label: '活动助手', icon: '活' },
   { key: 'tools', label: '工具', icon: '工' },
 ];
-const MOBILE_DAILY_GROUPS = TASK_GROUPS.filter((group) => group.key !== 'monthly');
+const MOBILE_DAILY_GROUPS = TASK_GROUPS.filter((group) => group.key === 'daily');
+const MOBILE_ACTIVITY_GROUP_KEYS = new Set(['weekly', 'monthly', 'normal-tower', 'evo-tower', 'shop']);
+const MOBILE_ACTIVITY_GROUPS = TASK_GROUPS.filter((group) => MOBILE_ACTIVITY_GROUP_KEYS.has(group.key));
 const MOBILE_CLUB_TASKS = TASK_TYPES.filter((item) => ['legion-sign-in', 'legion-boss'].includes(item.key));
-const MOBILE_ACTIVITY_TASKS = TASK_TYPES.filter((item) => item.group === 'monthly' || item.key === 'blackmarket');
+const MOBILE_ACTIVITY_TASKS = MOBILE_ACTIVITY_GROUPS.flatMap((group) => group.items);
+const MOBILE_ACTIVITY_TASK_KEYS = new Set(MOBILE_ACTIVITY_TASKS.map((item) => item.key));
 const mobileTaskTab = ref(
   route.hash === '#automation'
     ? 'tools'
-    : ['monthly-capture', 'monthly-arena', 'blackmarket'].includes(requestedTask)
+    : requestedTask === 'towers' || MOBILE_ACTIVITY_TASK_KEYS.has(requestedTask)
       ? 'activity'
       : ['legion-sign-in', 'legion-boss'].includes(requestedTask)
         ? 'club'
@@ -140,8 +142,8 @@ const selected = ref(
     : accounts.value.filter((account) => selectedAccountKeys.includes(accountKey(account))).map(accountKey),
 );
 const running = ref(false);
-const taskConcurrency = ref(loadTaskConcurrency());
-const storedTaskSelection = hasTaskQuery ? null : loadTaskSelection();
+const hasCurrentStandardRevision = localStorage.getItem(STANDARD_PLAN_REVISION_KEY) === STANDARD_PLAN_REVISION;
+const storedTaskSelection = hasTaskQuery || !hasCurrentStandardRevision ? null : loadTaskSelection();
 const selectedTaskTypes = ref(hasTaskQuery ? requestedTasks : (storedTaskSelection ?? [...DEFAULT_TASK_TYPES]));
 const results = reactive([]);
 const logs = ref([]);
@@ -162,7 +164,6 @@ const weeklySnapshots = reactive({});
 const weeklyLoading = ref(false);
 const savedTaskPlans = ref(loadTaskPlans());
 const rememberedPlanId = localStorage.getItem(ACTIVE_TASK_PLAN_STORAGE_KEY) || '';
-const hasCurrentStandardRevision = localStorage.getItem(STANDARD_PLAN_REVISION_KEY) === STANDARD_PLAN_REVISION;
 const activePlanId = ref(
   !hasTaskQuery
   && hasCurrentStandardRevision
@@ -172,6 +173,7 @@ const activePlanId = ref(
 );
 if (!hasTaskQuery && !hasCurrentStandardRevision) {
   localStorage.removeItem(ACTIVE_TASK_PLAN_STORAGE_KEY);
+  localStorage.removeItem(TASK_SELECTION_STORAGE_KEY);
   localStorage.setItem(STANDARD_PLAN_REVISION_KEY, STANDARD_PLAN_REVISION);
 }
 const planFeedback = ref('');
@@ -195,6 +197,12 @@ let connectionTimer = null;
 const selectedAccounts = computed(() => {
   return accounts.value.filter((account) => selected.value.includes(accountKey(account)));
 });
+
+const selectedWechatGroups = computed(() => groupAccountsByWechat(selectedAccounts.value));
+const selectedWechatCount = computed(() => selectedWechatGroups.value.length);
+const selectedUnknownWechatCount = computed(() => (
+  selectedAccounts.value.filter((account) => !uidFromAccount(account)).length
+));
 
 const selectedDailyTasks = computed(() => TASK_TYPES
   .filter((item) => item.kind === 'daily' && isTaskSelected(item.key))
@@ -384,16 +392,6 @@ function loadSelectedAccountKeys() {
   }
 }
 
-function normalizeTaskConcurrency(value) {
-  const number = Math.floor(Number(value));
-  if (!Number.isFinite(number)) return DEFAULT_TASK_CONCURRENCY;
-  return Math.min(MAX_TASK_CONCURRENCY, Math.max(1, number));
-}
-
-function loadTaskConcurrency() {
-  return normalizeTaskConcurrency(localStorage.getItem(TASK_CONCURRENCY_STORAGE_KEY));
-}
-
 function loadArenaCount() {
   return normalizeArenaCount(localStorage.getItem(ARENA_COUNT_STORAGE_KEY), 3);
 }
@@ -518,12 +516,6 @@ watch(activePlanId, (value) => {
   else localStorage.removeItem(ACTIVE_TASK_PLAN_STORAGE_KEY);
 });
 
-watch(taskConcurrency, (value) => {
-  const normalized = normalizeTaskConcurrency(value);
-  if (normalized !== value) taskConcurrency.value = normalized;
-  localStorage.setItem(TASK_CONCURRENCY_STORAGE_KEY, String(normalized));
-});
-
 watch(arenaCount, (value) => {
   const normalized = normalizeArenaCount(value, 3);
   if (normalized !== value) arenaCount.value = normalized;
@@ -545,6 +537,19 @@ watch(selected, (value) => {
 
 function accountKey(account) {
   return account.id || account.name;
+}
+
+function groupAccountsByWechat(items) {
+  const groups = new Map();
+  for (const account of items) {
+    const uid = uidFromAccount(account);
+    // Unknown UIDs are kept together so the scheduler never risks two roles
+    // from the same WeChat running at the same time.
+    const key = uid ? `uid:${uid}` : 'uid:unknown';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(account);
+  }
+  return [...groups.values()];
 }
 
 function connectionState(account) {
@@ -814,7 +819,14 @@ function taskCostClass(definition) {
 }
 
 function taskGroupIcon(group) {
-  return { daily: '日', weekly: '周', tower: '塔', shop: '市', monthly: '月' }[group.key] || '挑';
+  return {
+    daily: '日',
+    weekly: '周',
+    monthly: '月',
+    'normal-tower': '普',
+    'evo-tower': '异',
+    shop: '市',
+  }[group.key] || '挑';
 }
 
 function blackMarketSnapshot(account) {
@@ -1314,17 +1326,11 @@ async function execute(account) {
   await updateResult(account, taskOutcome(completed, failed, tasks.length));
 }
 
-async function runAccountPool(items, concurrency, worker) {
-  let nextIndex = 0;
-  const workerCount = Math.min(items.length, normalizeTaskConcurrency(concurrency));
-  const runners = Array.from({ length: workerCount }, async () => {
-    while (nextIndex < items.length) {
-      const index = nextIndex;
-      nextIndex += 1;
-      await worker(items[index], index);
-    }
-  });
-  await Promise.all(runners);
+async function runWechatPools(items, worker) {
+  const groups = groupAccountsByWechat(items);
+  await Promise.all(groups.map(async (group) => {
+    for (const account of group) await worker(account);
+  }));
 }
 
 function validateSelection() {
@@ -1351,9 +1357,13 @@ async function run() {
   const targets = selectedAccounts.value;
   running.value = true;
   try {
-    const concurrency = Math.min(normalizeTaskConcurrency(taskConcurrency.value), targets.length);
-    log('info', `开始执行：${targets.length} 个角色，同时处理 ${concurrency} 个`);
-    await runAccountPool(targets, concurrency, async (account) => {
+    const groups = groupAccountsByWechat(targets);
+    const unknownCount = targets.filter((account) => !uidFromAccount(account)).length;
+    log('info', `开始执行：${targets.length} 个角色，${groups.length} 个微信号并行；同一微信号内串行`);
+    if (unknownCount) {
+      log('warn', `${unknownCount} 个角色缺少微信 UID，已合并到同一串行队列；建议先刷新连接补全 UID`);
+    }
+    await runWechatPools(targets, async (account) => {
       try {
         await execute(account);
       } catch (error) {
@@ -1687,19 +1697,19 @@ async function run() {
         </template>
 
         <template v-else-if="mobileTaskTab === 'activity'">
-          <details class="mobile-task-row">
+          <details v-for="group in MOBILE_ACTIVITY_GROUPS" :key="group.key" class="mobile-task-row">
             <summary>
-              <span class="mobile-task-icon">活</span>
+              <span class="mobile-task-icon">{{ taskGroupIcon(group) }}</span>
               <span class="mobile-task-summary">
-                <strong>活动任务</strong>
-                <small>月度捕获、咸神争霸与黑市规划</small>
+                <strong>{{ group.title }}</strong>
+                <small>{{ group.description }}</small>
               </span>
-              <span class="mobile-task-badge">{{ selectedTaskCount(MOBILE_ACTIVITY_TASKS) }}/{{ MOBILE_ACTIVITY_TASKS.length }}</span>
+              <span class="mobile-task-badge">{{ selectedTaskCount(group.items) }}/{{ group.items.length }}</span>
               <span class="mobile-task-chevron">›</span>
             </summary>
             <div class="mobile-task-body">
               <div class="mobile-check-list">
-                <label v-for="definition in MOBILE_ACTIVITY_TASKS" :key="definition.key" class="mobile-check-row" :class="{ selected: isTaskSelected(definition.key) }">
+                <label v-for="definition in group.items" :key="definition.key" class="mobile-check-row" :class="{ selected: isTaskSelected(definition.key) }">
                   <input v-model="selectedTaskTypes" type="checkbox" :value="definition.key" :disabled="running" />
                   <span>
                     <strong>{{ definition.label }}</strong>
@@ -1707,6 +1717,11 @@ async function run() {
                   </span>
                   <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
                 </label>
+              </div>
+              <div class="button-row mobile-task-actions">
+                <button class="btn small" type="button" :disabled="running" @click="selectDefaultTasks">恢复默认</button>
+                <button class="btn small" type="button" :disabled="running" @click="setTaskGroupSelection(group, true)">全选本组</button>
+                <button class="btn small" type="button" :disabled="running" @click="setTaskGroupSelection(group, false)">全不选</button>
               </div>
             </div>
           </details>
@@ -1971,14 +1986,12 @@ async function run() {
       <div class="mobile-run-dock">
         <div>
           <strong>{{ selected.length }} 个角色 · {{ selectedTaskTypes.length }} 项任务</strong>
-          <span>{{ blockingReasons[0] || (running ? `正在并发执行 ${taskConcurrency} 个角色` : '只执行当前勾选的项目') }}</span>
+          <span>{{ blockingReasons[0] || (running ? `按 ${selectedWechatCount} 个微信号并行执行` : (selectedUnknownWechatCount ? `${selectedUnknownWechatCount} 个角色缺少 UID，已统一串行` : '每个微信号同时只连接 1 个角色')) }}</span>
         </div>
-        <label class="mobile-concurrency-select">
-          <span>并发</span>
-          <select v-model.number="taskConcurrency" :disabled="running" aria-label="同时执行的角色数">
-            <option v-for="count in MAX_TASK_CONCURRENCY" :key="count" :value="count">{{ count }}</option>
-          </select>
-        </label>
+        <span class="mobile-concurrency-count">
+          <span>微信号并发</span>
+          <strong>{{ selectedWechatCount }}</strong>
+        </span>
         <button class="btn primary" type="button" :disabled="!canRun" @click="run">
           {{ running ? '执行中…' : '执行任务' }}
         </button>
@@ -2180,11 +2193,9 @@ async function run() {
             <span v-for="reason in blockingReasons" :key="reason">{{ reason }}</span>
           </div>
           <div class="task-concurrency-row">
-            <label for="task-concurrency">同时执行</label>
-            <select id="task-concurrency" v-model.number="taskConcurrency" class="select" :disabled="running">
-              <option v-for="count in MAX_TASK_CONCURRENCY" :key="count" :value="count">{{ count }} 个角色</option>
-            </select>
-            <span>推荐 4 个；长任务会自动换连接并从已确认进度继续。</span>
+            <label>并发方式</label>
+            <strong class="task-concurrency-value">{{ selectedWechatCount }} 个微信号</strong>
+            <span>{{ selectedUnknownWechatCount ? `${selectedUnknownWechatCount} 个角色缺少微信 UID，已统一放入同一串行队列；请先刷新连接补全 UID。` : '不同微信号各连接 1 个角色并行；同一微信号下所有角色严格串行。' }}</span>
           </div>
           <button class="btn primary task-run-button" :disabled="!canRun" @click="run">
             {{ running ? '执行中…' : `对 ${selected.length} 个角色执行 ${selectedTaskTypes.length} 项任务` }}
@@ -2194,7 +2205,7 @@ async function run() {
     </section>
 
     <div class="daily-safety-note">
-      多账号会按设置的并发数同时执行。月度长任务每推进一段会主动切换新连接，并从游戏中的真实进度继续；断线后不会继续向旧连接发送免费钓鱼等后续任务。出现限速仍会立即停止当前角色。
+      任务按微信 UID 分组：不同微信号最多各同时连接 1 个角色，同一微信号下的多个角色严格串行。月度长任务每推进一段会主动切换新连接，并从游戏中的真实进度继续；出现限速仍会立即停止当前角色。
     </div>
 
     <section id="automation" class="surface card automation-card" @change="persistAutomationSettings">

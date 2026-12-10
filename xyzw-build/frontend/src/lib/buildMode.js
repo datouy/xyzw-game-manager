@@ -1,4 +1,4 @@
-export const STANDALONE_MOBILE = import.meta.env.VITE_MOBILE_STANDALONE === 'true';
+export const STANDALONE_MOBILE = import.meta.env?.VITE_MOBILE_STANDALONE === 'true';
 
 export function pageHref(path) {
   if (!path) return path;
