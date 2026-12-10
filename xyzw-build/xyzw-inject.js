@@ -4,6 +4,10 @@
  *   身份牌 · 阵容 · 咸将塔 · 盐罐 · 挂机 · 每日任务 · 账号 · 抓号
  */
 import { Agent, CLIENT_VERSION, normalizeToken } from '/xyzw-proto.js';
+import {
+  isTokenRefreshCandidate,
+  refreshAccountTokenFromBin,
+} from '/frontend/src/lib/tokens.js?v=20261210-1';
 
 const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.png"],103:["关羽","/team/guanyu.png"],104:["诸葛亮","/team/zhugeliang.png"],105:["周瑜","/team/zhouyu.png"],106:["太史慈","/team/taishici.png"],107:["吕布","/team/lvbu.png"],108:["华佗","/team/huatuo.png"],109:["甄姬","/team/zhenji.png"],110:["黄月英","/team/huangyueying.png"],111:["孙策","/team/sunce.png"],112:["贾诩","/team/jiaxu.png"],113:["曹仁","/team/caoren.png"],114:["姜维","/team/jiangwei.png"],115:["孙坚","/team/sunjian.png"],116:["公孙瓒","/team/gongsunzan.png"],117:["典韦","/team/dianwei.png"],118:["赵云","/team/zhaoyun.png"],119:["大乔","/team/daqiao.png"],120:["张角","/team/zhangjiao.png"],201:["徐晃","/team/xuhuang.png"],202:["荀彧","/team/xunyu.png"],203:["典韦","/team/xiaodianwei.png"],204:["张飞","/team/zhangfei.png"],205:["赵云","/team/xiaozhaoyun.png"],206:["庞统","/team/pangtong.png"],207:["鲁肃","/team/lusu.png"],208:["陆逊","/team/luxun.png"],209:["甘宁","/team/ganning.png"],210:["貂蝉","/team/diaochan.png"],211:["董卓","/team/dongzhuo.png"],212:["张角","/team/xiaozhangjiao.png"],213:["张辽","/team/zhangliao.png"],214:["夏侯惇","/team/xiahoudun.png"],215:["许褚","/team/xuzhu.png"],216:["夏侯渊","/team/xiahouyuan.png"],217:["魏延","/team/weiyan.png"],218:["黄忠","/team/huangzhong.png"],219:["马超","/team/machao.png"],220:["马岱","/team/madai.png"],221:["吕蒙","/team/lvmeng.png"],222:["黄盖","/team/huanggai.png"],223:["蔡文姬","/team/caiwenji.png"],224:["小乔","/team/xiaoqiao.png"],225:["袁绍","/team/yuanshao.png"],226:["华雄","/team/huaxiong.png"],227:["颜良","/team/yanliang.png"],228:["文丑","/team/wenchou.png"],301:["周泰","/team/zhoutai.png"],302:["许攸","/team/xuyou.png"],303:["于禁","/team/yujin.png"],304:["张星彩","/team/zhangxingcai.png"],305:["关银屏","/team/guanyinping.png"],306:["关平","/team/guanping.png"],307:["程普","/team/chengpu.png"],308:["张昭","/team/zhangzhao.png"],309:["陆绩","/team/luji.png"],310:["吕玲绮","/team/lvlingqi.png"],311:["潘凤","/team/panfeng.png"],312:["邢道荣","/team/xingdaorong.png"],313:["祝融夫人","/team/zhurongfuren.png"],314:["孟获","/team/menghuo.png"]};
 
@@ -473,13 +477,28 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
 
   /* ---------------- 协议 ---------------- */
   async function withRole(acc, fn) {
-    const agent = new Agent(normalizeToken(acc.token), { onLog: () => {} });
+    let agent = new Agent(normalizeToken(acc.token), { onLog: () => {} });
     try {
-      await agent.connect(20000);
-      const r = await agent.send('role_getroleinfo', {
-        clientVersion: CLIENT_VERSION, inviteUid: 0, platform: 'hortor', platformExt: 'mix', scene: '',
-      }, 20000);
-      if (r.code !== 0) throw new Error(`code=${r.code} ${r.error || ''}`);
+      let r;
+      try {
+        await agent.connect(20000);
+        r = await agent.send('role_getroleinfo', {
+          clientVersion: CLIENT_VERSION, inviteUid: 0, platform: 'hortor', platformExt: 'mix', scene: '',
+        }, 20000);
+        if (r.code !== 0) throw new Error(`code=${r.code} ${r.error || ''}`);
+      } catch (error) {
+        if (!isTokenRefreshCandidate(error)) throw error;
+        agent.close();
+        log('info', `${acc.name || '账号'}｜Token 已失效，正在使用本地 bin 自动续签…`);
+        await refreshAccountTokenFromBin(acc);
+        log('ok', `${acc.name || '账号'}｜Token 已自动续签`);
+        agent = new Agent(normalizeToken(acc.token), { onLog: () => {} });
+        await agent.connect(20000);
+        r = await agent.send('role_getroleinfo', {
+          clientVersion: CLIENT_VERSION, inviteUid: 0, platform: 'hortor', platformExt: 'mix', scene: '',
+        }, 20000);
+        if (r.code !== 0) throw new Error(`code=${r.code} ${r.error || ''}`);
+      }
       return await fn(agent, r.body.role || {});
     } finally { agent.close(); }
   }

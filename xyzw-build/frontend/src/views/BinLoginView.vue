@@ -116,9 +116,11 @@ async function processBinBuffer({ filename, size, arrayBuffer }) {
       name,
       server,
       status: '成功',
-      detail: info ? `登录成功 ${info.name || ''} Lv.${info.level || '-'}` : '已保存（连接未验证）',
+      detail: info
+        ? `登录成功 ${info.name || ''} Lv.${info.level || '-'} · 自动续签已启用`
+        : '已保存（连接未验证）· 自动续签已启用',
     });
-    log('ok', `${name} 已写入账号列表`);
+    log('ok', `${name} 已写入账号列表，bin 已缓存；Token 过期后会自动续签`);
   } catch (error) {
     upsertRow(key, { status: '失败', detail: error.message });
     log('error', `${filename} 失败: ${error.message}`);
@@ -195,9 +197,11 @@ async function handleToken() {
     upsertRow(key, {
       token,
       status: info ? '成功' : '已保存',
-      detail: info ? `登录成功 ${info.name || ''} Lv.${info.level || '-'}` : '已保存（未验证）',
+      detail: info
+        ? `登录成功 ${info.name || ''} Lv.${info.level || '-'} · 未缓存 bin`
+        : '已保存（未验证）· 未缓存 bin',
     });
-    log('ok', `${name} 已写入账号列表`);
+    log('ok', `${name} 已写入账号列表；纯 Token 模式无法自动续签，建议改用 bin 导入`);
   } catch (error) {
     upsertRow(key, { status: '失败', detail: error.message });
     log('error', `保存失败: ${error.message}`);
@@ -243,7 +247,7 @@ function reloadSaved() {
     name: token.name || '未命名',
     server: token.server || '',
     status: '已保存',
-    detail: `${(token.token || '').slice(0, 24)}…`,
+    detail: token.binKey ? '已保存 · 自动续签已启用' : '已保存 · 未缓存续签 bin',
     token: token.token || '',
   }));
   log('info', `已保存账号 ${rows.value.length} 个`);
@@ -280,7 +284,9 @@ async function importTokenUrl(tokenUrl) {
       upsertRow(key, {
         token,
         status: info ? '成功' : '已保存',
-        detail: info ? `登录成功 ${info.name || ''} Lv.${info.level || '-'}` : '已保存（未验证）',
+        detail: info
+          ? `登录成功 ${info.name || ''} Lv.${info.level || '-'} · 未缓存 bin`
+          : '已保存（未验证）· 未缓存 bin',
       });
       log('ok', `${name} 已写入账号列表`);
       try {

@@ -88,7 +88,8 @@ async function cleanJunk(silent = false) {
   syncDrafts();
   write();
   log('ok', `已从 localStorage 删除 ${removed} 条，保留 ${keep.length} 条`);
-  await cleanIndexedDb(new Set(keep.map((token) => token.name)), log);
+  const keepBins = new Set(keep.flatMap((token) => [token.name, token.binKey]).filter(Boolean));
+  await cleanIndexedDb(keepBins, log);
   log('ok', '清理完成，刷新主程序页面即可看到干净列表');
   try {
     fetch(`/_bins/cleaned?removed=${removed}&kept=${keep.length}`, { cache: 'no-store' });

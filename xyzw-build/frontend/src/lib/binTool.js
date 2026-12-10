@@ -2,8 +2,10 @@ import { Agent, BON, CLIENT_VERSION, decryptAny } from '../../../xyzw-proto.js';
 
 export const AUTH_URL = 'https://xxz-xyzw.hortorgames.com/login/authuser?_seq=1';
 
-export async function binToToken(buffer) {
+export async function binToToken(buffer, { timeoutMs = 20000 } = {}) {
   let response;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     response = await fetch(AUTH_URL, {
       method: 'POST',
@@ -11,9 +13,13 @@ export async function binToToken(buffer) {
       body: buffer,
       referrerPolicy: 'no-referrer',
       mode: 'cors',
+      signal: controller?.signal,
     });
-  } catch {
+  } catch (error) {
+    if (error?.name === 'AbortError') throw new Error(`登录接口请求超时（${timeoutMs}ms），请检查网络`);
     throw new Error('请求被浏览器拦截（CORS 或网络不通）。请改用命令行：node bin-tool.mjs 文件.bin');
+  } finally {
+    if (timer) clearTimeout(timer);
   }
   if (!response.ok) throw new Error(`接口返回 HTTP ${response.status}`);
   const arrayBuffer = await response.arrayBuffer();

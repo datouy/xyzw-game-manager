@@ -670,6 +670,11 @@ function handleAccountStorage(event) {
   scheduleDailyProgressRefresh(700);
 }
 
+function handleTokenRefreshed(event) {
+  const detail = event?.detail || {};
+  log('ok', `${detail.name || detail.roleId || '账号'}：Token 已过期，已使用本地 bin 自动续签`);
+}
+
 function isSelected(account) {
   return selected.value.includes(accountKey(account));
 }
@@ -774,12 +779,14 @@ onMounted(() => {
   scheduleDailyProgressRefresh(900);
   connectionTimer = window.setInterval(() => refreshConnectionStatuses(), 10000);
   window.addEventListener('storage', handleAccountStorage);
+  window.addEventListener('xyzw:token-refreshed', handleTokenRefreshed);
 });
 
 onUnmounted(() => {
   if (connectionTimer) window.clearInterval(connectionTimer);
   if (dailyStatusTimer) window.clearTimeout(dailyStatusTimer);
   window.removeEventListener('storage', handleAccountStorage);
+  window.removeEventListener('xyzw:token-refreshed', handleTokenRefreshed);
   unsubscribeHangupSchedule?.();
   unsubscribeSaltSchedule?.();
   unsubscribeLegacySchedule?.();

@@ -1,5 +1,10 @@
+import { binToToken, verifyToken } from './binTool.js';
+
 export const LS_KEY = 'gameTokens';
 export const DB_NAME = 'xyzw_token_db';
+const TOKEN_REFRESH_COOLDOWN_MS = 45_000;
+const tokenRefreshInFlight = new Map();
+const tokenRefreshFailures = new Map();
 
 function normalizedRoleId(value) {
   const text = String(value || '').trim();
@@ -85,6 +90,290 @@ export function readTokens() {
 
 export function writeTokens(tokens) {
   localStorage.setItem(LS_KEY, JSON.stringify(mergeTokenRecords(tokens)));
+}
+
+function uniqueStrings(values) {
+  return [...new Set(values.map((value) => String(value || '').trim()).filter(Boolean))];
+}
+
+function stableBinKey(account) {
+  const roleId = roleIdFromAccount(account);
+  if (roleId) return `role:${roleId}`;
+  const name = String(account?.name || '').trim();
+  if (name) return `name:${name}`;
+  const uid = uidFromAccount(account);
+  return uid ? `uid:${uid}` : '';
+}
+
+function binCandidates(account) {
+  const name = String(account?.name || '').trim();
+  return uniqueStrings([
+    account?.binKey,
+    stableBinKey(account),
+    name,
+    name ? `name:${name}` : '',
+  ]);
+}
+
+function tokenRefreshKey(account) {
+  return roleIdFromAccount(account)
+    || uidFromAccount(account)
+    || String(account?.id || account?.name || '').trim();
+}
+
+function idbRequest(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function idbTransactionDone(tx) {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+  });
+}
+
+async function normalizeBinBuffer(value) {
+  if (!value) return null;
+  if (value instanceof ArrayBuffer) return value.byteLength ? value : null;
+  if (ArrayBuffer.isView(value)) {
+    return value.byteLength ? value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) : null;
+  }
+  if (typeof Blob !== 'undefined' && value instanceof Blob) {
+    const buffer = await value.arrayBuffer();
+    return buffer.byteLength ? buffer : null;
+  }
+  return null;
+}
+
+export function isTokenRefreshCandidate(error) {
+  const text = typeof error === 'string'
+    ? error
+    : String(error?.message || error?.error || '');
+  return /1006|1005|连接已关闭|WebSocket\s*(?:被关闭|连接错误|未连接|连接超时)|token\s*(?:失效|过期)|unauthorized/i.test(text);
+}
+
+export function clearTokenRefreshCooldown(account) {
+  tokenRefreshFailures.delete(tokenRefreshKey(account));
+}
+
+export async function readCachedAccountBin(account) {
+  const db = await openTokenDb({ create: false });
+  if (!db) return null;
+  try {
+    if (!db.objectStoreNames.contains('kv')) return null;
+    const tx = db.transaction('kv', 'readonly');
+    const store = tx.objectStore('kv');
+    for (const key of binCandidates(account)) {
+      const row = await idbRequest(store.get(key));
+      const buffer = await normalizeBinBuffer(row?.value);
+      if (buffer) return { key: row.key || key, buffer, updatedAt: row.updatedAt || '' };
+    }
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+async function fetchCaptureBin(account) {
+  if (typeof fetch !== 'function') return null;
+  try {
+    let binFile = account?.binFile || '';
+    if (!binFile) {
+      const response = await fetch('/api/capture/accounts', { cache: 'no-store' });
+      if (!response.ok) return null;
+      const payload = await response.json();
+      const rows = Array.isArray(payload?.accounts) ? payload.accounts : [];
+      const roleId = roleIdFromAccount(account);
+      const uid = uidFromAccount(account);
+      const match = rows.find((item) => roleId && String(item.roleId || '') === roleId)
+        || rows.find((item) => item.name === account?.name && (!uid || String(item.uid || '') === uid));
+      binFile = match?.binFile || '';
+    }
+    if (!binFile) return null;
+    const response = await fetch(`/api/capture/bin?file=${encodeURIComponent(binFile)}`, {
+      cache: 'no-store',
+    });
+    if (!response.ok) return null;
+    return response.arrayBuffer();
+  } catch {
+    return null;
+  }
+}
+
+async function writeCachedBin(account, buffer, key) {
+  if (!buffer || !key) return false;
+  const db = await openTokenDb();
+  if (!db) return false;
+  try {
+    const tx = db.transaction('kv', 'readwrite');
+    tx.objectStore('kv').put({
+      key,
+      roleId: roleIdFromAccount(account),
+      name: account?.name || '',
+      value: buffer,
+      updatedAt: new Date().toISOString(),
+    });
+    await idbTransactionDone(tx);
+    return true;
+  } finally {
+    db.close();
+  }
+}
+
+async function persistRefreshedToken(account, { token, role, binKey }) {
+  const list = mergeTokenRecords(readTokens());
+  const expectedRoleId = roleIdFromAccount(account);
+  const actualRoleId = normalizedRoleId(role?.roleId || role?.id) || expectedRoleId;
+  const currentId = String(account?.id || '');
+  let index = actualRoleId
+    ? list.findIndex((item) => roleIdFromAccount(item) === actualRoleId)
+    : -1;
+  if (index < 0 && currentId) index = list.findIndex((item) => String(item?.id || '') === currentId);
+  if (index < 0) index = list.findIndex((item) => item?.name === account?.name);
+
+  const existing = index >= 0 ? list[index] : account;
+  const now = new Date().toISOString();
+  const updated = {
+    ...existing,
+    id: actualRoleId || existing?.id || `token_${Date.now()}`,
+    roleId: actualRoleId || existing?.roleId || '',
+    uid: String(role?.uid || existing?.uid || uidFromAccount(account) || '').trim(),
+    name: role?.name || role?.roleName || existing?.name || account?.name || '未命名角色',
+    nameSource: 'game',
+    server: role?.serverName || role?.server || existing?.server || '',
+    level: role?.level || role?.lv || existing?.level || 1,
+    token,
+    binKey: existing?.binKey || binKey || '',
+    updatedAt: now,
+    lastUsed: now,
+    tokenRefreshedAt: now,
+    verified: true,
+  };
+  if (index >= 0) list[index] = updated;
+  else list.push(updated);
+  writeTokens(list);
+  Object.assign(account, updated);
+
+  let db = null;
+  try {
+    db = await openTokenDb();
+    if (db) {
+      const tx = db.transaction('gameTokens', 'readwrite');
+      tx.objectStore('gameTokens').put({
+        roleId: updated.roleId || updated.id,
+        roleName: updated.name,
+        server: updated.server,
+        token,
+        wsUrl: null,
+        createdAt: existing?.createdAt || now,
+        updatedAt: now,
+        isActive: true,
+      });
+      await idbTransactionDone(tx);
+    }
+  } catch {
+    // localStorage remains the authoritative account store.
+  } finally {
+    db?.close();
+  }
+
+  return updated;
+}
+
+export async function refreshAccountTokenFromBin(account, dependencies = {}) {
+  const key = tokenRefreshKey(account);
+  if (!key) throw new Error('账号缺少身份信息，无法自动续签 Token');
+
+  const failedAt = tokenRefreshFailures.get(key);
+  if (failedAt && Date.now() - failedAt.at < TOKEN_REFRESH_COOLDOWN_MS) {
+    throw new Error(failedAt.message);
+  }
+  if (tokenRefreshInFlight.has(key)) return tokenRefreshInFlight.get(key);
+
+  const task = (async () => {
+    let cached = null;
+    try {
+      cached = dependencies.loadBin
+        ? await dependencies.loadBin(account)
+        : await readCachedAccountBin(account);
+    } catch (error) {
+      throw new Error(`读取本地 bin 失败：${error.message}`);
+    }
+    if (!cached) {
+      const captured = dependencies.fetchCaptureBin
+        ? await dependencies.fetchCaptureBin(account)
+        : await fetchCaptureBin(account);
+      if (!captured) {
+        throw new Error('Token 已失效，但本机没有保存可续签的 bin。请在“bin 登录”页导入一次 bin，之后会自动续签。');
+      }
+      cached = { key: stableBinKey(account) || account?.name || '', buffer: captured };
+    }
+    const source = cached.buffer || cached;
+    const binKey = cached.key || stableBinKey(account) || account?.name || '';
+
+    let converted;
+    try {
+      converted = await (dependencies.convertBin || binToToken)(source);
+    } catch (error) {
+      throw new Error(`bin 自动换 Token 失败：${error.message}`);
+    }
+
+    let role;
+    try {
+      role = await (dependencies.verifyToken || verifyToken)(converted.token);
+    } catch (error) {
+      throw new Error(`新 Token 验证失败：${error.message}`);
+    }
+
+    const expectedRoleId = roleIdFromAccount(account);
+    const actualRoleId = normalizedRoleId(role?.roleId || role?.id);
+    if (expectedRoleId && actualRoleId && expectedRoleId !== actualRoleId) {
+      throw new Error(
+        `bin 当前续签到“${role?.name || actualRoleId}”，与角色“${account?.name || expectedRoleId}”不一致；`
+        + '请在游戏中切换到该角色后重新抓取 bin。',
+      );
+    }
+
+    const updated = await (dependencies.persistToken || persistRefreshedToken)(account, {
+      token: converted.token,
+      role,
+      binKey,
+    });
+    if (!cached.key) await writeCachedBin(updated, source, binKey);
+    tokenRefreshFailures.delete(key);
+
+    const result = {
+      account: updated,
+      token: converted.token,
+      role,
+      refreshedAt: updated.tokenRefreshedAt,
+    };
+    if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('xyzw:token-refreshed', {
+        detail: {
+          key: updated.roleId || updated.id || updated.name,
+          name: updated.name,
+          roleId: updated.roleId,
+          refreshedAt: updated.tokenRefreshedAt,
+        },
+      }));
+    }
+    return result;
+  })();
+
+  tokenRefreshInFlight.set(key, task);
+  try {
+    return await task;
+  } catch (error) {
+    tokenRefreshFailures.set(key, { at: Date.now(), message: error.message });
+    throw error;
+  } finally {
+    tokenRefreshInFlight.delete(key);
+  }
 }
 
 export function roleIdOf(token) {
@@ -173,6 +462,8 @@ export async function saveCapturedAccount(account) {
     ),
   );
   const existing = index >= 0 ? list[index] : null;
+  const capturedBin = account.binBuffer || await fetchCaptureBin(account);
+  const binKey = existing?.binKey || (capturedBin ? stableBinKey(account) || account.name || '' : '');
   const incomingName = String(account.name || '').trim();
   const useIncomingName = !isPlaceholderName(incomingName) || !existing?.name;
   const item = {
@@ -195,16 +486,28 @@ export async function saveCapturedAccount(account) {
     sourceUrl: null,
     importMethod: 'capture',
     verified: Boolean(account.verified || existing?.verified),
+    binKey,
   };
   if (index >= 0) list[index] = { ...list[index], ...item };
   else list.push(item);
   writeTokens(list);
+  const result = { ...item, autoRefreshReady: Boolean(capturedBin || existing?.binKey) };
 
   try {
     const db = await openTokenDb();
-    if (!db) return item;
+    if (!db) return result;
     await new Promise((resolve) => {
-      const tx = db.transaction('gameTokens', 'readwrite');
+      const stores = capturedBin ? ['kv', 'gameTokens'] : ['gameTokens'];
+      const tx = db.transaction(stores, 'readwrite');
+      if (capturedBin && binKey) {
+        tx.objectStore('kv').put({
+          key: binKey,
+          roleId,
+          name: item.name,
+          value: capturedBin,
+          updatedAt: now,
+        });
+      }
       tx.objectStore('gameTokens').put({
         roleId: roleId || item.id,
         roleName: item.name,
@@ -218,10 +521,11 @@ export async function saveCapturedAccount(account) {
       tx.onerror = resolve;
     });
     db.close();
+    if (capturedBin) clearTokenRefreshCooldown(item);
   } catch {
     // localStorage remains the primary account list when IndexedDB is unavailable.
   }
-  return item;
+  return result;
 }
 
 export function updateAccountIdentity(account, role) {
@@ -269,6 +573,8 @@ export async function saveImportedAccount({ name, server, token, roleId, binBuff
     || (!resolvedRoleId && !uid && item.name === name)
   ));
   const existing = index >= 0 ? list[index] : null;
+  const binKey = existing?.binKey
+    || (binBuffer ? stableBinKey({ name, roleId: resolvedRoleId, token }) || `name:${name}` : '');
   const item = {
     id: resolvedRoleId || existing?.id || `token_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
     roleId: resolvedRoleId || existing?.roleId || '',
@@ -287,6 +593,7 @@ export async function saveImportedAccount({ name, server, token, roleId, binBuff
     sourceUrl: null,
     importMethod: 'bin',
     verified: Boolean(resolvedRoleId),
+    binKey,
   };
   if (index >= 0) list[index] = { ...list[index], ...item };
   else list.push(item);
@@ -297,7 +604,15 @@ export async function saveImportedAccount({ name, server, token, roleId, binBuff
     if (!db) return item;
     await new Promise((resolve, reject) => {
       const tx = db.transaction(['kv', 'gameTokens'], 'readwrite');
-      if (binBuffer) tx.objectStore('kv').put({ key: name, value: binBuffer });
+      if (binBuffer && binKey) {
+        tx.objectStore('kv').put({
+          key: binKey,
+          roleId: resolvedRoleId || item.id,
+          name,
+          value: binBuffer,
+          updatedAt: now,
+        });
+      }
       tx.objectStore('gameTokens').put({
         roleId: resolvedRoleId || item.id,
         roleName: name,
@@ -311,6 +626,7 @@ export async function saveImportedAccount({ name, server, token, roleId, binBuff
       tx.onerror = () => reject(tx.error);
     });
     db.close();
+    if (binBuffer) clearTokenRefreshCooldown(item);
   } catch (error) {
     onWarning?.(`IndexedDB 写入失败（不影响登录）: ${error.message}`);
   }

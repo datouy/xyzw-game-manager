@@ -2,6 +2,7 @@ import { Agent, CLIENT_VERSION, normalizeToken } from '../../../../xyzw-proto.js
 import ANSWER_BANK from '../../../../answer.json' with { type: 'json' };
 import { accountIdentity } from '../../../../../account-identity.js';
 import { STANDALONE_MOBILE } from '../../lib/buildMode.js';
+import { refreshAccountTokenFromBin } from '../../lib/tokens.js';
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const MIN_COMMAND_SPACING_MS = 1500;
@@ -173,18 +174,33 @@ export async function withRole(account, callback, timeoutOrOptions = 20000) {
   const timeout = Number(options.timeout ?? timeoutOrOptions) || 20000;
   const source = String(options.source || '任务控制台').slice(0, 60);
   const leaseWaitMs = Math.max(0, Number(options.leaseWaitMs || 0));
-  const agent = createAgent(account);
+  let agent = createAgent(account);
   let lease = null;
   try {
     lease = await acquireRoleLease(account, source, { waitMs: leaseWaitMs });
     agent._xyzwLease = lease;
-    await agent.connect(timeout);
-    const body = await sendCommand(agent, 'role_getroleinfo', ROLE_REQUEST, timeout);
+    let body;
+    try {
+      await agent.connect(timeout);
+      body = await sendCommand(agent, 'role_getroleinfo', ROLE_REQUEST, timeout);
+    } catch (error) {
+      if (!isConnectionFailure(error, agent)) throw error;
+      agent.close();
+      try {
+        await refreshAccountTokenFromBin(account);
+      } catch (refreshError) {
+        throw refreshError;
+      }
+      agent = createAgent(account);
+      agent._xyzwLease = lease;
+      await agent.connect(timeout);
+      body = await sendCommand(agent, 'role_getroleinfo', ROLE_REQUEST, timeout);
+    }
     const result = await callback(agent, body.role || body || {});
     assertAgentCanSend(agent);
     return result;
   } finally {
-    agent.close();
+    agent?.close();
     await releaseRoleLease(lease);
   }
 }

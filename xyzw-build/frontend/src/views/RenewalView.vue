@@ -4,7 +4,12 @@ import { Agent, CLIENT_VERSION, normalizeToken, sleep } from '../../../xyzw-prot
 import PageHeader from '../components/PageHeader.vue';
 import LogPanel from '../components/LogPanel.vue';
 import { nowTime } from '../lib/api.js';
-import { readTokens, roleIdOf } from '../lib/tokens.js';
+import {
+  isTokenRefreshCandidate,
+  readTokens,
+  refreshAccountTokenFromBin,
+  roleIdOf,
+} from '../lib/tokens.js';
 
 const links = [
   { href: '/capture.html', label: '抓号' },
@@ -65,9 +70,7 @@ function formatDuration(seconds) {
   return `${hours}h${String(minutes).padStart(2, '0')}m`;
 }
 
-async function renewOne(account) {
-  const name = account.name || '未命名';
-  setResult(name, { action: '连接中', result: '-' });
+async function connectForRole(account) {
   const agent = new Agent(normalizeToken(account.token), { onLog: () => {} });
   try {
     await agent.connect(20000);
@@ -85,6 +88,33 @@ async function renewOne(account) {
     if (roleInfo.code !== 0) {
       throw new Error(`role_getroleinfo code=${roleInfo.code} ${roleInfo.error || ''}`);
     }
+    return { agent, roleInfo };
+  } catch (error) {
+    agent.close();
+    throw error;
+  }
+}
+
+async function connectWithAutoRefresh(account) {
+  try {
+    return await connectForRole(account);
+  } catch (error) {
+    if (!isTokenRefreshCandidate(error)) throw error;
+    log('info', `${account.name || '未命名'}｜Token 已失效，正在使用本地 bin 自动续签…`);
+    const refreshed = await refreshAccountTokenFromBin(account);
+    log('ok', `${account.name || '未命名'}｜Token 已自动续签，正在重新连接`);
+    return connectForRole(refreshed.account);
+  }
+}
+
+async function renewOne(account) {
+  const name = account.name || '未命名';
+  setResult(name, { action: '连接中', result: '-' });
+  let agent = null;
+  try {
+    const connection = await connectWithAutoRefresh(account);
+    agent = connection.agent;
+    const roleInfo = connection.roleInfo;
 
     const bottleHelpers = (roleInfo.body.role || {}).bottleHelpers || {};
     const now = Math.floor(Date.now() / 1000);
@@ -117,7 +147,7 @@ async function renewOne(account) {
     setResult(name, { action: '失败', result: error.message.slice(0, 60) });
     log('err', `  ${name} 失败: ${error.message}`);
   } finally {
-    agent.close();
+    agent?.close();
   }
 }
 

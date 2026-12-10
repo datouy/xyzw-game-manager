@@ -139,6 +139,12 @@ function uidFromAccount(item) {
   return String(item?.uid || uidFromToken(item?.token) || '').trim();
 }
 
+function existingBinFile(value) {
+  const file = String(value || '').trim();
+  if (!file || path.basename(file) !== file || !/^authuser-.*-request\.bin$/i.test(file)) return '';
+  return fs.existsSync(path.join(BINS_DIR, file)) ? file : '';
+}
+
 function mergeAccountRecords(list) {
   const merged = new Map();
   for (const item of Array.isArray(list) ? list : []) {
@@ -180,7 +186,24 @@ function mergeAccountRecords(list) {
       at: newer.at || older.at || new Date().toISOString(),
     });
   }
-  return [...merged.values()].sort((a, b) => (Date.parse(b.at || '') || 0) - (Date.parse(a.at || '') || 0));
+  const rows = [...merged.values()];
+  const latestBinByUid = new Map();
+  for (const item of rows) {
+    const file = existingBinFile(item.binFile);
+    item.binFile = file;
+    const uid = uidFromAccount(item);
+    if (!uid || !file) continue;
+    const previous = latestBinByUid.get(uid);
+    if (!previous || (Date.parse(item.at || '') || 0) > (Date.parse(previous.at || '') || 0)) {
+      latestBinByUid.set(uid, { binFile: file, at: item.at });
+    }
+  }
+  for (const item of rows) {
+    if (item.binFile) continue;
+    const shared = latestBinByUid.get(uidFromAccount(item));
+    if (shared) item.binFile = shared.binFile;
+  }
+  return rows.sort((a, b) => (Date.parse(b.at || '') || 0) - (Date.parse(a.at || '') || 0));
 }
 
 try {

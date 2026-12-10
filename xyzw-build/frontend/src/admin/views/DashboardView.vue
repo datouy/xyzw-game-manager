@@ -235,6 +235,11 @@ async function pollCapture() {
   }
 }
 
+function handleTokenRefreshed(event) {
+  const detail = event?.detail || {};
+  log('ok', `${detail.name || detail.roleId || '账号'}：Token 已过期，已使用本地 bin 自动续签`);
+}
+
 let lastAccountsRaw = localStorage.getItem('gameTokens') || '[]';
 let clientResetBusy = false;
 
@@ -295,6 +300,7 @@ watch(selected, () => {
 onMounted(() => {
   refreshAccounts();
   loadRole();
+  window.addEventListener('xyzw:token-refreshed', handleTokenRefreshed);
   if (!STANDALONE_MOBILE) {
     pollCapture();
     captureTimer = window.setInterval(pollCapture, 2000);
@@ -303,6 +309,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (captureTimer) window.clearInterval(captureTimer);
+  window.removeEventListener('xyzw:token-refreshed', handleTokenRefreshed);
 });
 </script>
 

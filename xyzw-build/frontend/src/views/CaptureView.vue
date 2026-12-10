@@ -176,11 +176,15 @@ async function finishAutoCapture(seedAccounts = []) {
     }
     if (!finalAccounts.length) throw new Error('没有找到本次新捕获的账号，请重试');
 
-    for (const account of finalAccounts) await saveCapturedAccount(account);
+    let refreshReady = 0;
+    for (const account of finalAccounts) {
+      const saved = await saveCapturedAccount(account);
+      if (saved?.autoRefreshReady) refreshReady += 1;
+    }
     autoSavedAccounts.value = finalAccounts;
     autoAccount.value = finalAccounts.at(-1);
     autoFlow.value = 'success';
-    pushMessage(`已有 ${finalAccounts.length} 个账号自动保存到本机`, 'ok');
+    pushMessage(`已有 ${finalAccounts.length} 个账号自动保存到本机，${refreshReady} 个已启用自动续签`, 'ok');
   } catch (error) {
     autoFlow.value = 'error';
     autoError.value = error.message || String(error);
@@ -258,8 +262,8 @@ async function launchWeChat() {
 
 async function importOne(account) {
   if (!account) return;
-  await saveCapturedAccount(account);
-  pushMessage(`✅ ${account.name} 已写入主程序`, 'ok');
+  const saved = await saveCapturedAccount(account);
+  pushMessage(`✅ ${account.name} 已写入主程序${saved?.autoRefreshReady ? '，自动续签已启用' : ''}`, 'ok');
 }
 
 async function importAll() {
@@ -269,8 +273,12 @@ async function importAll() {
     pushMessage('没有可写入的账号', 'warn');
     return;
   }
-  for (const account of list) await saveCapturedAccount(account);
-  pushMessage(`✅ 已写入 ${list.length} 个账号，回主程序刷新即可看到`, 'ok');
+  let refreshReady = 0;
+  for (const account of list) {
+    const saved = await saveCapturedAccount(account);
+    if (saved?.autoRefreshReady) refreshReady += 1;
+  }
+  pushMessage(`✅ 已写入 ${list.length} 个账号，${refreshReady} 个已启用自动续签`, 'ok');
 }
 
 async function deleteAccount(account) {
