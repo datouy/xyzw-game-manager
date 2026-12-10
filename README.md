@@ -2,14 +2,14 @@
 
 ![Latest Release](https://img.shields.io/github/v/release/datouy/xyzw-game-manager)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Android-0078D4)
-![Version](https://img.shields.io/badge/version-v1.4.5-3f6657)
+![Version](https://img.shields.io/badge/version-v1.4.6-3f6657)
 ![License](https://img.shields.io/badge/license-MIT-3f6657)
 
 XYZW 游戏管理系统是一款面向《咸鱼之王》的 Windows / Android 多账号自动化助手，集中支持咸鱼之王多账号管理、日常任务自动化、咸鱼大冲关自动答题、盐罐守护、挂机奖励、功法探索、咸将塔、俱乐部和月度活动，也适合微信小游戏中的多角色日常维护。
 
 Windows 端提供网页控制台与单文件 EXE，Android 端提供 APK；所有账号数据与任务配置默认保存在本机，不需要部署服务器，也不会上传到云端。
 
-> **当前版本：v1.4.5**  ·  [下载最新版](https://github.com/datouy/xyzw-game-manager/releases/latest)  ·  [提交问题](https://github.com/datouy/xyzw-game-manager/issues)
+> **当前版本：v1.4.6**  ·  [下载最新版](https://github.com/datouy/xyzw-game-manager/releases/latest)  ·  [提交问题](https://github.com/datouy/xyzw-game-manager/issues)
 
 ## 为什么选择 XYZW
 
@@ -50,6 +50,13 @@ APK 的移动页面来自仓库内的 uni-app 工程，并由 Android 本地 Web
 ![咸鱼之王移动端多账号控制台](docs/screenshots/dashboard-mobile.png)
 
 </details>
+
+## v1.4.6 更新
+
+- 修复怪异塔最后一点体力用完后、宝箱刚好解锁时不会自动领取的问题；现在每场战斗后都会检查并补领宝箱。
+- 钥匙与合成盘不再固定使用 `actType: 5`，会根据当前活动自动识别合成盘类型。
+- 修复合成盘 `gridMap` 嵌套数据解析，能够正确识别怪异塔钥匙、物品位置和可合成物品。
+- 重新构建 Windows ZIP、单文件 EXE 与 Android APK；Android 版本升级到 `1.4.6`（versionCode `146`）。
 
 ## v1.4.5 更新
 
@@ -133,15 +140,15 @@ APK 的移动页面来自仓库内的 uni-app 工程，并由 Android 本地 Web
 
 ## 下载与安装
 
-前往 [Releases](https://github.com/datouy/xyzw-game-manager/releases/latest) 下载。Windows 用户建议使用单文件 EXE；Android 用户下载 APK。
+前往 [GitHub Releases](https://github.com/datouy/xyzw-game-manager/releases/latest) 或 [Gitee Releases](https://gitee.com/tokyi/xyzw-game-manager/releases) 下载。Windows 用户建议使用单文件 EXE；Android 用户下载 APK。
 
 | 下载文件 | 适用场景 |
 | --- | --- |
-| `xyzw-game-manager-v1.4.5-android.apk` | Android 7.0 及以上。导入 bin 或 Token，在本机管理账号并执行任务。 |
-| `xyzw-game-manager-v1.4.5-windows.exe` | Windows 推荐。双击即可运行，携带全部程序和 Node.js 运行环境。 |
-| `xyzw-game-manager-v1.4.5-windows.zip` | 需要查看或移动完整目录时使用，解压后运行 `启动服务.bat`。 |
+| `xyzw-game-manager-v1.4.6-android.apk` | Android 7.0 及以上。导入 bin 或 Token，在本机管理账号并执行任务。 |
+| `xyzw-game-manager-v1.4.6-windows.exe` | Windows 推荐。双击即可运行，携带全部程序和 Node.js 运行环境。 |
+| `xyzw-game-manager-v1.4.6-windows.zip` | 需要查看或移动完整目录时使用，解压后运行 `启动服务.bat`。 |
 
-> **Android 升级提示：** v1.4.5 与此前版本使用同一 release 签名证书，可直接覆盖安装。若覆盖安装时提示签名冲突，请先在应用中导出账号备份，再卸载旧版并安装 v1.4.5，最后恢复备份。
+> **Android 升级提示：** v1.4.6 与此前版本使用同一 release 签名证书，可直接覆盖安装。若覆盖安装时提示签名冲突，请先在应用中导出账号备份，再卸载旧版并安装 v1.4.6，最后恢复备份。
 
 ### 使用 Android APK
 
@@ -161,7 +168,7 @@ Android 系统不允许普通应用像电脑端一样修改全局代理和安装
 
 ### 使用单文件 EXE
 
-1. 下载 `xyzw-game-manager-v1.4.5-windows.exe`。
+1. 下载 `xyzw-game-manager-v1.4.6-windows.exe`。
 2. 双击运行，等待本地服务启动。
 3. 浏览器打开 `http://127.0.0.1:8123/`；通常会自动打开。
 4. 使用结束后关闭程序窗口，本地服务会随之停止。
@@ -170,7 +177,7 @@ Android 系统不允许普通应用像电脑端一样修改全局代理和安装
 
 ### 使用便携 ZIP
 
-1. 下载并完整解压 `xyzw-game-manager-v1.4.5-windows.zip`，不要直接在压缩包内运行。
+1. 下载并完整解压 `xyzw-game-manager-v1.4.6-windows.zip`，不要直接在压缩包内运行。
 2. 双击 `启动服务.bat`。
 3. 浏览器打开 `http://127.0.0.1:8123/`。
 4. 关闭启动窗口即可停止服务。
@@ -270,7 +277,7 @@ npm run package:exe
 单独启动盐罐守护：
 
 ```powershell
-.\xyzw-game-manager-v1.4.5-windows.exe --salt-daemon
+.\xyzw-game-manager-v1.4.6-windows.exe --salt-daemon
 ```
 
 可继续附加 `--interval`、`--once` 或 `--dry` 等参数。
@@ -321,6 +328,12 @@ npm run package:exe
 进入个人设置卸载本机安全证书。若停止抓号后网络仍异常，请检查 Windows 的代理设置。
 
 ## 版本记录
+
+### v1.4.6
+
+- 怪异塔会在每场战斗后检查并领取宝箱，最后一点体力用完时也能自动补领。
+- 怪异塔钥匙与合成盘改为自动识别活动类型，并修复嵌套 `gridMap` 解析。
+- 发布 Windows ZIP、单文件 EXE 与 Android APK，Android versionCode 升级到 `146`。
 
 ### v1.4.5
 
