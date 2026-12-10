@@ -28,6 +28,32 @@ function Get-Sha256Hex([string]$Path) {
     }
 }
 
+$localSigningDir = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.xyzw\android'
+$localSigningMetaPath = Join-Path $localSigningDir 'xyzw-game-manager-release.json'
+$localSigningSecretPath = Join-Path $localSigningDir 'xyzw-game-manager-release.secret'
+if (Test-Path -LiteralPath $localSigningMetaPath) {
+    $localSigning = Get-Content -Raw -Encoding UTF8 $localSigningMetaPath | ConvertFrom-Json
+    if (-not $Keystore) { $Keystore = [string]$localSigning.keystore }
+    if (-not $KeyAlias) { $KeyAlias = [string]$localSigning.alias }
+    if ((-not $KeystorePassword -or -not $KeyPassword) -and (Test-Path -LiteralPath $localSigningSecretPath)) {
+        $protectedSecret = (Get-Content -Raw -Encoding UTF8 $localSigningSecretPath).Trim()
+        $secretHandle = [IntPtr]::Zero
+        try {
+            $secureSecret = ConvertTo-SecureString $protectedSecret
+            $secretHandle = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureSecret)
+            $localSigningPassword = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($secretHandle)
+            if (-not $KeystorePassword) { $KeystorePassword = $localSigningPassword }
+            if (-not $KeyPassword) { $KeyPassword = $localSigningPassword }
+        }
+        finally {
+            if ($secretHandle -ne [IntPtr]::Zero) {
+                [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($secretHandle)
+            }
+            if ($localSigningPassword) { $localSigningPassword = $null }
+        }
+    }
+}
+
 if (-not $AndroidSdk) { throw 'ANDROID_SDK_ROOT is required' }
 if (-not $Gradle) {
     $Gradle = Split-Path -Parent (Split-Path -Parent (Get-Command gradle.bat -ErrorAction Stop).Source)
@@ -69,10 +95,13 @@ $signed = Join-Path $releaseDir "xyzw-game-manager-v$version-android.apk"
 
 & $zipalign -f -p 4 $unsigned $aligned
 if ($LASTEXITCODE -ne 0) { throw 'zipalign failed' }
+$env:XYZW_ANDROID_KEYSTORE_PASS = $KeystorePassword
+$env:XYZW_ANDROID_KEY_PASS = $KeyPassword
 & $apksigner sign --ks $Keystore --ks-key-alias $KeyAlias --ks-pass "env:XYZW_ANDROID_KEYSTORE_PASS" --key-pass "env:XYZW_ANDROID_KEY_PASS" --out $signed $aligned
 if ($LASTEXITCODE -ne 0) { throw 'apksigner sign failed' }
 & $apksigner verify --verbose --print-certs $signed
 if ($LASTEXITCODE -ne 0) { throw 'apksigner verify failed' }
+Remove-Item Env:XYZW_ANDROID_KEYSTORE_PASS,Env:XYZW_ANDROID_KEY_PASS -ErrorAction SilentlyContinue
 
 $hash = Get-Sha256Hex $signed
 $size = (Get-Item -LiteralPath $signed).Length

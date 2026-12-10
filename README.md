@@ -2,14 +2,14 @@
 
 ![Latest Release](https://img.shields.io/github/v/release/datouy/xyzw-game-manager)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Android-0078D4)
-![Version](https://img.shields.io/badge/version-v1.4.4-3f6657)
+![Version](https://img.shields.io/badge/version-v1.4.5-3f6657)
 ![License](https://img.shields.io/badge/license-MIT-3f6657)
 
 XYZW 游戏管理系统是一款面向《咸鱼之王》的 Windows / Android 多账号自动化助手，集中支持咸鱼之王多账号管理、日常任务自动化、咸鱼大冲关自动答题、盐罐守护、挂机奖励、功法探索、咸将塔、俱乐部和月度活动，也适合微信小游戏中的多角色日常维护。
 
 Windows 端提供网页控制台与单文件 EXE，Android 端提供 APK；所有账号数据与任务配置默认保存在本机，不需要部署服务器，也不会上传到云端。
 
-> **当前版本：v1.4.4**  ·  [下载最新版](https://github.com/datouy/xyzw-game-manager/releases/latest)  ·  [提交问题](https://github.com/datouy/xyzw-game-manager/issues)
+> **当前版本：v1.4.5**  ·  [下载最新版](https://github.com/datouy/xyzw-game-manager/releases/latest)  ·  [提交问题](https://github.com/datouy/xyzw-game-manager/issues)
 
 ## 为什么选择 XYZW
 
@@ -50,6 +50,13 @@ APK 的移动页面来自仓库内的 uni-app 工程，并由 Android 本地 Web
 ![咸鱼之王移动端多账号控制台](docs/screenshots/dashboard-mobile.png)
 
 </details>
+
+## v1.4.5 更新
+
+- Token 失效后自动读取本机保存的 bin 换取新 Token，校验角色一致后重新连接并继续任务，避免频繁出现 `1006` 连接中断。
+- 首页、任务执行、自动领取与守护、盐罐工具及旧版悬浮控制台统一接入自动续签；桌面端可从本机抓号记录找回旧账号对应的 bin。
+- bin 与“微信登录自动抓号”导入会缓存续签数据；纯 Token 导入会明确提示无法自动续签，bin 本身失效时也会给出重新抓号提示。
+- 重新构建 Windows ZIP、单文件 EXE 与 Android APK；Android 版本升级到 `1.4.5`（versionCode `145`）。
 
 ## v1.4.4 更新
 
@@ -129,11 +136,11 @@ APK 的移动页面来自仓库内的 uni-app 工程，并由 Android 本地 Web
 
 | 下载文件 | 适用场景 |
 | --- | --- |
-| `xyzw-game-manager-v1.4.4-android.apk` | Android 7.0 及以上。导入 bin 或 Token，在本机管理账号并执行任务。 |
-| `xyzw-game-manager-v1.4.4-windows.exe` | Windows 推荐。双击即可运行，携带全部程序和 Node.js 运行环境。 |
-| `xyzw-game-manager-v1.4.4-windows.zip` | 需要查看或移动完整目录时使用，解压后运行 `启动服务.bat`。 |
+| `xyzw-game-manager-v1.4.5-android.apk` | Android 7.0 及以上。导入 bin 或 Token，在本机管理账号并执行任务。 |
+| `xyzw-game-manager-v1.4.5-windows.exe` | Windows 推荐。双击即可运行，携带全部程序和 Node.js 运行环境。 |
+| `xyzw-game-manager-v1.4.5-windows.zip` | 需要查看或移动完整目录时使用，解压后运行 `启动服务.bat`。 |
 
-> **Android 升级提示：** v1.4.4 与此前版本使用同一 release 签名证书，可直接覆盖安装。若覆盖安装时提示签名冲突，请先在应用中导出账号备份，再卸载旧版并安装 v1.4.4，最后恢复备份。
+> **Android 升级提示：** v1.4.5 与此前版本使用同一 release 签名证书，可直接覆盖安装。若覆盖安装时提示签名冲突，请先在应用中导出账号备份，再卸载旧版并安装 v1.4.5，最后恢复备份。
 
 ### 使用 Android APK
 
@@ -153,7 +160,7 @@ Android 系统不允许普通应用像电脑端一样修改全局代理和安装
 
 ### 使用单文件 EXE
 
-1. 下载 `xyzw-game-manager-v1.4.4-windows.exe`。
+1. 下载 `xyzw-game-manager-v1.4.5-windows.exe`。
 2. 双击运行，等待本地服务启动。
 3. 浏览器打开 `http://127.0.0.1:8123/`；通常会自动打开。
 4. 使用结束后关闭程序窗口，本地服务会随之停止。
@@ -162,7 +169,7 @@ Android 系统不允许普通应用像电脑端一样修改全局代理和安装
 
 ### 使用便携 ZIP
 
-1. 下载并完整解压 `xyzw-game-manager-v1.4.4-windows.zip`，不要直接在压缩包内运行。
+1. 下载并完整解压 `xyzw-game-manager-v1.4.5-windows.zip`，不要直接在压缩包内运行。
 2. 双击 `启动服务.bat`。
 3. 浏览器打开 `http://127.0.0.1:8123/`。
 4. 关闭启动窗口即可停止服务。
@@ -262,7 +269,7 @@ npm run package:exe
 单独启动盐罐守护：
 
 ```powershell
-.\xyzw-game-manager-v1.4.4-windows.exe --salt-daemon
+.\xyzw-game-manager-v1.4.5-windows.exe --salt-daemon
 ```
 
 可继续附加 `--interval`、`--once` 或 `--dry` 等参数。
@@ -288,7 +295,9 @@ npm run package:exe
 
 ### Token 失效
 
-重新抓取角色、重新导入 bin，或在首页删除失效 Token 后添加新 Token。
+通过 bin 或“微信登录自动抓号”导入的角色会把原始 bin 保存在本机 IndexedDB。角色 Token 过期后，首页加载、任务执行、自动领取与守护以及盐罐工具会自动使用该 bin 换取新 Token，验证角色一致后重新连接并继续执行，不需要重新抓号。
+
+纯 Token 导入不会缓存 bin，因此无法自动续签；Token 过期后需要重新导入 bin。bin 本身也是登录凭证，通常只能使用几天到几周；如果 bin 也失效，应用会明确提示重新抓号或导入新 bin。
 
 ### 自动功能没有立即执行
 
@@ -311,6 +320,12 @@ npm run package:exe
 进入个人设置卸载本机安全证书。若停止抓号后网络仍异常，请检查 Windows 的代理设置。
 
 ## 版本记录
+
+### v1.4.5
+
+- Token 过期后自动使用本机缓存 bin 续签，并在角色校验通过后继续任务。
+- 自动续签覆盖网页控制台、任务页、自动守护、盐罐工具和移动端。
+- 发布 Windows ZIP、单文件 EXE 与 Android APK，Android versionCode 升级到 `145`。
 
 ### v1.4.4
 
