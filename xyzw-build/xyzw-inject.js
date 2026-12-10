@@ -676,7 +676,16 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
 
   function evotowerNeedsReward(info) {
     const towerId = Number(info?.towerId || 0);
-    return towerId > 0 && towerId % 10 === 0 && Math.floor(Math.max(0, towerId - 1) / 10) >= Number(info?.rewardTowerId || 0);
+    if (towerId <= 0) return false;
+    const claimedRewardCount = Number(info?.rewardTowerId ?? info?.claimedRewardTowerId ?? 0);
+    return Number.isFinite(claimedRewardCount) && Math.floor(towerId / 10) > claimedRewardCount;
+  }
+
+  async function claimEvotowerRewardIfNeeded(agent, info) {
+    if (!evotowerNeedsReward(info)) return info;
+    await sendCommandRetry(agent, 'evotower_claimreward', {}, 12000);
+    await sleep(800);
+    return evotowerFromBody(await sendCommand(agent, 'evotower_getinfo', {}, 12000));
   }
 
   async function runEvotower(agent) {
@@ -693,6 +702,14 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
     }
 
     let energy = Math.max(0, Number(info.energy || 0));
+    if (evotowerNeedsReward(info)) {
+      try {
+        info = await claimEvotowerRewardIfNeeded(agent, info);
+        energy = Math.max(0, Number(info?.energy || 0));
+      } catch (e) {
+        log('warn', '怪异咸将塔宝箱领取失败：' + e.message);
+      }
+    }
     if (!energy) {
       log('info', '怪异咸将塔当前没有可用体力');
       return 'empty';
@@ -703,13 +720,6 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
       setActionState('怪异咸将塔 ' + (climbed + 1) + ' 次');
       const before = energy;
       try {
-        if (evotowerNeedsReward(info)) {
-          await sendCommandRetry(agent, 'evotower_claimreward', {}, 12000);
-          await sleep(800);
-          info = evotowerFromBody(await sendCommand(agent, 'evotower_getinfo', {}, 12000));
-          energy = Math.max(0, Number(info?.energy || 0));
-          if (!energy) break;
-        }
         await sendCommandRetry(agent, 'evotower_readyfight', {}, 12000);
         await sendCommandRetry(agent, 'evotower_fight', {
           battleNum: 1,
@@ -730,7 +740,14 @@ const HEROES={101:["司马懿","/team/simayi.png"],102:["郭嘉","/team/guojia.p
         break;
       }
       await sleep(1000);
-      const next = evotowerFromBody(await sendCommand(agent, 'evotower_getinfo', {}, 12000).catch(() => ({})));
+      let next = evotowerFromBody(await sendCommand(agent, 'evotower_getinfo', {}, 12000).catch(() => ({})));
+      if (next && evotowerNeedsReward(next)) {
+        try {
+          next = await claimEvotowerRewardIfNeeded(agent, next);
+        } catch (e) {
+          log('warn', '怪异咸将塔宝箱领取失败：' + e.message);
+        }
+      }
       energy = next ? Math.max(0, Number(next.energy || 0)) : Math.max(0, before - 1);
     }
     log('ok', `怪异咸将塔完成 ${climbed} 次，剩余体力 ${energy}`);

@@ -531,17 +531,49 @@ function evotowerFromBody(body) {
   return body?.evoTower || body?.evotower || body?.tower || (body?.energy != null ? body : null);
 }
 
-function evotowerNeedsReward(evoTower) {
+export function evotowerNeedsReward(evoTower) {
   const towerId = Number(evoTower?.towerId || 0);
-  if (towerId <= 0 || towerId % 10 !== 0) return false;
-  return Math.floor(Math.max(0, towerId - 1) / 10) >= Number(evoTower?.rewardTowerId || 0);
+  if (towerId <= 0) return false;
+  const unlockedRewardCount = Math.floor(towerId / 10);
+  const claimedRewardCount = Number(
+    evoTower?.rewardTowerId
+    ?? evoTower?.claimedRewardTowerId
+    ?? evoTower?.rewardId
+    ?? 0,
+  );
+  return Number.isFinite(claimedRewardCount) && unlockedRewardCount > claimedRewardCount;
 }
 
 async function claimEvotowerRewardIfNeeded(agent, snapshot) {
-  if (!snapshot?.evoTower || !evotowerNeedsReward(snapshot.evoTower)) return snapshot;
-  await sendCommand(agent, 'evotower_claimreward', {}, 12000);
-  await sleep(800);
-  return getEvotowerState(agent);
+  if (!snapshot?.evoTower || !evotowerNeedsReward(snapshot.evoTower)) {
+    return { snapshot, claimed: 0, pending: false, error: null };
+  }
+
+  let current = snapshot;
+  let claimed = 0;
+  let claimError = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await sendCommand(agent, 'evotower_claimreward', {}, 12000);
+      await sleep(attempt ? 1100 : 700);
+      current = await getEvotowerState(agent);
+      claimed += 1;
+      if (!current.available || !evotowerNeedsReward(current.evoTower)) break;
+    } catch (error) {
+      if (error?.safetyStop) throw error;
+      if (isConnectionFailure(error, agent)) throw error;
+      claimError = error;
+      break;
+    }
+  }
+  return {
+    snapshot: current,
+    claimed,
+    pending: Boolean(current.evoTower && evotowerNeedsReward(current.evoTower)),
+    error: claimError || (current.evoTower && evotowerNeedsReward(current.evoTower)
+      ? new Error('怪异咸将塔宝箱状态领取后仍未更新')
+      : null),
+  };
 }
 
 export async function getEvotowerState(agent) {
@@ -554,6 +586,7 @@ export async function getEvotowerState(agent) {
       raw: body,
       energy: Math.max(0, Number(evoTower?.energy || 0)),
       towerId: Number(evoTower?.towerId ?? evoTower?.clientTowerId ?? 0),
+      rewardTowerId: Number(evoTower?.rewardTowerId || 0),
     };
   } catch (error) {
     if (error?.safetyStop) throw error;
@@ -575,24 +608,33 @@ export async function runEvotower(agent, limit = 100) {
     };
   }
 
-  let energy = snapshot.energy;
+  let rewardClaims = 0;
+  let rewardError = null;
+  const claimPendingReward = async () => {
+    const result = await claimEvotowerRewardIfNeeded(agent, snapshot);
+    snapshot = result.snapshot;
+    rewardClaims += result.claimed;
+    if (result.error && !rewardError) rewardError = result.error;
+    return result;
+  };
+
+  await claimPendingReward();
+  let energy = snapshot.available ? snapshot.energy : 0;
   if (energy <= 0) {
     return {
-      ok: true,
+      ok: !rewardError,
       skipped: true,
       available: true,
       climbed: 0,
       energy,
-      message: '怪异咸将塔当前没有可用体力',
+      rewardClaims,
+      message: `怪异咸将塔当前没有可用体力，已领取宝箱 ${rewardClaims} 个${rewardError ? `；宝箱领取失败：${rewardError.message}` : ''}`,
     };
   }
 
   let climbed = 0;
   let noProgress = 0;
   while (energy > 0 && climbed < safeLimit) {
-    snapshot = await claimEvotowerRewardIfNeeded(agent, snapshot);
-    energy = snapshot.available ? snapshot.energy : energy;
-    if (!energy) break;
     const before = energy;
     const beforeTowerId = Number(snapshot.towerId || 0);
     let fightError = null;
@@ -612,6 +654,7 @@ export async function runEvotower(agent, limit = 100) {
 
     await sleep(1000);
     snapshot = await getEvotowerState(agent);
+    await claimPendingReward();
     energy = snapshot.available ? snapshot.energy : Math.max(0, fightError ? before : before - 1);
     const progressed = !fightError || energy < before || Number(snapshot.towerId || 0) !== beforeTowerId;
     if (progressed) {
@@ -621,12 +664,13 @@ export async function runEvotower(agent, limit = 100) {
       noProgress += 1;
       if (noProgress >= 3) {
         return {
-          ok: false,
+          ok: Boolean(!rewardError),
           skipped: false,
           available: true,
           climbed,
           energy,
-          message: `连续 3 次没有推进，剩余 ${energy} 次体力${fightError ? `：${fightError.message}` : ''}`,
+          rewardClaims,
+          message: `连续 3 次没有推进，剩余 ${energy} 次体力，已领取宝箱 ${rewardClaims} 个${fightError ? `；战斗：${fightError.message}` : ''}${rewardError ? `；宝箱领取失败：${rewardError.message}` : ''}`,
         };
       }
     }
@@ -634,16 +678,17 @@ export async function runEvotower(agent, limit = 100) {
 
   const limitReached = energy > 0 && climbed >= safeLimit;
   return {
-    ok: true,
+    ok: !rewardError,
     skipped: false,
     available: true,
     climbed,
     energy,
     towerId: snapshot.towerId,
+    rewardClaims,
     limitReached,
     message: limitReached
-      ? `怪异咸将塔达到 ${safeLimit} 次安全上限，剩余体力 ${energy}`
-      : `怪异咸将塔完成 ${climbed} 次，剩余体力 ${energy}`,
+      ? `怪异咸将塔达到 ${safeLimit} 次安全上限，剩余体力 ${energy}；已领取宝箱 ${rewardClaims} 个${rewardError ? `；宝箱领取失败：${rewardError.message}` : ''}`
+      : `怪异咸将塔完成 ${climbed} 次，剩余体力 ${energy}，已领取宝箱 ${rewardClaims} 个${rewardError ? `；宝箱领取失败：${rewardError.message}` : ''}`,
   };
 }
 
@@ -1262,28 +1307,116 @@ export async function runWeeklyLegionPearl(agent) {
   };
 }
 
-function mergeItemsFromState(state) {
-  const candidates = [
-    state?.grid,
-    state?.gridList,
-    state?.itemList,
-    state?.items,
-    state?.merges,
-    state?.boxList,
-    state?.board,
-  ];
-  const sourceList = candidates.find((item) => item && (Array.isArray(item) || typeof item === 'object')) || [];
-  const entries = keyedValues(sourceList);
-  return entries.map(({ key, item: entry }, index) => {
-    const source = entry?.item && typeof entry.item === 'object' ? entry.item : entry || {};
-    return {
-      ...source,
-      pos: Number(entry?.pos ?? entry?.position ?? entry?.index ?? source?.pos ?? key ?? index),
-      itemId: Number(source?.itemId ?? source?.goodsId ?? source?.id ?? 0),
-      gridItemId: Number(source?.gridItemId ?? source?.gridId ?? source?.mergeItemId ?? 0),
-      level: Number(source?.level ?? source?.lv ?? 1),
-    };
-  });
+const EVOTOWER_KEY_ITEM_ID = 37001;
+const EVOTOWER_MERGE_ACT_TYPES = Object.freeze([5, 1, 2, 3, 4, 6, 7, 8, 9, 10]);
+
+function mergeboxRoot(state) {
+  if (state?.mergeBox && typeof state.mergeBox === 'object') return state.mergeBox;
+  if (state?.body?.mergeBox && typeof state.body.mergeBox === 'object') return state.body.mergeBox;
+  if (state?.data?.mergeBox && typeof state.data.mergeBox === 'object') return state.data.mergeBox;
+  if (state?.gridMap || state?.itemList || state?.gridList) return state;
+  return null;
+}
+
+function mergePathPosition(path) {
+  for (let index = path.length - 1; index >= 0; index -= 1) {
+    const value = Number(path[index]);
+    if (Number.isInteger(value)) return value;
+  }
+  return -1;
+}
+
+export function mergeItemsFromState(state) {
+  const root = mergeboxRoot(state);
+  if (!root) return [];
+
+  const found = [];
+  const seenNodes = new Set();
+  function walk(node, path = [], depth = 0) {
+    if (!node || typeof node !== 'object' || depth > 7 || found.length >= 500 || seenNodes.has(node)) return;
+    seenNodes.add(node);
+
+    const data = node.item && typeof node.item === 'object' ? node.item : node;
+    const itemId = Number(data.itemId ?? data.goodsId ?? data.id ?? 0);
+    const gridItemId = Number(data.gridItemId ?? data.gridId ?? data.mergeItemId ?? 0);
+    const isMergeCell = data.gridConfId != null
+      || data.gridType != null
+      || data.isLock != null
+      || node.pos != null
+      || node.position != null
+      || node.index != null
+      || data.pos != null
+      || data.position != null
+      || data.index != null;
+    if ((itemId > 0 || gridItemId > 0) && isMergeCell) {
+      const explicitPosition = node.pos ?? node.position ?? node.index
+        ?? data.pos ?? data.position ?? data.index;
+      const position = Number(explicitPosition ?? mergePathPosition(path));
+      if (Number.isInteger(position)) {
+        found.push({
+          ...data,
+          pos: position,
+          itemId: itemId || gridItemId,
+          gridItemId,
+          level: Number(data.level ?? data.lv ?? 1),
+        });
+      }
+    }
+
+    for (const [key, value] of Object.entries(node)) {
+      if (value && typeof value === 'object') walk(value, [...path, key], depth + 1);
+    }
+  }
+  walk(root);
+
+  const unique = new Map();
+  for (const item of found) {
+    unique.set(`${item.pos}:${item.itemId}:${item.gridItemId}:${item.level}`, item);
+  }
+  return [...unique.values()];
+}
+
+function isEvotowerKeyItem(item) {
+  return Number(item?.itemId) === EVOTOWER_KEY_ITEM_ID
+    || Number(item?.gridItemId) === EVOTOWER_KEY_ITEM_ID;
+}
+
+function mergeContextScore(context) {
+  const root = mergeboxRoot(context?.state) || {};
+  const items = context?.items || mergeItemsFromState(context?.state);
+  let score = 0;
+  if (items.some(isEvotowerKeyItem)) score += 10000;
+  if (Number(root.actId || 0) > 0) score += 100;
+  score += Math.min(50, items.length);
+  if (root.freeEnergy != null || root.freeEnergyTime != null || root.nextFreeEnergyTime != null) score += 30;
+  if (root.taskMap || root.mergeTask || root.mergeProgress) score += 20;
+  if (Number(context?.actType) === 5) score += 1;
+  return score;
+}
+
+async function loadMergeState(agent, actType) {
+  return sendCommand(agent, 'mergebox_getinfo', { actType }, 12000);
+}
+
+async function discoverEvotowerMergeContext(agent) {
+  const contexts = [];
+  for (const actType of EVOTOWER_MERGE_ACT_TYPES) {
+    let state;
+    try {
+      state = await loadMergeState(agent, actType);
+    } catch (error) {
+      if (error?.safetyStop) throw error;
+      if (isConnectionFailure(error, agent)) throw error;
+      continue;
+    }
+    const root = mergeboxRoot(state);
+    if (!root) continue;
+    const items = mergeItemsFromState(state);
+    if (Number(root.actId || 0) <= 0 && !root.gridMap && !items.length) continue;
+    contexts.push({ actType, state, root, items });
+    if (items.some(isEvotowerKeyItem)) break;
+  }
+  return contexts.sort((left, right) => mergeContextScore(right) - mergeContextScore(left))[0] || null;
 }
 
 function taskNodesFromState(state) {
@@ -1338,37 +1471,33 @@ async function claimEvotowerLegionKeys(agent, state, failures) {
   return claimed;
 }
 
-async function claimEvotowerFreeEnergy(agent) {
+async function claimEvotowerFreeEnergy(agent, context) {
   try {
-    await sendCommand(agent, 'mergebox_claimfreeenergy', { actType: 5 }, 12000);
-    return { claimed: true, message: '已领取怪异塔免费钥匙' };
+    await sendCommand(agent, 'mergebox_claimfreeenergy', { actType: context.actType }, 12000);
+    return { claimed: true, actType: context.actType, message: '已领取怪异塔免费钥匙' };
   } catch (error) {
     if (error?.safetyStop) throw error;
     if (/未到|暂无可|冷却|已领取|上限|not/i.test(String(error.message || ''))) {
-      return { claimed: false, message: '免费钥匙尚未到领取时间或已经领取' };
+      return { claimed: false, actType: context.actType, message: '免费钥匙尚未到领取时间或已经领取' };
     }
     throw error;
   }
 }
 
-async function loadMergeState(agent) {
-  return sendCommand(agent, 'mergebox_getinfo', { actType: 5 }, 12000);
-}
-
-async function useEvotowerKeys(agent, failures) {
+async function useEvotowerKeys(agent, failures, context) {
   let used = 0;
   for (let attempt = 0; attempt < 20; attempt += 1) {
     let state;
     try {
-      state = await loadMergeState(agent);
+      state = await loadMergeState(agent, context.actType);
     } catch (error) {
       if (error?.safetyStop) throw error;
       throw error;
     }
-    const key = mergeItemsFromState(state).find((item) => item.itemId === 37001 && item.pos >= 0);
+    const key = mergeItemsFromState(state).find((item) => isEvotowerKeyItem(item) && item.pos >= 0 && !item.isLock);
     if (!key) break;
     try {
-      await sendCommand(agent, 'mergebox_useboxitem', { pos: key.pos, actType: 5 }, 12000);
+      await sendCommand(agent, 'mergebox_useboxitem', { pos: key.pos, actType: context.actType }, 12000);
       used += 1;
       await sleep(250);
     } catch (error) {
@@ -1380,10 +1509,10 @@ async function useEvotowerKeys(agent, failures) {
   return used;
 }
 
-async function mergeEvotowerItems(agent, failures) {
+async function mergeEvotowerItems(agent, failures, context) {
   let autoMerged = 0;
   try {
-    await sendCommand(agent, 'mergebox_automergeitem', { actType: 5 }, 12000);
+    await sendCommand(agent, 'mergebox_automergeitem', { actType: context.actType }, 12000);
     autoMerged = 1;
     await sleep(350);
   } catch (error) {
@@ -1393,8 +1522,8 @@ async function mergeEvotowerItems(agent, failures) {
 
   let manualMerged = 0;
   for (let round = 0; round < 80; round += 1) {
-    const items = mergeItemsFromState(await loadMergeState(agent))
-      .filter((item) => item.pos >= 0 && item.gridItemId > 0 && item.itemId !== 37001);
+    const items = mergeItemsFromState(await loadMergeState(agent, context.actType))
+      .filter((item) => item.pos >= 0 && item.gridItemId > 0 && !isEvotowerKeyItem(item) && !item.isLock);
     const pairs = new Map();
     let pair = null;
     for (const item of items) {
@@ -1409,7 +1538,7 @@ async function mergeEvotowerItems(agent, failures) {
     if (!pair) break;
     try {
       await sendCommand(agent, 'mergebox_mergeitem', {
-        actType: 5,
+        actType: context.actType,
         sourcePos: pair[0].pos,
         targetPos: pair[1].pos,
       }, 12000);
@@ -1424,13 +1553,13 @@ async function mergeEvotowerItems(agent, failures) {
   return { autoMerged, manualMerged };
 }
 
-async function claimMergeProgressRewards(agent, state, failures) {
+async function claimMergeProgressRewards(agent, state, failures, context) {
   const parsedTaskIds = [...new Set(completedUnclaimedTaskIds(state))].filter((id) => id > 0 && id <= 30);
   const taskIds = parsedTaskIds.length ? parsedTaskIds : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
   let mergeClaims = 0;
   for (const taskId of taskIds) {
     try {
-      await sendCommand(agent, 'mergebox_claimmergeprogress', { actType: 5, taskId }, 10000);
+      await sendCommand(agent, 'mergebox_claimmergeprogress', { actType: context.actType, taskId }, 10000);
       mergeClaims += 1;
       await sleep(180);
     } catch (error) {
@@ -1443,7 +1572,7 @@ async function claimMergeProgressRewards(agent, state, failures) {
 
   let costClaimed = false;
   try {
-    await sendCommand(agent, 'mergebox_claimcostprogress', { actType: 5 }, 10000);
+    await sendCommand(agent, 'mergebox_claimcostprogress', { actType: context.actType }, 10000);
     costClaimed = true;
   } catch (error) {
     if (error?.safetyStop) throw error;
@@ -1463,15 +1592,21 @@ export async function runEvotowerKeyRoutine(agent) {
   const failures = [];
   let freeEnergy;
   let mergeUnavailable = false;
-  try {
-    freeEnergy = await claimEvotowerFreeEnergy(agent);
-  } catch (error) {
-    if (/活动未开放/.test(String(error.message || ''))) {
-      mergeUnavailable = true;
-      freeEnergy = { claimed: false, message: '合成盘当前未开放' };
-    } else {
-      failures.push(`免费钥匙：${error.message}`);
-      freeEnergy = { claimed: false };
+  let context = await discoverEvotowerMergeContext(agent);
+  if (!context) {
+    mergeUnavailable = true;
+    freeEnergy = { claimed: false, message: '怪异塔合成盘当前未开放' };
+  } else {
+    try {
+      freeEnergy = await claimEvotowerFreeEnergy(agent, context);
+    } catch (error) {
+      if (/活动未开放|未开放|actType|参数/i.test(String(error.message || ''))) {
+        mergeUnavailable = true;
+        freeEnergy = { claimed: false, message: '怪异塔合成盘当前未开放' };
+      } else {
+        failures.push(`免费钥匙：${error.message}`);
+        freeEnergy = { claimed: false };
+      }
     }
   }
 
@@ -1483,26 +1618,31 @@ export async function runEvotowerKeyRoutine(agent) {
   }
 
   let state;
-  try {
-    state = await loadMergeState(agent);
-  } catch (error) {
-    if (mergeUnavailable || /活动未开放/.test(String(error.message || ''))) {
-      const message = `免费钥匙${freeEnergy.claimed ? '已领取' : '未领取'}，俱乐部任务钥匙已领取 ${legionTaskIds.length} 项；合成盘当前未开放`;
-      return { ok: failures.length === 0, skipped: false, failures, freeEnergy, legionTaskIds, message };
+  if (!mergeUnavailable && context) {
+    try {
+      state = await loadMergeState(agent, context.actType);
+    } catch (error) {
+      if (error?.safetyStop) throw error;
+      if (!/活动未开放|未开放|actType|参数/i.test(String(error.message || ''))) throw error;
+      mergeUnavailable = true;
     }
-    throw error;
+  }
+  if (mergeUnavailable || !state) {
+    const message = `免费钥匙${freeEnergy.claimed ? '已领取' : '未领取'}，俱乐部任务钥匙已领取 ${legionTaskIds.length} 项；合成盘当前未开放`;
+    return { ok: failures.length === 0, skipped: false, failures, freeEnergy, legionTaskIds, message };
   }
 
-  const usedKeys = await useEvotowerKeys(agent, failures);
-  const merge = await mergeEvotowerItems(agent, failures);
-  state = await loadMergeState(agent);
-  const rewards = await claimMergeProgressRewards(agent, state, failures);
+  const usedKeys = await useEvotowerKeys(agent, failures, context);
+  const merge = await mergeEvotowerItems(agent, failures, context);
+  state = await loadMergeState(agent, context.actType);
+  const rewards = await claimMergeProgressRewards(agent, state, failures, context);
   return {
     ok: failures.length === 0,
     skipped: false,
     failures,
     freeEnergy,
     legionTaskIds,
+    mergeActType: context.actType,
     usedKeys,
     ...merge,
     ...rewards,
