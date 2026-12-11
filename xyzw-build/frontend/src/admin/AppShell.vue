@@ -2,9 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { RouterLink, RouterView, useRoute } from 'vue-router';
 import { pageHref } from '../lib/buildMode.js';
-import { startHangupScheduler } from './lib/hangupScheduler.js';
-import { startLegacyScheduler } from './lib/legacyScheduler.js';
-import { startSaltScheduler } from './lib/saltScheduler.js';
+import { startBackgroundScheduler } from './lib/backgroundScheduler.js';
 
 const brandIcon = new URL('../../../icons/datou.svg', import.meta.url).href;
 const importHref = pageHref('/bin-login.html');
@@ -15,17 +13,20 @@ const username = ref('我的游戏账号');
 const navItems = [
   { to: '/admin/dashboard', icon: '⌂', label: '首页', active: ['dashboard', 'home'] },
   { to: '/admin/daily-tasks', icon: '✓', label: '任务', active: ['tasks'] },
+  { to: '/admin/features', icon: '◈', label: '玩法', active: ['features'] },
   { to: '/admin/profile', icon: '⚙', label: '个人设置', active: ['profile'] },
 ];
 const mobileNavItems = [
   { to: '/admin/dashboard', icon: 'home', label: '首页' },
   { to: '/admin/daily-tasks', icon: 'tasks', label: '任务' },
+  { to: '/admin/features', icon: 'features', label: '玩法' },
   { to: '/admin/profile', icon: 'profile', label: '我的' },
 ];
 
 const themeLabel = computed(() => (theme.value === 'dark' ? '切换浅色主题' : '切换深色主题'));
 const mobilePageTitle = computed(() => {
   if (route.name === 'tasks') return '任务管理';
+  if (route.name === 'features') return '玩法功能中心';
   if (route.name === 'profile') return '个人设置';
   return 'XYZW 控制台';
 });
@@ -37,9 +38,7 @@ function applyTheme(next) {
 }
 
 onMounted(() => {
-  startHangupScheduler();
-  startLegacyScheduler();
-  startSaltScheduler();
+  startBackgroundScheduler();
   theme.value = localStorage.getItem('theme') === 'dark' ? 'dark' : 'light';
   document.documentElement.dataset.theme = theme.value;
   try {
@@ -120,6 +119,10 @@ onMounted(() => {
           <svg v-else-if="item.icon === 'tasks'" viewBox="0 0 24 24">
             <rect x="3.8" y="3.8" width="16.4" height="16.4" rx="3" />
             <path d="m7.8 12 2.5 2.5 5.9-5.8" />
+          </svg>
+          <svg v-else-if="item.icon === 'features'" viewBox="0 0 24 24">
+            <path d="M12 3.5 20.5 12 12 20.5 3.5 12z" />
+            <path d="M12 8.2 15.8 12 12 15.8 8.2 12z" />
           </svg>
           <svg v-else viewBox="0 0 24 24">
             <circle cx="12" cy="8" r="3.5" />

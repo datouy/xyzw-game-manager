@@ -105,7 +105,7 @@ async function loadRole() {
       evoTowerState: await getEvotowerState(agent),
     }));
     role.value = loadedRole;
-    const synced = updateAccountIdentity(selectedAccount.value, loadedRole);
+    const synced = await updateAccountIdentity(selectedAccount.value, loadedRole);
     if (synced) refreshAccounts();
     log('ok', `${loadedRole.name || selectedAccount.value.name} 已加载`);
   } catch (error) {
@@ -136,38 +136,55 @@ async function addToken() {
   }
   tokenBusy.value = true;
   tokenMessage.value = '正在验证 Token…';
-  const record = addAccount({
-    name: tokenName.value.trim() || `Token_${new Date().toLocaleString('zh-CN').replace(/[/:\s]/g, '')}`,
-    server: tokenServer.value.trim(),
-    token,
-    importMethod: 'manual',
-  });
   try {
-    const currentRole = await testAccount(record);
-    record.name = currentRole.name || record.name;
-    record.roleId = currentRole.roleId || currentRole.id || record.roleId || '';
-    record.uid = currentRole.uid || record.uid || '';
-    record.server = currentRole.serverName || currentRole.server || record.server;
-    record.level = currentRole.level || record.level;
-    record.verified = true;
-    record.nameSource = 'game';
-    addAccount(record);
-    tokenMessage.value = 'Token 已验证并保存';
-    tokenInput.value = '';
-    tokenName.value = '';
-    tokenServer.value = '';
-    showTokenForm.value = false;
-  } catch (error) {
-    tokenMessage.value = `Token 已保存，但连接验证失败：${error.message}`;
+    let record;
+    try {
+      record = await addAccount({
+        name: tokenName.value.trim() || `Token_${new Date().toLocaleString('zh-CN').replace(/[/:\s]/g, '')}`,
+        server: tokenServer.value.trim(),
+        token,
+        importMethod: 'manual',
+      });
+    } catch (error) {
+      tokenMessage.value = `账号保存失败：${error.message}`;
+      return;
+    }
+    try {
+      const currentRole = await testAccount(record);
+      record.name = currentRole.name || record.name;
+      record.roleId = currentRole.roleId || currentRole.id || record.roleId || '';
+      record.uid = currentRole.uid || record.uid || '';
+      record.server = currentRole.serverName || currentRole.server || record.server;
+      record.level = currentRole.level || record.level;
+      record.verified = true;
+      record.nameSource = 'game';
+      try {
+        await addAccount(record);
+      } catch (error) {
+        tokenMessage.value = `账号保存失败：${error.message}`;
+        return;
+      }
+      tokenMessage.value = 'Token 已验证并保存';
+      tokenInput.value = '';
+      tokenName.value = '';
+      tokenServer.value = '';
+      showTokenForm.value = false;
+    } catch (error) {
+      tokenMessage.value = `Token 已保存，但连接验证失败：${error.message}`;
+    }
   } finally {
     tokenBusy.value = false;
   }
 }
 
-function deleteAccount(account) {
+async function deleteAccount(account) {
   if (!window.confirm(`删除角色“${account.name || account.id}”？`)) return;
-  removeAccountRecord(account);
-  role.value = null;
+  try {
+    await removeAccountRecord(account);
+    role.value = null;
+  } catch (error) {
+    log('err', `删除角色失败：${error.message}`);
+  }
 }
 
 function openDailyTaskPicker() {
@@ -219,16 +236,10 @@ async function pollCapture() {
         await requestJson('/api/capture/ack-client-clear', { method: 'POST' });
         capture.value.forceClientClear = false;
         refreshAccounts();
-        lastAccountsRaw = localStorage.getItem('gameTokens') || '[]';
         log('info', '服务端已清空账号，浏览器本地 Token 已同步清除');
       } finally {
         clientResetBusy = false;
       }
-    }
-    const raw = localStorage.getItem('gameTokens') || '[]';
-    if (raw !== lastAccountsRaw) {
-      lastAccountsRaw = raw;
-      refreshAccounts();
     }
   } catch {
     log('warn', '本地抓号服务未响应');
@@ -241,7 +252,6 @@ function handleTokenRefreshed(event) {
   log('ok', `${detail.name || detail.roleId || '账号'}：Token 已过期，已使用本地 bin 自动续签`);
 }
 
-let lastAccountsRaw = localStorage.getItem('gameTokens') || '[]';
 let clientResetBusy = false;
 
 async function installCertificate() {
@@ -302,6 +312,7 @@ onMounted(() => {
   refreshAccounts();
   loadRole();
   window.addEventListener('xyzw:token-refreshed', handleTokenRefreshed);
+  window.addEventListener('xyzw:credentials-changed', refreshAccounts);
   if (!STANDALONE_MOBILE) {
     pollCapture();
     captureTimer = window.setInterval(pollCapture, 2000);
@@ -311,6 +322,7 @@ onMounted(() => {
 onUnmounted(() => {
   if (captureTimer) window.clearInterval(captureTimer);
   window.removeEventListener('xyzw:token-refreshed', handleTokenRefreshed);
+  window.removeEventListener('xyzw:credentials-changed', refreshAccounts);
 });
 </script>
 

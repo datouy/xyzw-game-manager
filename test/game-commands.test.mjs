@@ -1,0 +1,625 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  claimBattlePassRewards,
+  runEvotower,
+  runDailyBoss,
+  runMonthlyActivityFill,
+  runTower,
+  runWeeklyFreeGoods,
+  runWeeklyLegionPearl,
+  sendCommand,
+  withRole,
+} from '../xyzw-build/frontend/src/admin/lib/game.js';
+import {
+  PageProtocolChangedError,
+  attachPageTransport,
+  clearPageProtocolProtection,
+  createPageProtocolMonitor,
+  pageProtocolStatus,
+  pageTransport,
+} from '../xyzw-build/frontend/src/admin/lib/transport.js';
+import { readMainlineState } from '../xyzw-build/frontend/src/shared/mainline.js';
+import {
+  checkpointKey,
+  clearCheckpoint,
+  hashedCheckpointKey,
+  readCheckpoint,
+  writeCheckpoint,
+} from '../xyzw-build/frontend/src/shared/checkpoint.js';
+
+class MemoryStorage {
+  constructor() {
+    this.values = new Map();
+  }
+
+  getItem(key) {
+    return this.values.has(key) ? this.values.get(key) : null;
+  }
+
+  setItem(key, value) {
+    this.values.set(key, String(value));
+  }
+
+  removeItem(key) {
+    this.values.delete(key);
+  }
+}
+
+function role(overrides = {}) {
+  return {
+    roleId: '10001',
+    levelId: 100,
+    power: 5000,
+    gold: 1,
+    diamond: 1,
+    heroes: {},
+    battleTeam: {},
+    items: {},
+    hangUp: { helpFriend: [] },
+    bottleHelpers: { bottleHelper: {}, helperStopTime: 0 },
+    dailyTask: {},
+    ...overrides,
+  };
+}
+
+function activityPayload(overrides = {}) {
+  return {
+    activity: {
+      activity: [],
+      activityShop: {},
+      myStoreInfo: {},
+      warOrderActivityInfo: {},
+      ...overrides,
+    },
+  };
+}
+
+function fakeAgent(handlers = {}, transportOptions = {}) {
+  const calls = [];
+  const agent = {
+    connected: true,
+    onPush: null,
+    async send(command, body, timeout) {
+      calls.push({ method: 'send', command, body, timeout });
+      const handler = handlers[command];
+      const value = typeof handler === 'function'
+        ? await handler({ command, body, timeout, agent, calls })
+        : handler;
+      if (value instanceof Error) throw value;
+      return value ?? { cmd: `${command}resp`, code: 0, body: {} };
+    },
+    async sendNoReply(command, body, waitMs) {
+      calls.push({ method: 'sendNoReply', command, body, waitMs });
+      const handler = handlers[command];
+      const value = typeof handler === 'function'
+        ? await handler({ command, body, waitMs, agent, calls })
+        : handler;
+      if (value instanceof Error) throw value;
+      return value ?? { cmd: command, code: 0, synced: false };
+    },
+    sendNoWait(command, body) {
+      calls.push({ method: 'sendNoWait', command, body });
+      const handler = handlers[command];
+      const value = typeof handler === 'function'
+        ? handler({ command, body, agent, calls })
+        : handler;
+      if (value instanceof Error) throw value;
+      return value ?? true;
+    },
+  };
+  attachPageTransport(agent, {
+    mode: 'normal',
+    monitor: createPageProtocolMonitor({ storage: new MemoryStorage() }),
+    wait: async () => {},
+    now: () => 1_000,
+    ...transportOptions,
+  });
+  return { agent, calls };
+}
+
+function commandNames(calls) {
+  return calls.map((row) => row.command);
+}
+
+function checkpointAgent(handlers = {}, storage = new MemoryStorage(), identity = {}) {
+  const fixture = fakeAgent(handlers);
+  fixture.agent._xyzwCheckpointIdentity = {
+    roleId: '10001',
+    uid: '90001',
+    id: 'role-1',
+    name: '测试角色',
+    ...identity,
+  };
+  fixture.agent._xyzwCheckpointStorage = storage;
+  return { ...fixture, storage };
+}
+
+function storedCheckpoint(storage) {
+  const row = [...storage.values.entries()].find(([key]) => key.startsWith('xyzwTaskCheckpointV1:'));
+  return row ? { key: row[0], value: JSON.parse(row[1]) } : null;
+}
+
+test('dynamic free battle passes are claimed and verified by a read-back', async () => {
+  const before = activityPayload({
+    warOrderActivityInfo: {
+      7: { actId: 7, purchased: false, purchased2: false, purchased3: false, rewardClaimed: {}, taskClaimed: {}, complete: {} },
+      1003: { actId: 1003, purchased: true, purchased2: false, purchased3: false, rewardClaimed: {}, taskClaimed: {}, complete: {} },
+    },
+  });
+  const after = structuredClone(before);
+  after.activity.warOrderActivityInfo[7].rewardClaimed[1] = 1;
+  let reads = 0;
+  const { agent, calls } = fakeAgent({
+    activity_get: () => ({ code: 0, body: reads++ ? after : before }),
+    activity_recyclewarorderrewardclaim: ({ body }) => ({
+      code: 0,
+      body: { reward: [{ id: body.actId }] },
+    }),
+  });
+
+  const result = await claimBattlePassRewards(agent);
+
+  assert.deepEqual(result.actIds, [7]);
+  assert.equal(result.rewardCount, 1);
+  assert.deepEqual(result.failures, []);
+  assert.deepEqual(commandNames(calls), [
+    'activity_get',
+    'activity_recyclewarorderrewardclaim',
+    'activity_get',
+  ]);
+  assert.deepEqual(calls[1].body, { actId: 7 });
+});
+
+test('weekly activity claims only explicit zero-price goods and verifies them', async () => {
+  const before = activityPayload({
+    activity: [{
+      activityId: 8,
+      name: '十殿星级试炼',
+      data: {
+        goodsList: [
+          { name: '免费奖励', price: 0 },
+          { name: '付费礼包', price: 100 },
+          { name: '价格未知', price: null },
+        ],
+      },
+    }],
+    myStoreInfo: { 8: { complete: {} } },
+  });
+  const after = structuredClone(before);
+  after.activity.myStoreInfo[8].complete[0] = 1;
+  let reads = 0;
+  const { agent, calls } = fakeAgent({
+    activity_get: () => ({ code: 0, body: reads++ ? after : before }),
+    activity_buystoregoods: { code: 0, body: {} },
+  });
+
+  const result = await runWeeklyFreeGoods(agent);
+
+  assert.equal(result.ok, true);
+  assert.equal(result.claimed.length, 1);
+  assert.equal(result.claimed[0].price, 0);
+  assert.deepEqual(commandNames(calls), ['activity_get', 'activity_buystoregoods', 'activity_get']);
+  assert.deepEqual(calls[1].body, { activityId: 8, goodsIndex: 0, buyNum: 1 });
+});
+
+test('unknown prices and club purchases stay read-only', async () => {
+  const unknownPrice = fakeAgent({
+    activity_get: {
+      code: 0,
+      body: activityPayload({
+        activity: [{ activityId: 9, name: '活动', data: { goodsList: [{ name: '未知价格', price: null }] } }],
+        myStoreInfo: { 9: { complete: {} } },
+      }),
+    },
+  });
+  const weekly = await runWeeklyFreeGoods(unknownPrice.agent);
+  assert.equal(weekly.skipped, true);
+  assert.deepEqual(commandNames(unknownPrice.calls), ['activity_get']);
+
+  const club = fakeAgent({
+    legion_storegoodslist: {
+      code: 0,
+      body: {
+        goodsList: [{ id: 6, name: '宝珠碎片', price: 100 }],
+        buyGoods: { 6: 0 },
+      },
+    },
+  });
+  const pearl = await runWeeklyLegionPearl(club.agent, { enabled: true, maxQuantity: 1, maxPrice: 100 });
+  assert.equal(pearl.readOnly, true);
+  assert.equal(pearl.skipped, true);
+  assert.match(pearl.message, /购买协议尚未验证/);
+  assert.deepEqual(commandNames(club.calls), ['legion_storegoodslist']);
+});
+
+test('daily boss and mainline remain read-only without verified submit commands', async () => {
+  const { agent, calls } = fakeAgent({
+    boss_getstate: { code: 0, body: { state: 1 } },
+  });
+  const boss = await runDailyBoss(agent, role({ bossId: 321 }), 3);
+  assert.equal(boss.readOnly, true);
+  assert.equal(boss.completed, 0);
+  assert.equal(boss.requested, 3);
+  assert.deepEqual(commandNames(calls), ['boss_getstate']);
+
+  const mainline = readMainlineState(role(), {
+    battleData: {
+      id: 1,
+      version: 2,
+      leftTeam: { power: 5000, team: { 0: { heroId: 1 } } },
+      rightTeam: { team: { 0: { heroId: 2 } } },
+      options: { levelId: 100 },
+    },
+  });
+  assert.equal(mainline.submitAvailable, false);
+  assert.match(mainline.submitReason, /没有可靠的主线战斗提交协议样本/);
+});
+
+test('page protocol changes block every later command until protection is cleared', async () => {
+  let reads = 0;
+  const { agent, calls } = fakeAgent({
+    role_getroleinfo: () => ({
+      code: 0,
+      body: { role: role(reads++ ? { power: '5000' } : {}) },
+    }),
+    activity_get: { code: 0, body: activityPayload() },
+  });
+
+  await sendCommand(agent, 'role_getroleinfo', {});
+  await assert.rejects(
+    sendCommand(agent, 'role_getroleinfo', {}),
+    (error) => error instanceof PageProtocolChangedError && error.safetyStop === true,
+  );
+  await assert.rejects(
+    sendCommand(agent, 'activity_get', {}),
+    (error) => error instanceof PageProtocolChangedError
+      && error.safetyStop === true
+      && /role\.power/.test(error.message),
+  );
+
+  assert.equal(calls.length, 2);
+  assert.equal(agent._xyzwMonitor.blocked, true);
+  agent._xyzwMonitor.clear();
+  agent._xyzwSafetyStop = null;
+  await sendCommand(agent, 'activity_get', {});
+  assert.equal(calls.length, 3);
+});
+
+test('page protocol helpers clear persisted protection for existing monitors', () => {
+  const storage = new MemoryStorage();
+  const monitor = createPageProtocolMonitor({ storage, now: () => 1000 });
+  monitor.observe('role_getroleinfo', { role: role() });
+  const changed = monitor.observe('role_getroleinfo', { role: role({ power: '5000' }) });
+
+  assert.equal(changed.blocked, true);
+  assert.equal(pageProtocolStatus({ storage }).blocked, true);
+  assert.equal(pageProtocolStatus({ storage }).alerts.length, 1);
+
+  const cleared = clearPageProtocolProtection({ storage });
+  assert.equal(cleared.blocked, false);
+  assert.deepEqual(cleared.fingerprints, {});
+  assert.equal(monitor.blocked, false);
+
+  const rebuilt = monitor.observe('role_getroleinfo', { role: role() });
+  assert.equal(rebuilt.blocked, false);
+  assert.ok(pageProtocolStatus({ storage }).fingerprints.role_getroleinfo);
+});
+
+test('read commands retry rate limits while write commands stop immediately', async () => {
+  let readAttempts = 0;
+  const reader = fakeAgent({
+    role_getroleinfo: () => (readAttempts++ === 0
+      ? { error: '操作太快，请稍后再试' }
+      : { code: 0, body: { role: role() } }),
+  });
+  const roleBody = await sendCommand(reader.agent, 'role_getroleinfo', {});
+  assert.equal(roleBody.role.roleId, '10001');
+  assert.equal(reader.calls.length, 2);
+  assert.equal(reader.agent._xyzwSafetyStop, undefined);
+
+  const writer = fakeAgent({
+    system_claimhangupreward: { error: '操作太快，请稍后再试' },
+  });
+  await assert.rejects(
+    sendCommand(writer.agent, 'system_claimhangupreward', {}),
+    (error) => error.safetyStop === true && /操作太快/.test(error.message),
+  );
+  await assert.rejects(sendCommand(writer.agent, 'role_getroleinfo', {}), /操作太快/);
+  assert.equal(writer.calls.length, 1);
+});
+
+test('unknown commands are rejected before any network send', async () => {
+  const { agent, calls } = fakeAgent();
+  await assert.rejects(
+    sendCommand(agent, 'unknown_write_command', {}),
+    (error) => error.safetyStop === true && /白名单/.test(error.message),
+  );
+  assert.deepEqual(calls, []);
+});
+
+test('push transport falls back to the single reply without resending the command', async () => {
+  const { agent, calls } = fakeAgent({
+    study_startgame: { cmd: 'study_startgameresp', code: 0, body: { started: true } },
+  });
+  const result = await pageTransport(agent).sendPush('study_startgame', 'studyresp', {}, 5);
+  assert.equal(result.responseCommand, 'study_startgameresp');
+  assert.equal(result.payload.body.started, true);
+  assert.deepEqual(commandNames(calls), ['study_startgame']);
+});
+
+test('account lease conflicts stop before a game connection is opened', async () => {
+  const originalFetch = globalThis.fetch;
+  let callbackCalled = false;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    ok: false,
+    error: '该角色已有连接，已拒绝重复登录',
+    holder: { source: '后台常驻调度', expiresAt: '2026-12-11T13:00:00.000Z' },
+  }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+  try {
+    await assert.rejects(
+      withRole({ uid: '90001', roleId: '10001', token: 'mock-token-value-1234567890' }, async () => {
+        callbackCalled = true;
+      }),
+      (error) => error.safetyStop === true && error.connectionBusy === true,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(callbackCalled, false);
+});
+
+test('checkpoint keys are hashed and stored rows reject identities and response bodies', async () => {
+  const identity = { roleId: '10001', uid: '90001', id: 'role-1', name: '测试角色' };
+  assert.equal(checkpointKey('tower', identity), '');
+  const key = await hashedCheckpointKey('tower', identity);
+  assert.match(key, /^tower:[0-9a-f]{32}$/);
+  assert.equal(key.includes('10001'), false);
+  assert.equal(key.includes('90001'), false);
+  assert.equal(key.includes('测试角色'), false);
+
+  const storage = new MemoryStorage();
+  assert.equal(writeCheckpoint(key, {
+    task: 'tower',
+    status: 'active',
+    climbed: 3,
+    token: 'mock-token-value-1234567890',
+    roleId: '10001',
+    response: { role: identity },
+  }, { storageOverride: storage, now: () => 1234 }), true);
+  const row = storedCheckpoint(storage);
+  assert.deepEqual(Object.keys(row.value).sort(), [
+    'climbed',
+    'status',
+    'task',
+    'updatedAt',
+    'version',
+  ]);
+  assert.equal(JSON.stringify(row.value).includes('10001'), false);
+  assert.equal(JSON.stringify(row.value).includes('mock-token'), false);
+  assert.deepEqual(readCheckpoint(key, { storageOverride: storage }), {
+    task: 'tower',
+    status: 'active',
+    climbed: 3,
+  });
+  clearCheckpoint(key, { storageOverride: storage });
+  assert.equal(storedCheckpoint(storage), null);
+});
+
+test('tower checkpoint resumes from live role state and clears on completion', async () => {
+  const key = await hashedCheckpointKey('tower', { roleId: '10001' });
+  const storage = new MemoryStorage();
+  writeCheckpoint(key, {
+    task: 'tower',
+    status: 'active',
+    climbed: 2,
+    attempts: 2,
+    noProgress: 1,
+    energy: 99,
+    towerId: 999,
+    startedAt: 100,
+    lastConfirmedAt: 1000,
+  }, { storageOverride: storage, now: () => 1000 });
+
+  const { agent, calls } = checkpointAgent({
+    role_getroleinfo: { code: 0, body: { role: role({ tower: { id: 41, energy: 1, reward: {} } }) } },
+    fight_starttower: {
+      code: 0,
+      body: { role: { tower: { id: 42, energy: 0, reward: {} } } },
+    },
+  }, storage);
+
+  const climbed = await runTower(agent, role({ tower: { id: 1, energy: 99, reward: {} } }), {
+    limit: 10,
+    checkpointStorage: storage,
+    now: () => 2000,
+  });
+
+  assert.equal(climbed, 3);
+  assert.deepEqual(commandNames(calls), ['role_getroleinfo', 'fight_starttower']);
+  assert.equal(storedCheckpoint(storage), null);
+});
+
+test('tower checkpoint survives a connection failure and is removed on cancellation', async () => {
+  const storage = new MemoryStorage();
+  let fights = 0;
+  const interrupted = checkpointAgent({
+    fight_starttower: () => {
+      if (fights++ === 0) {
+        return { code: 0, body: { role: { tower: { id: 8, energy: 4, reward: {} } } } };
+      }
+      throw new Error('连接已关闭 code=1006');
+    },
+  }, storage);
+  interrupted.agent._xyzwCheckpointIdentity = { roleId: '10001' };
+  await assert.rejects(
+    runTower(interrupted.agent, role({ tower: { id: 7, energy: 5, reward: {} } }), {
+      limit: 10,
+      checkpointStorage: storage,
+      now: () => 2000,
+    }),
+    (error) => /连接已关闭/.test(error.message),
+  );
+  const saved = storedCheckpoint(storage);
+  assert.equal(saved.value.climbed, 1);
+  assert.equal(saved.value.energy, 4);
+
+  const cancelledStorage = new MemoryStorage();
+  const controller = new AbortController();
+  controller.abort();
+  const cancelled = checkpointAgent({}, cancelledStorage);
+  await assert.rejects(
+    runTower(cancelled.agent, role({ tower: { id: 7, energy: 5, reward: {} } }), {
+      limit: 10,
+      checkpointStorage: cancelledStorage,
+      now: () => 2000,
+      signal: controller.signal,
+    }),
+    (error) => error.cancelled === true,
+  );
+  assert.equal(storedCheckpoint(cancelledStorage), null);
+});
+
+test('evo tower checkpoint keeps counters but trusts the live server state', async () => {
+  const key = await hashedCheckpointKey('evotower', { roleId: '10001' });
+  const storage = new MemoryStorage();
+  writeCheckpoint(key, {
+    task: 'evotower',
+    status: 'active',
+    climbed: 4,
+    attempts: 4,
+    rewardClaims: 1,
+    noProgress: 0,
+    energy: 99,
+    towerId: 999,
+    startedAt: 100,
+    lastConfirmedAt: 1000,
+  }, { storageOverride: storage, now: () => 1000 });
+  let reads = 0;
+  const { agent, calls } = checkpointAgent({
+    evotower_getinfo: () => ({
+      code: 0,
+      body: reads++
+        ? { evoTower: { towerId: 12, energy: 0, rewardTowerId: 1 } }
+        : { evoTower: { towerId: 11, energy: 1, rewardTowerId: 1 } },
+    }),
+    evotower_readyfight: { code: 0, body: {} },
+    evotower_fight: { code: 0, body: {} },
+  }, storage);
+
+  const result = await runEvotower(agent, {
+    limit: 10,
+    checkpointStorage: storage,
+    now: () => 2000,
+  });
+
+  assert.equal(result.climbed, 5);
+  assert.equal(result.energy, 0);
+  assert.equal(result.resumed, true);
+  assert.deepEqual(commandNames(calls), [
+    'evotower_getinfo',
+    'evotower_readyfight',
+    'evotower_fight',
+    'evotower_getinfo',
+  ]);
+  assert.equal(storedCheckpoint(storage), null);
+});
+
+test('evo tower reports failure when a reward claim fails after the last fight', async () => {
+  const storage = new MemoryStorage();
+  const { agent, calls } = checkpointAgent({
+    evotower_getinfo: {
+      code: 0,
+      body: { evoTower: { towerId: 9, energy: 1, rewardTowerId: 0 } },
+    },
+    evotower_readyfight: { code: 0, body: {} },
+    evotower_fight: {
+      code: 0,
+      body: { evoTower: { towerId: 10, energy: 0, rewardTowerId: 0 } },
+    },
+    evotower_claimreward: () => new Error('宝箱领取失败'),
+  }, storage);
+
+  const result = await runEvotower(agent, {
+    limit: 10,
+    checkpointStorage: storage,
+    now: () => 2000,
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.climbed, 1);
+  assert.equal(result.energy, 0);
+  assert.match(result.message, /宝箱领取失败/);
+  assert.deepEqual(commandNames(calls), [
+    'evotower_getinfo',
+    'evotower_readyfight',
+    'evotower_fight',
+    'evotower_claimreward',
+  ]);
+  assert.equal(storedCheckpoint(storage), null);
+});
+
+test('monthly capture checkpoint stores only server-confirmed progress', async () => {
+  const storage = new MemoryStorage();
+  let activityReads = 0;
+  const progress = [10, 20, 320];
+  const { agent, calls } = checkpointAgent({
+    activity_get: () => ({
+      code: 0,
+      body: activityPayload({
+        myMonthInfo: { 2: { num: progress[Math.min(activityReads++, progress.length - 1)] } },
+        myArenaInfo: 0,
+      }),
+    }),
+    artifact_lottery: { code: 0, body: {} },
+  }, storage);
+
+  const report = await runMonthlyActivityFill(agent, role(), {
+    normalCapture: true,
+    arena: false,
+    sessionCaptureBatches: 2,
+    checkpointStorage: storage,
+    now: () => 2000,
+  });
+
+  assert.equal(report.ok, true);
+  assert.equal(report.progress.normalCapture, 320);
+  assert.deepEqual(commandNames(calls), [
+    'activity_get',
+    'artifact_lottery',
+    'activity_get',
+    'artifact_lottery',
+    'activity_get',
+    'activity_get',
+    'role_getroleinfo',
+  ]);
+  assert.equal(storedCheckpoint(storage), null);
+});
+
+test('monthly capture does not checkpoint an unconfirmed command before read-back', async () => {
+  const storage = new MemoryStorage();
+  const { agent } = checkpointAgent({
+    activity_get: {
+      code: 0,
+      body: activityPayload({ myMonthInfo: { 2: { num: 10 } }, myArenaInfo: 0 }),
+    },
+    artifact_lottery: () => {
+      const error = new Error('连接已关闭 code=1006');
+      throw error;
+    },
+  }, storage);
+
+  await assert.rejects(
+    runMonthlyActivityFill(agent, role(), {
+      normalCapture: true,
+      arena: false,
+      checkpointStorage: storage,
+      now: () => 2000,
+    }),
+    (error) => error.reconnectRecommended === true
+      && error.cause instanceof Error
+      && /连接已关闭/.test(error.cause.message),
+  );
+  assert.equal(storedCheckpoint(storage), null);
+});

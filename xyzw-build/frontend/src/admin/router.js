@@ -4,6 +4,7 @@ import AppShell from './AppShell.vue';
 import DashboardView from './views/DashboardView.vue';
 import TasksView from './views/TasksView.vue';
 import ProfileView from './views/ProfileView.vue';
+import FeaturesView from './views/FeaturesView.vue';
 
 export const router = createRouter({
   history: STANDALONE_MOBILE ? createWebHashHistory() : createWebHistory(),
@@ -19,6 +20,7 @@ export const router = createRouter({
         { path: 'admin/game-features', redirect: '/admin/dashboard' },
         { path: 'tokens', redirect: '/admin/dashboard#account-manager' },
         { path: 'admin/daily-tasks', name: 'tasks', component: TasksView },
+        { path: 'admin/features', name: 'features', component: FeaturesView },
         { path: 'admin/profile', name: 'profile', component: ProfileView },
         { path: 'login', redirect: '/admin/dashboard' },
         { path: 'register', redirect: '/admin/dashboard' },

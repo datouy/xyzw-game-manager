@@ -315,6 +315,26 @@ export function randomSeedOf(loginTime) {
   return n >>> 0;
 }
 
+const RESPONSE_COMMAND_ALIASES = Object.freeze({
+  activity_warorderclaimresp: 'activity_recyclewarorderrewardclaim',
+  evotowerinforesp: 'evotower_getinfo',
+  evotowerclaimrewardresp: 'evotower_claimreward',
+  bosstower_startbossreso: 'bosstower_startboss',
+  bosstower_startbossresp: 'bosstower_startboss',
+  collectioninforesp: 'collection_getinfo',
+});
+
+/**
+ * Maps a response command to the command that opened the pending request.
+ * Most responses use `<request>resp`; a few legacy endpoints use aliases.
+ */
+export function responseCommandKey(command) {
+  const cmd = String(command || '').trim().toLowerCase();
+  if (!cmd) return '';
+  if (RESPONSE_COMMAND_ALIASES[cmd]) return RESPONSE_COMMAND_ALIASES[cmd];
+  return cmd.endsWith('resp') ? cmd.slice(0, -4) : '';
+}
+
 /* ==========================================================================
  * 4. WebSocket 客户端
  * ========================================================================== */
@@ -448,16 +468,8 @@ export class Agent {
       return;
     }
 
-    if (cmd.endsWith('resp')) {
-      const key = cmd === 'activity_warorderclaimresp'
-        ? 'activity_recyclewarorderrewardclaim'
-        : cmd === 'evotowerinforesp'
-          ? 'evotower_getinfo'
-          : cmd === 'evotowerclaimrewardresp'
-            ? 'evotower_claimreward'
-          : cmd === 'bosstower_startbossreso'
-            ? 'bosstower_startboss'
-            : cmd.slice(0, -4);
+    const key = responseCommandKey(cmd);
+    if (key) {
       const queue = this.pending.get(key);
       if (queue && queue.length) {
         const p = queue.shift();
