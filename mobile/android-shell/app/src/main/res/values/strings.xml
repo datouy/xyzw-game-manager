@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">XYZW 游戏助手</string>
     <string name="choose_bin">选择 bin 文件</string>
+    <string name="background_channel_name">XYZW 后台调度</string>
+    <string name="background_channel_description">挂机、盐罐、功法和免费活动任务的后台执行状态</string>
 </resources>

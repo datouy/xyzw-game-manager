@@ -1,9 +1,10 @@
 package com.datouy.xyzwgame;
 
+import android.Manifest;
 import android.app.Activity;
-import android.content.Context;
 import android.content.Intent;
-import android.content.res.AssetManager;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -19,27 +20,19 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
-import java.io.BufferedInputStream;
-import java.io.BufferedOutputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.ServerSocket;
-import java.net.Socket;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
+/** Visible console WebView. The privileged bridges stay on its loopback origin. */
 public final class MainActivity extends Activity {
+    static final String EXTRA_REQUEST_NOTIFICATIONS = "com.datouy.xyzwgame.REQUEST_NOTIFICATIONS";
     private static final int FILE_CHOOSER_REQUEST = 1001;
-    private static final int LOCAL_HTTP_PORT = 28765;
+    private static final int NOTIFICATION_PERMISSION_REQUEST = 1002;
 
     private WebView webView;
     private LocalAssetServer assetServer;
     private ValueCallback<Uri[]> filePathCallback;
+    private String pageOrigin = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -50,16 +43,20 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             getWindow().setDecorFitsSystemWindows(false);
         }
-        getWindow().getDecorView().setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        int systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            systemUiVisibility |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        }
+        getWindow().getDecorView().setSystemUiVisibility(systemUiVisibility);
 
         assetServer = new LocalAssetServer(getApplicationContext());
-        String startUrl;
+        final String baseUrl;
         try {
-            startUrl = assetServer.start();
+            baseUrl = assetServer.start();
         } catch (IOException error) {
             throw new IllegalStateException("无法启动本地页面服务", error);
         }
+        pageOrigin = originOf(baseUrl);
 
         webView = new WebView(this);
         webView.setBackgroundColor(Color.rgb(245, 244, 240));
@@ -78,24 +75,63 @@ public final class MainActivity extends Activity {
             });
         }
 
+        configureWebView();
+        if (savedInstanceState == null) {
+            webView.loadUrl(baseUrl + "console.html");
+        } else {
+            webView.restoreState(savedInstanceState);
+            restoreOnCurrentOrigin(baseUrl);
+        }
+        requestNotificationsIfNeeded(getIntent());
+    }
+
+    private void configureWebView() {
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
         settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(true);
+        settings.setAllowContentAccess(false);
         settings.setAllowFileAccessFromFileURLs(false);
         settings.setAllowUniversalAccessFromFileURLs(false);
-        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setSupportMultipleWindows(false);
+        settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            settings.setSafeBrowsingEnabled(true);
+        }
 
         WebView.setWebContentsDebuggingEnabled(false);
+        webView.addJavascriptInterface(new NativeVault(getApplicationContext()), "XyzwNativeVault");
+        webView.addJavascriptInterface(new NativeState(getApplicationContext()), "XyzwNativeState");
+        webView.addJavascriptInterface(new NativeLease(getApplicationContext(), true), "XyzwNativeLease");
+        webView.addJavascriptInterface(
+                new NativeService(getApplicationContext(), null, false),
+                "XyzwNativeService");
+
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return openExternalSchemeIfNeeded(request.getUrl());
+                return handleNavigation(request.getUrl());
+            }
+
+            @SuppressWarnings("deprecation")
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return handleNavigation(Uri.parse(url));
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                if (!isPageOrigin(Uri.parse(url))) {
+                    // Defense in depth for redirects that bypass the regular
+                    // navigation callback. Remote documents never get bridges.
+                    view.stopLoading();
+                    openExternally(Uri.parse(url));
+                }
             }
         });
         webView.setWebChromeClient(new WebChromeClient() {
@@ -121,29 +157,66 @@ public final class MainActivity extends Activity {
                 return true;
             }
         });
-
-        if (savedInstanceState == null) {
-            webView.loadUrl(startUrl + "console.html");
-        } else {
-            webView.restoreState(savedInstanceState);
-        }
     }
 
-    private boolean openExternalSchemeIfNeeded(Uri uri) {
-        if (uri == null) {
-            return false;
-        }
-        String scheme = uri.getScheme();
-        String host = uri.getHost();
-        boolean webUrl = "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
-        boolean loopback = "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host);
-        if (webUrl && loopback) return false;
+    /**
+     * A restored WebView points at the old ephemeral port. Reload the same
+     * console route on the new loopback origin instead of leaving a dead page.
+     */
+    private void restoreOnCurrentOrigin(String baseUrl) {
+        Uri restored = Uri.parse(webView.getUrl() == null ? "" : webView.getUrl());
+        if (isPageOrigin(restored)) return;
+        String fragment = restored.getFragment();
+        webView.loadUrl(baseUrl + "console.html"
+                + (fragment == null || fragment.isEmpty() ? "" : "#" + fragment));
+    }
+
+    private boolean handleNavigation(Uri uri) {
+        if (isPageOrigin(uri)) return false;
+        openExternally(uri);
+        return true;
+    }
+
+    private boolean isPageOrigin(Uri uri) {
+        if (uri == null || pageOrigin.isEmpty()) return false;
+        return pageOrigin.equals(originOf(uri));
+    }
+
+    private static String originOf(Uri uri) {
+        if (uri == null || uri.getScheme() == null || uri.getHost() == null) return "";
+        return uri.getScheme().toLowerCase(Locale.ROOT)
+                + "://" + uri.getHost().toLowerCase(Locale.ROOT)
+                + ":" + uri.getPort();
+    }
+
+    private static String originOf(String url) {
+        return originOf(Uri.parse(url));
+    }
+
+    private void openExternally(Uri uri) {
+        if (uri == null || uri.getScheme() == null) return;
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, uri));
         } catch (RuntimeException ignored) {
             // Unsupported custom schemes should not crash the app.
         }
-        return true;
+    }
+
+    private void requestNotificationsIfNeeded(Intent intent) {
+        if (intent == null || !intent.getBooleanExtra(EXTRA_REQUEST_NOTIFICATIONS, false)) return;
+        intent.removeExtra(EXTRA_REQUEST_NOTIFICATIONS);
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return;
+        requestPermissions(
+                new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                NOTIFICATION_PERMISSION_REQUEST);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        requestNotificationsIfNeeded(intent);
     }
 
     @Override
@@ -152,9 +225,7 @@ public final class MainActivity extends Activity {
             super.onActivityResult(requestCode, resultCode, data);
             return;
         }
-        if (filePathCallback == null) {
-            return;
-        }
+        if (filePathCallback == null) return;
 
         Uri[] result = null;
         if (resultCode == RESULT_OK && data != null) {
@@ -181,16 +252,12 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (webView != null) {
-            webView.onResume();
-        }
+        if (webView != null) webView.onResume();
     }
 
     @Override
     protected void onPause() {
-        if (webView != null) {
-            webView.onPause();
-        }
+        if (webView != null) webView.onPause();
         super.onPause();
     }
 
@@ -200,197 +267,30 @@ public final class MainActivity extends Activity {
             filePathCallback.onReceiveValue(null);
             filePathCallback = null;
         }
+        if (webView != null) {
+            webView.removeJavascriptInterface("XyzwNativeVault");
+            webView.removeJavascriptInterface("XyzwNativeState");
+            webView.removeJavascriptInterface("XyzwNativeLease");
+            webView.removeJavascriptInterface("XyzwNativeService");
+            webView.destroy();
+            webView = null;
+        }
         if (assetServer != null) {
             assetServer.stop();
+            assetServer = null;
         }
-        if (webView != null) {
-            webView.destroy();
-        }
+        // The scheduler is an independent foreground service. Destroying the
+        // visible Activity intentionally does not stop an enabled service.
         super.onDestroy();
     }
 
     @Override
+    @SuppressWarnings("deprecation")
     public void onBackPressed() {
         if (webView != null && webView.canGoBack()) {
             webView.goBack();
         } else {
             super.onBackPressed();
-        }
-    }
-
-    private static final class LocalAssetServer {
-        private final Context context;
-        private ServerSocket serverSocket;
-        private Thread acceptThread;
-        private volatile boolean running;
-
-        LocalAssetServer(Context context) {
-            this.context = context;
-        }
-
-        String start() throws IOException {
-            serverSocket = new ServerSocket();
-            serverSocket.setReuseAddress(true);
-            serverSocket.bind(
-                    new InetSocketAddress(InetAddress.getByName("127.0.0.1"), LOCAL_HTTP_PORT),
-                    24);
-            running = true;
-            acceptThread = new Thread(this::acceptLoop, "xyzw-assets");
-            acceptThread.setDaemon(true);
-            acceptThread.start();
-            return "http://127.0.0.1:" + serverSocket.getLocalPort() + "/";
-        }
-
-        void stop() {
-            running = false;
-            if (serverSocket != null) {
-                try {
-                    serverSocket.close();
-                } catch (IOException ignored) {
-                }
-            }
-        }
-
-        private void acceptLoop() {
-            while (running) {
-                try {
-                    Socket socket = serverSocket.accept();
-                    Thread requestThread = new Thread(() -> serve(socket), "xyzw-asset-request");
-                    requestThread.setDaemon(true);
-                    requestThread.start();
-                } catch (IOException error) {
-                    if (running) {
-                        error.printStackTrace();
-                    }
-                }
-            }
-        }
-
-        private void serve(Socket socket) {
-            try (Socket connection = socket;
-                 InputStream input = new BufferedInputStream(connection.getInputStream());
-                 OutputStream output = new BufferedOutputStream(connection.getOutputStream())) {
-                String requestLine = readLine(input, 4096);
-                if (requestLine == null || requestLine.isEmpty()) {
-                    return;
-                }
-                String[] parts = requestLine.split(" ", 3);
-                if (parts.length < 2) {
-                    writeText(output, 400, "Bad Request", "text/plain; charset=utf-8");
-                    return;
-                }
-
-                String ignored;
-                while ((ignored = readLine(input, 8192)) != null && !ignored.isEmpty()) {
-                    // Consume request headers.
-                }
-
-                String method = parts[0].toUpperCase(Locale.ROOT);
-                if (!"GET".equals(method) && !"HEAD".equals(method)) {
-                    writeText(output, 405, "Method Not Allowed", "text/plain; charset=utf-8");
-                    return;
-                }
-
-                String rawPath = parts[1];
-                int query = rawPath.indexOf('?');
-                if (query >= 0) {
-                    rawPath = rawPath.substring(0, query);
-                }
-                rawPath = URLDecoder.decode(rawPath, StandardCharsets.UTF_8.name());
-                if (rawPath.isEmpty() || "/".equals(rawPath)) {
-                    rawPath = "/console.html";
-                }
-                if (!rawPath.startsWith("/") || rawPath.contains("..") || rawPath.indexOf('\\') >= 0) {
-                    writeText(output, 400, "Bad Request", "text/plain; charset=utf-8");
-                    return;
-                }
-
-                String assetPath = rawPath.substring(1);
-                AssetManager assets = context.getAssets();
-                try (InputStream asset = assets.open(assetPath)) {
-                    byte[] bytes = readAll(asset);
-                    writeHeaders(output, 200, "OK", contentType(assetPath), bytes.length);
-                    if ("GET".equals(method)) {
-                        output.write(bytes);
-                    }
-                    output.flush();
-                } catch (IOException notFound) {
-                    if (!"HEAD".equals(method)) {
-                        writeText(output, 404, "Not Found", "text/plain; charset=utf-8");
-                    }
-                }
-            } catch (IOException ignored) {
-                // The browser can close a connection while navigating away.
-            }
-        }
-
-        private static String readLine(InputStream input, int maxBytes) throws IOException {
-            ByteArrayOutputStream line = new ByteArrayOutputStream();
-            int value;
-            while ((value = input.read()) != -1) {
-                if (value == '\n') {
-                    break;
-                }
-                if (value != '\r') {
-                    line.write(value);
-                }
-                if (line.size() > maxBytes) {
-                    throw new IOException("Request line too long");
-                }
-            }
-            if (value == -1 && line.size() == 0) {
-                return null;
-            }
-            return line.toString(StandardCharsets.UTF_8.name());
-        }
-
-        private static byte[] readAll(InputStream input) throws IOException {
-            ByteArrayOutputStream output = new ByteArrayOutputStream();
-            byte[] buffer = new byte[16 * 1024];
-            int count;
-            while ((count = input.read(buffer)) != -1) {
-                output.write(buffer, 0, count);
-            }
-            return output.toByteArray();
-        }
-
-        private static void writeText(
-                OutputStream output, int status, String message, String contentType) throws IOException {
-            byte[] bytes = message.getBytes(StandardCharsets.UTF_8);
-            writeHeaders(output, status, message, contentType, bytes.length);
-            output.write(bytes);
-            output.flush();
-        }
-
-        private static void writeHeaders(
-                OutputStream output,
-                int status,
-                String reason,
-                String contentType,
-                int length) throws IOException {
-            String headers = "HTTP/1.1 " + status + " " + reason + "\r\n"
-                    + "Content-Type: " + contentType + "\r\n"
-                    + "Content-Length: " + length + "\r\n"
-                    + "Cache-Control: no-store\r\n"
-                    + "X-Content-Type-Options: nosniff\r\n"
-                    + "Connection: close\r\n\r\n";
-            output.write(headers.getBytes(StandardCharsets.US_ASCII));
-        }
-
-        private static String contentType(String path) {
-            String lower = path.toLowerCase(Locale.ROOT);
-            if (lower.endsWith(".html")) return "text/html; charset=utf-8";
-            if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "text/javascript; charset=utf-8";
-            if (lower.endsWith(".css")) return "text/css; charset=utf-8";
-            if (lower.endsWith(".json")) return "application/json; charset=utf-8";
-            if (lower.endsWith(".svg")) return "image/svg+xml";
-            if (lower.endsWith(".png")) return "image/png";
-            if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
-            if (lower.endsWith(".webp")) return "image/webp";
-            if (lower.endsWith(".ico")) return "image/x-icon";
-            if (lower.endsWith(".woff")) return "font/woff";
-            if (lower.endsWith(".woff2")) return "font/woff2";
-            return "application/octet-stream";
         }
     }
 }

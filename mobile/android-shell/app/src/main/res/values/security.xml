@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        API 23 understands usesCleartextTraffic but not networkSecurityConfig.
+        The pages are served from loopback HTTP, so Android 6 needs this one
+        compatibility escape hatch. Page CSP still restricts remote content.
+    -->
+    <bool name="uses_cleartext_traffic">true</bool>
+</resources>
