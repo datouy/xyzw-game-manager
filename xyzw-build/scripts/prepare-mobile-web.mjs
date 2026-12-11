@@ -15,7 +15,9 @@ function copyDirectory(source, destination) {
   }
 }
 
-if (!fs.existsSync(path.join(target, 'console.html')) || !fs.existsSync(path.join(target, 'bin-login.html'))) {
+if (!fs.existsSync(path.join(target, 'console.html'))
+  || !fs.existsSync(path.join(target, 'bin-login.html'))
+  || !fs.existsSync(path.join(target, 'scheduler.html'))) {
   throw new Error(`移动端 H5 构建产物不完整：${target}`);
 }
 

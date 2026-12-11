@@ -19,6 +19,7 @@ export default defineConfig({
       input: {
         console: fileURLToPath(new URL('./frontend/console.html', import.meta.url)),
         binLogin: fileURLToPath(new URL('./frontend/bin-login.html', import.meta.url)),
+        scheduler: fileURLToPath(new URL('./frontend/scheduler.html', import.meta.url)),
       },
       output: {
         entryFileNames: 'assets/mobile-[name]-[hash].js',
