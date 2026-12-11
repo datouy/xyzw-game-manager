@@ -6,6 +6,7 @@ import { nowTime } from '../lib/api.js';
 import {
   classifyToken,
   cleanIndexedDb,
+  hydrateCredentials,
   readTokens,
   roleIdOf,
   writeTokens,
@@ -38,8 +39,9 @@ function read() {
   syncDrafts();
 }
 
-function write() {
-  writeTokens(list.value);
+async function write() {
+  await writeTokens(list.value);
+  read();
 }
 
 function tokenBrief(token) {
@@ -47,29 +49,44 @@ function tokenBrief(token) {
   return value.length > 40 ? `${value.slice(0, 20)}…${value.slice(-8)}` : value || '(空)';
 }
 
-function deleteRow(index) {
+async function deleteRow(index) {
   const name = list.value[index]?.name;
   list.value.splice(index, 1);
   syncDrafts();
-  write();
-  log('info', `已删除 ${name}`);
+  try {
+    await write();
+    log('info', `已删除 ${name}`);
+  } catch (error) {
+    read();
+    log('err', `删除失败：${error.message}`);
+  }
 }
 
-function commitName(index) {
+async function commitName(index) {
   if (!list.value[index]) return;
   list.value[index].name = drafts.value[index].trim() || list.value[index].name;
   drafts.value[index] = list.value[index].name;
-  write();
-  log('info', `改名 → ${list.value[index].name}`);
+  try {
+    await write();
+    log('info', `改名 → ${list.value[index].name}`);
+  } catch (error) {
+    read();
+    log('err', `改名失败：${error.message}`);
+  }
 }
 
-function saveNames() {
+async function saveNames() {
   list.value.forEach((token, index) => {
     token.name = drafts.value[index].trim() || token.name;
     drafts.value[index] = token.name;
   });
-  write();
-  log('ok', '名称已保存');
+  try {
+    await write();
+    log('ok', '名称已保存');
+  } catch (error) {
+    read();
+    log('err', `名称保存失败：${error.message}`);
+  }
 }
 
 async function cleanJunk(silent = false) {
@@ -86,10 +103,16 @@ async function cleanJunk(silent = false) {
 
   list.value = keep;
   syncDrafts();
-  write();
-  log('ok', `已从 localStorage 删除 ${removed} 条，保留 ${keep.length} 条`);
-  const keepBins = new Set(keep.flatMap((token) => [token.name, token.binKey]).filter(Boolean));
-  await cleanIndexedDb(keepBins, log);
+  try {
+    await write();
+    log('ok', `已从安全凭证仓库删除 ${removed} 条，保留 ${keep.length} 条`);
+    const keepBins = new Set(keep.flatMap((token) => [token.name, token.binKey]).filter(Boolean));
+    await cleanIndexedDb(keepBins, log);
+  } catch (error) {
+    read();
+    log('err', `清理失败：${error.message}`);
+    return;
+  }
   log('ok', '清理完成，刷新主程序页面即可看到干净列表');
   try {
     fetch(`/_bins/cleaned?removed=${removed}&kept=${keep.length}`, { cache: 'no-store' });
@@ -102,9 +125,14 @@ async function clearAll() {
   if (!window.confirm('确定清空全部账号？这会删除所有 token（不可恢复）')) return;
   list.value = [];
   syncDrafts();
-  write();
-  log('warn', '已清空 localStorage 账号列表');
-  await cleanIndexedDb(new Set(), log);
+  try {
+    await write();
+    log('warn', '已清空安全凭证仓库中的账号');
+    await cleanIndexedDb(new Set(), log);
+  } catch (error) {
+    read();
+    log('err', `清空失败：${error.message}`);
+  }
 }
 
 function nameScore(token) {
@@ -114,7 +142,7 @@ function nameScore(token) {
   return 2;
 }
 
-function dedupe(silent = false) {
+async function dedupe(silent = false) {
   const seen = new Map();
   const keep = [];
   let removed = 0;
@@ -147,8 +175,14 @@ function dedupe(silent = false) {
 
   list.value = keep;
   syncDrafts();
-  write();
-  log('ok', `已合并重复 ${removed} 条，剩余 ${keep.length} 条`);
+  try {
+    await write();
+    log('ok', `已合并重复 ${removed} 条，剩余 ${keep.length} 条`);
+  } catch (error) {
+    read();
+    log('err', `合并失败：${error.message}`);
+    return 0;
+  }
   return removed;
 }
 
@@ -158,13 +192,14 @@ function reload() {
 }
 
 onMounted(async () => {
+  try { await hydrateCredentials(); } catch (error) { log('err', `读取安全凭证仓库失败：${error.message}`); }
   read();
   log('info', `读取到 ${list.value.length} 条账号`);
 
   if (new URLSearchParams(location.search).get('auto')) {
     window.setTimeout(async () => {
       await cleanJunk(true);
-      dedupe(true);
+      await dedupe(true);
       const names = list.value
         .map((token) => `${token.name}|${classifyToken(token.token).real ? 'real' : 'junk'}`)
         .join(',');

@@ -1,11 +1,19 @@
 import { computed, ref } from 'vue';
-import { readTokens, roleIdFromAccount, uidFromAccount, writeTokens } from '../../lib/tokens.js';
+import {
+  hydrateCredentials,
+  readTokens,
+  roleIdFromAccount,
+  subscribeCredentialStatus,
+  uidFromAccount,
+  writeTokens,
+} from '../../lib/tokens.js';
 
 const selectedKey = 'selectedGameToken';
 
 export function useAccounts() {
   const accounts = ref([]);
   const selected = ref(localStorage.getItem(selectedKey) || '');
+  const credentialStatus = ref(null);
 
   const selectedAccount = computed(() => {
     return accounts.value.find((item) => accountKey(item) === selected.value) || accounts.value[0] || null;
@@ -30,7 +38,7 @@ export function useAccounts() {
     localStorage.setItem(selectedKey, selected.value);
   }
 
-  function add(account) {
+  async function add(account) {
     const list = readTokens();
     const roleId = roleIdFromAccount(account);
     const uid = uidFromAccount(account);
@@ -63,19 +71,21 @@ export function useAccounts() {
     };
     if (index >= 0) list[index] = { ...list[index], ...record };
     else list.push(record);
-    writeTokens(list);
+    await writeTokens(list);
     refresh();
     select(record);
     return record;
   }
 
-  function remove(account) {
+  async function remove(account) {
     const key = accountKey(account);
-    writeTokens(readTokens().filter((item) => accountKey(item) !== key));
+    await writeTokens(readTokens().filter((item) => accountKey(item) !== key));
     refresh();
   }
 
   refresh();
+  subscribeCredentialStatus((status) => { credentialStatus.value = status; });
+  hydrateCredentials().then(refresh).catch(() => refresh());
 
-  return { accounts, selected, selectedAccount, refresh, select, add, remove, accountKey };
+  return { accounts, selected, selectedAccount, credentialStatus, refresh, select, add, remove, accountKey };
 }

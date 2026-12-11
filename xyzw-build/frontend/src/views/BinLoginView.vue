@@ -5,7 +5,13 @@ import PageHeader from '../components/PageHeader.vue';
 import LogPanel from '../components/LogPanel.vue';
 import { nowTime } from '../lib/api.js';
 import { AUTH_URL, binToToken, parseBinName, verifyToken } from '../lib/binTool.js';
-import { readTokens, refreshAccountTokenFromBin, saveImportedAccount } from '../lib/tokens.js';
+import {
+  getCredentialStatus,
+  hydrateCredentials,
+  readTokens,
+  refreshAccountTokenFromBin,
+  saveImportedAccount,
+} from '../lib/tokens.js';
 import { STANDALONE_MOBILE, pageHref } from '../lib/buildMode.js';
 
 const links = STANDALONE_MOBILE
@@ -272,21 +278,27 @@ async function regenerateAllTokens() {
 }
 
 async function checkEnvironment() {
+  const credential = getCredentialStatus();
+  const secure = credential.secure === true;
+  const storageLabel = credential.kind === 'android-keystore'
+    ? 'Android Keystore'
+    : credential.kind === 'windows-dpapi'
+      ? 'Windows DPAPI'
+      : '仅本次运行内存';
   if (STANDALONE_MOBILE) {
-    envBadge.value = `Android 离线导入 · IndexedDB ${typeof indexedDB !== 'undefined' ? '可用' : '兼容模式'}`;
-    envTone.value = 'ok';
+    envBadge.value = `Android 离线导入 · ${storageLabel}`;
+    envTone.value = secure ? 'ok' : 'warn';
     return;
   }
   const isHttp = location.protocol === 'http:' || location.protocol === 'https:';
-  const hasIndexedDb = typeof indexedDB !== 'undefined';
   if (!isHttp) {
     envBadge.value = '⚠ 请用 http:// 打开（file:// 存不进账号）';
     envTone.value = 'warn';
     return;
   }
 
-  envBadge.value = `同源 ${location.origin} · IndexedDB ${hasIndexedDb ? '可用' : '不可用'}`;
-  envTone.value = hasIndexedDb ? 'ok' : 'warn';
+  envBadge.value = `同源 ${location.origin} · ${storageLabel}`;
+  envTone.value = secure ? 'ok' : 'warn';
   try {
     const response = await fetch(AUTH_URL, {
       method: 'OPTIONS',
@@ -316,10 +328,37 @@ function reloadSaved() {
   log('info', `已保存账号 ${rows.value.length} 个`);
 }
 
-async function importTokenUrl(tokenUrl) {
-  log('info', `检测到 ?token= 参数，自动导入: ${tokenUrl}`);
+function queryImportUrl(value) {
+  const raw = String(value || '').trim();
+  if (!raw) throw new Error('导入地址为空');
+  let target;
   try {
-    const response = await fetch(tokenUrl);
+    target = new URL(raw, location.href);
+  } catch (_) {
+    throw new Error('导入地址不是有效 URL');
+  }
+  if (target.origin !== location.origin) {
+    throw new Error('只允许导入当前本机页面同源地址，已拒绝跨域地址');
+  }
+  if (!['http:', 'https:'].includes(target.protocol)) {
+    throw new Error('只允许通过 HTTP(S) 导入本机文件');
+  }
+  return target.href;
+}
+
+function queryImportLabel(value) {
+  try {
+    const target = new URL(value, location.href);
+    return `${target.origin}${target.pathname}`;
+  } catch (_) {
+    return '本机地址';
+  }
+}
+
+async function importTokenUrl(tokenUrl) {
+  log('info', `检测到 ?token= 参数，自动导入：${queryImportLabel(tokenUrl)}`);
+  try {
+    const response = await fetch(queryImportUrl(tokenUrl));
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const raw = await response.json();
     const list = Array.isArray(raw) ? raw : [raw];
@@ -366,9 +405,9 @@ async function importTokenUrl(tokenUrl) {
 }
 
 async function importBinUrl(binUrl) {
-  log('info', `检测到 ?bin= 参数，自动导入：${binUrl}`);
+  log('info', `检测到 ?bin= 参数，自动导入：${queryImportLabel(binUrl)}`);
   try {
-    const response = await fetch(binUrl);
+    const response = await fetch(queryImportUrl(binUrl));
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const buffer = await response.arrayBuffer();
     if (!buffer.byteLength) throw new Error('bin 文件是 0 字节（抓包抓空了）');
@@ -393,7 +432,12 @@ async function runQueryImport() {
 onMounted(() => {
   checkEnvironment();
   log('info', '选择或拖入 bin 文件即可自动换 Token、验证登录并写入账号列表');
-  runQueryImport();
+  hydrateCredentials()
+    .catch((error) => log('err', `读取安全凭证仓库失败：${error.message}`))
+    .then(() => {
+      checkEnvironment();
+      return runQueryImport();
+    });
 });
 </script>
 

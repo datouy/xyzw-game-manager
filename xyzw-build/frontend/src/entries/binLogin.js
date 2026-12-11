@@ -1,5 +1,6 @@
 import { createApp } from 'vue';
 import BinLoginView from '../views/BinLoginView.vue';
+import { hydrateCredentials } from '../lib/tokens.js';
 import '../styles.css';
 
-createApp(BinLoginView).mount('#app');
+hydrateCredentials().finally(() => createApp(BinLoginView).mount('#app'));

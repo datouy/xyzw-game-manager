@@ -5,6 +5,8 @@ import { useAccounts } from '../composables/useAccounts.js';
 import { pageHref } from '../../lib/buildMode.js';
 import { refreshAccountTokenFromBin, uidFromAccount } from '../../lib/tokens.js';
 import { forceReleaseConnection, loadConnectionStatus } from '../lib/accountConnection.js';
+import { backgroundScheduler } from '../lib/backgroundScheduler.js';
+import { isAndroidBackgroundAvailable } from '../lib/nativeBackground.js';
 import {
   loadAutomationSettings,
   saveAutomationSettings,
@@ -68,11 +70,11 @@ const TASK_GROUP_DEFS = [
 ];
 const TASK_TYPES = [
   { key: 'task-rewards', label: '任务与活跃奖励', description: '领取单项任务、日活跃与周活跃奖励。', group: 'daily', kind: 'benefit', actions: ['taskRewards'], cost: '免费', defaultSelected: true },
-  { key: 'daily-boss', label: '每日咸王挑战', description: '免费挑战当天咸王 BOSS 1 次。', group: 'daily', kind: 'challenge', actions: ['dailyBoss'], cost: '免费', defaultSelected: true },
+  { key: 'daily-boss', label: '每日咸王状态（只读）', description: '读取角色真实 BOSS ID 和状态；写入协议未验证，不会发送挑战命令。', group: 'daily', kind: 'challenge', actions: ['dailyBoss'], cost: '只读', defaultSelected: true },
   { key: 'sign-in', label: '福利活动签到', description: '领取福利活动的每日签到奖励。', group: 'daily', kind: 'benefit', actions: ['signIn'], cost: '免费', defaultSelected: true },
   { key: 'daily-special', label: '每日特惠免费礼包', description: '领取每日特惠页面中的免费礼包。', group: 'daily', kind: 'benefit', actions: ['dailySpecial'], cost: '免费', defaultSelected: true },
   { key: 'privilege-card', label: '尊享特权福利卡', description: '领取尊享特权福利卡的每日奖励。', group: 'daily', kind: 'benefit', actions: ['privilegeCard'], cost: '免费', defaultSelected: true },
-  { key: 'battle-pass', label: '通行证奖励', description: '领取当前所有可领取的免费通行证奖励。', group: 'daily', kind: 'challenge', actions: ['battlePass'], cost: '免费', defaultSelected: true },
+  { key: 'battle-pass', label: '动态通行证奖励', description: '从活动状态动态识别全部免费通行证，不使用固定 actId。', group: 'daily', kind: 'challenge', actions: ['battlePass'], cost: '免费', defaultSelected: true },
   { key: 'free-fishing', label: '每日 3 次免费钓鱼', description: '使用当天 3 次普通免费捕获。', group: 'daily', kind: 'benefit', actions: ['freeFishing'], cost: '免费', defaultSelected: true },
   { key: 'genie-daily', label: '灯神扫荡与领券', description: '领取当天最多 3 次免费扫荡券，并完成四阵营免费扫荡。', group: 'daily', kind: 'challenge', actions: ['genieTickets', 'genieSweep'], cost: '免费', defaultSelected: true },
   { key: 'mail', label: '邮件附件', description: '领取全部可领取邮件附件。', group: 'daily', kind: 'benefit', actions: ['mail'], cost: '免费', defaultSelected: true },
@@ -86,7 +88,7 @@ const TASK_TYPES = [
   { key: 'arena', label: '竞技场', description: '默认完成 3 场；可自由设置本日目标场次，只按缺口执行。', group: 'daily', kind: 'challenge', actions: ['arena'], cost: '消耗挑战次数', defaultSelected: true },
   { key: 'trivia', label: '咸鱼大冲关', description: '自动完成答题并领取答题奖励。', group: 'weekly', kind: 'benefit', actions: ['studyChallenge'], cost: '免费', defaultSelected: true },
   { key: 'weekly-free-goods', label: '周活动零价格物品', description: '只领取当前周活动中价格严格为 0 的商品。', group: 'weekly', kind: 'weekly', action: 'freeGoods', cost: '免费', defaultSelected: true },
-  { key: 'legion-pearl', label: '俱乐部宝珠碎片', description: '每周仅购买俱乐部商品 6，调用时固定 num=1。', group: 'weekly', kind: 'weekly', action: 'legionPearl', cost: '消耗俱乐部资源' },
+  { key: 'legion-pearl', label: '俱乐部宝珠碎片（只读）', description: '按名称和预算识别商品；当前接口不返回目录且购买协议未验证，不会购买。', group: 'weekly', kind: 'weekly', action: 'legionPearl', cost: '只读' },
   { key: 'normal-tower', label: '普通咸将塔', description: '独立连续爬塔，失败但仍有体力时继续，连续成功最多 300 次。', group: 'normal-tower', kind: 'challenge', actions: ['normalTower'], cost: '消耗体力' },
   { key: 'evo-tower', label: '怪异咸将塔', description: '独立连续爬塔，失败但仍有体力时继续，连续成功最多 100 次。', group: 'evo-tower', kind: 'challenge', actions: ['evoTower'], cost: '消耗体力' },
   { key: 'evo-tower-keys', label: '钥匙、合成与奖励', description: '领取每 3 小时 1 把的免费钥匙和已完成俱乐部任务钥匙，使用后自动或手动合成并领取合成奖励；不购买付费钥匙。', group: 'evo-tower', kind: 'challenge', actions: ['evoTowerKeys'], cost: '仅免费钥匙' },
@@ -185,6 +187,9 @@ const hangupSchedule = ref(getHangupScheduleSnapshot());
 const saltSchedule = ref(getSaltScheduleSnapshot());
 const legacySchedule = ref(getLegacyScheduleSnapshot());
 const automationChecking = reactive({ hangup: false, salt: false, legacy: false });
+const androidBackground = isAndroidBackgroundAvailable();
+const backgroundService = ref(backgroundScheduler.service);
+const pendingBackgroundCommands = ref([]);
 const connectionStatuses = reactive({});
 const connectionBusy = reactive({});
 const connectionRefreshing = ref(false);
@@ -194,6 +199,9 @@ const importHref = pageHref('/bin-login.html');
 let unsubscribeHangupSchedule = null;
 let unsubscribeSaltSchedule = null;
 let unsubscribeLegacySchedule = null;
+let unsubscribeBackgroundService = null;
+let unsubscribeBackgroundCommands = null;
+let unsubscribeBackgroundResults = null;
 let connectionTimer = null;
 
 const selectedAccounts = computed(() => {
@@ -322,6 +330,38 @@ const automationGroups = computed(() => [
     description: `每 ${automationSettings.legacyIntervalHours} 小时领取一次；奖励领取后自动重新开始下一轮功法探索。`,
   },
 ]);
+
+const backgroundServicePhase = computed(() => {
+  if (!androidBackground) return backgroundService.value ? 'ready' : 'unavailable';
+  return backgroundService.value?.phase || 'unavailable';
+});
+
+const backgroundServiceLabel = computed(() => ({
+  ready: '后台服务已就绪',
+  starting: '后台服务启动中',
+  stopped: '后台服务已启用但未运行',
+  disabled: '后台服务未启用',
+  error: '后台服务状态异常',
+  unavailable: '后台服务未运行',
+}[backgroundServicePhase.value] || '后台服务未运行'));
+
+const backgroundServiceDetail = computed(() => {
+  const value = backgroundService.value || {};
+  if (backgroundServicePhase.value === 'error') {
+    return value.stateError || value.error || value.lastError || '请到功能中心查看后台状态';
+  }
+  if (backgroundServicePhase.value === 'starting') return '等待前台服务和独立调度页面就绪';
+  if (backgroundServicePhase.value === 'stopped') return '可在功能中心重新启动后台服务';
+  if (backgroundServicePhase.value === 'disabled') return '自动任务不会运行，页面也不会退回浏览器定时器';
+  if (backgroundServicePhase.value === 'ready') {
+    return pendingBackgroundCommands.value.length
+      ? `${pendingBackgroundCommands.value.length} 个命令已提交，等待后台结果`
+      : '自动任务由独立后台服务执行';
+  }
+  return '自动任务不会运行，页面也不会退回浏览器定时器';
+});
+
+const canRunBackground = computed(() => backgroundServicePhase.value === 'ready');
 
 function isTaskSelected(key) {
   return selectedTaskTypes.value.includes(key);
@@ -686,7 +726,7 @@ async function reconnectAccount(account) {
       await refreshConnectionStatus(account);
     }
     const role = await testAccount(account);
-    addAccount({
+    await addAccount({
       ...account,
       name: role.name || account.name,
       server: role.serverName || role.server || account.server,
@@ -701,8 +741,7 @@ async function reconnectAccount(account) {
   }
 }
 
-function handleAccountStorage(event) {
-  if (event.key !== 'gameTokens') return;
+function handleAccountStorage() {
   refreshAccounts();
   refreshConnectionStatuses();
   scheduleDailyProgressRefresh(700);
@@ -787,11 +826,16 @@ async function checkAutomation(kind) {
   if (automationChecking[kind]) return;
   automationChecking[kind] = true;
   try {
-    if (kind === 'hangup') await checkHangupSchedule({ force: true });
-    if (kind === 'salt') await checkSaltSchedule({ force: true });
-    if (kind === 'legacy') await checkLegacySchedule({ force: true });
+    let result;
+    if (kind === 'hangup') result = await checkHangupSchedule({ force: true });
+    if (kind === 'salt') result = await checkSaltSchedule({ force: true });
+    if (kind === 'legacy') result = await checkLegacySchedule({ force: true });
     const label = automationGroups.value.find((group) => group.kind === kind)?.shortLabel || kind;
-    log('info', `已执行${label}的全部角色`);
+    log('info', result?.accepted
+      ? `${label}已提交后台执行，等待后台处理结果`
+      : `${label}已由后台服务执行完成`);
+  } catch (error) {
+    log('err', `后台常驻服务未能执行：${error.message}`);
   } finally {
     automationChecking[kind] = false;
   }
@@ -814,21 +858,37 @@ onMounted(() => {
   unsubscribeLegacySchedule = subscribeLegacySchedule((value) => {
     legacySchedule.value = value;
   });
+  unsubscribeBackgroundService = backgroundScheduler.subscribeService((value) => {
+    backgroundService.value = value;
+  });
+  unsubscribeBackgroundCommands = backgroundScheduler.subscribeCommands((value) => {
+    pendingBackgroundCommands.value = value;
+  });
+  unsubscribeBackgroundResults = backgroundScheduler.subscribeCommandResults((event) => {
+    if (event.action !== 'run') return;
+    const label = automationGroups.value.find((group) => group.kind === event.task)?.shortLabel || event.task;
+    log(event.ok ? 'ok' : 'err', event.ok
+      ? `${label}已由后台服务执行完成`
+      : `${label}后台执行失败：${event.error}`);
+  });
   refreshConnectionStatuses({ quiet: false });
   scheduleDailyProgressRefresh(900);
   connectionTimer = window.setInterval(() => refreshConnectionStatuses(), 10000);
-  window.addEventListener('storage', handleAccountStorage);
+  window.addEventListener('xyzw:credentials-changed', handleAccountStorage);
   window.addEventListener('xyzw:token-refreshed', handleTokenRefreshed);
 });
 
 onUnmounted(() => {
   if (connectionTimer) window.clearInterval(connectionTimer);
   if (dailyStatusTimer) window.clearTimeout(dailyStatusTimer);
-  window.removeEventListener('storage', handleAccountStorage);
+  window.removeEventListener('xyzw:credentials-changed', handleAccountStorage);
   window.removeEventListener('xyzw:token-refreshed', handleTokenRefreshed);
   unsubscribeHangupSchedule?.();
   unsubscribeSaltSchedule?.();
   unsubscribeLegacySchedule?.();
+  unsubscribeBackgroundService?.();
+  unsubscribeBackgroundCommands?.();
+  unsubscribeBackgroundResults?.();
 });
 
 function log(level, message) {
@@ -1041,6 +1101,7 @@ function weeklyTaskStatus(definition) {
     return total ? `${total - pending}/${total} 已领取` : '当前没有零价格物品';
   }
   if (definition.action === 'legionPearl') {
+    if (values.every((snapshot) => snapshot.legionPearl?.readOnly)) return '只读：商品目录与购买协议未验证';
     const bought = values.filter((snapshot) => snapshot.legionPearl?.bought).length;
     return `${bought}/${values.length} 个角色本周已购买`;
   }
@@ -1599,7 +1660,7 @@ async function run() {
                   {{ weeklyLoading ? '读取中…' : '读取周活动进度' }}
                 </button>
               </div>
-              <div class="daily-safety-note">免费物品只认 price=0；宝珠碎片只认俱乐部商品 6。</div>
+              <div class="daily-safety-note">免费物品只认 price=0；俱乐部付费商品必须同时具备目录、明确预算和已验证购买协议。</div>
               <div class="monthly-activity-list">
                 <div v-for="item in selectedWeeklyTasks" :key="`weekly-mobile-${item.key}`" class="daily-task-row monthly-activity-row selected">
                   <div class="daily-task-main">
@@ -2269,11 +2330,12 @@ async function run() {
         <div>
           <h2 class="section-title">自动领取与守护</h2>
           <div class="muted">分别设置领挂机奖励、重启盐罐和领功法奖励；修改后立即保存并重新安排自动执行。</div>
+          <div class="hint">{{ backgroundServiceLabel }} · {{ backgroundServiceDetail }}</div>
         </div>
         <button
           class="btn small"
           type="button"
-          :disabled="automationChecking.hangup || automationChecking.salt || automationChecking.legacy"
+          :disabled="!canRunBackground || automationChecking.hangup || automationChecking.salt || automationChecking.legacy"
           @click="checkAllAutomation"
         >
           执行全部已开启项目
@@ -2340,10 +2402,10 @@ async function run() {
             <button
               class="btn small"
               type="button"
-              :disabled="!group.enabled || automationChecking[group.kind] || group.schedule?.running"
+              :disabled="!group.enabled || !canRunBackground || automationChecking[group.kind] || group.schedule?.running"
               @click="checkAutomation(group.kind)"
             >
-              {{ automationChecking[group.kind] || group.schedule?.running ? group.runningLabel : group.actionLabel }}
+              {{ automationChecking[group.kind] || group.schedule?.running ? group.runningLabel : canRunBackground ? group.actionLabel : '后台未就绪' }}
             </button>
           </div>
 
@@ -2438,7 +2500,7 @@ async function run() {
       <div class="section-head daily-picker-head">
         <div>
           <h2 class="section-title">周活动日常</h2>
-          <div class="muted">只读取当前开放周活动；零价格商品按 price=0 严格筛选，宝珠碎片只购买俱乐部商品 6。</div>
+          <div class="muted">只读取当前开放活动；零价格商品按 price=0 严格筛选，付费商品默认不自动化。</div>
         </div>
         <button class="btn small" :disabled="weeklyLoading || running || !selected.length" @click="loadWeeklyProgress">
           {{ weeklyLoading ? '读取中…' : '读取周活动进度' }}

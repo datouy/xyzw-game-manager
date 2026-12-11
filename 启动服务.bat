@@ -11,7 +11,8 @@ echo   Main:    http://127.0.0.1:8123/
 echo   Batch:   http://127.0.0.1:8123/xyzw-batch.html
 echo   Bin:     http://127.0.0.1:8123/bin-login.html
 echo   Clean:   http://127.0.0.1:8123/clean-tokens.html
-echo   Close this window to stop.
+echo   Close this window to stop only the page service.
+echo   The background worker keeps running until 停止后台服务.bat is used.
 echo ==========================================
 echo.
 

@@ -15,6 +15,8 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { acquireAccountLock, forceReleaseAccountLock, getAccountLockStatus, releaseAccountLock, renewAccountLock } from './account-lock.mjs';
+import { createBackgroundProxy } from './background/proxy.mjs';
+import { startBackgroundWorker } from './background/lifecycle.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -28,6 +30,14 @@ const ACCOUNTS_FILE = path.join(CAPTURE_DIR, 'accounts.json');
 const LIVE_ACCOUNTS_FILE = path.join(BINS_DIR, 'live-accounts.json');
 const CLEAR_STATE_FILE = path.join(CAPTURE_DIR, 'clear-state.json');
 const PROXY_PORT = 8899;
+const BACKGROUND_PORT = Number(arg('background-port', 8137));
+const BACKGROUND_STATE = path.resolve(__dirname, arg('background-state', path.join('_runtime', 'background')));
+const BACKGROUND_VAULT = arg('background-vault', '');
+const BACKGROUND_AUTOSTART = !argv.includes('--no-background');
+const proxyBackground = createBackgroundProxy({
+  port: BACKGROUND_PORT,
+  keyFile: path.join(BACKGROUND_STATE, 'api.key'),
+});
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
@@ -621,6 +631,7 @@ const server = http.createServer(async (req, res) => {
     if (!isTrustedLocalRequest(req)) {
       return j(res, 403, { ok: false, error: '仅允许本机页面访问管理接口' });
     }
+    if (pathname.startsWith('/api/background/')) return proxyBackground(req, res);
     if (pathname === '/api/capture/status') {
       syncLiveAccounts();
       return j(res, 200, {
@@ -844,4 +855,14 @@ server.listen(PORT, '127.0.0.1', () => {
   log(`✅ 服务已启动 http://127.0.0.1:${PORT}`);
   log(`   根目录 ${ROOT}`);
   log('   抓号模式：页面 /capture.html 一键开关');
+  if (!BACKGROUND_AUTOSTART) {
+    log('   后台常驻调度：本次未自动启动（--no-background）');
+    return;
+  }
+  const workerEnv = { ...process.env };
+  if (BACKGROUND_VAULT) workerEnv.XYZW_BACKGROUND_VAULT_FILE = path.resolve(BACKGROUND_VAULT);
+  startBackgroundWorker({ port: BACKGROUND_PORT, stateDir: BACKGROUND_STATE, env: workerEnv }).then((result) => {
+    if (result.ok) log(`   后台常驻调度：${result.alreadyRunning ? '已在运行' : '已启动'} pid=${result.pid || '?'}`);
+    else log(`   后台常驻调度未启动：${result.reason || '未知原因'}`);
+  }).catch((error) => log(`   后台常驻调度启动失败：${error.message}`));
 });

@@ -3,11 +3,97 @@ import ANSWER_BANK from '../../../../answer.json' with { type: 'json' };
 import { accountIdentity } from '../../../../../account-identity.js';
 import { STANDALONE_MOBILE } from '../../lib/buildMode.js';
 import { refreshAccountTokenFromBin } from '../../lib/tokens.js';
+import {
+  DEFAULT_ACTIVITY_REGISTRY,
+  clubPurchaseAllowed,
+  discoverClubGoods,
+  discoverActivities,
+  freeBattlePasses,
+  readDailyBossState,
+  scanFreeGoods,
+  verifyBattlePassClaims,
+  verifyFreeClaims,
+} from '../../shared/activity-registry.js';
+import {
+  attachPageTransport,
+  createPageProtocolMonitor,
+  pageTransport,
+} from './transport.js';
+import { loadAutomationSettings } from './automationSettings.js';
+import { clearCheckpoint, hashedCheckpointKey, readCheckpoint, writeCheckpoint } from '../../shared/checkpoint.js';
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const MIN_COMMAND_SPACING_MS = 1500;
 const ACCOUNT_LOCK_TTL_MS = 5 * 60 * 1000;
 const ACCOUNT_LOCK_RENEW_MS = 60 * 1000;
+const DEFAULT_CHECKPOINT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+export class TaskCancelledError extends Error {
+  constructor(message = '任务已取消') {
+    super(message);
+    this.name = 'TaskCancelledError';
+    this.cancelled = true;
+  }
+}
+
+function taskOptions(value, defaults = {}) {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return { ...defaults, ...value };
+  return { ...defaults, limit: value ?? defaults.limit };
+}
+
+function checkpointNow(options) {
+  const value = Number(options?.now?.());
+  return Number.isFinite(value) ? value : Date.now();
+}
+
+function throwIfCancelled(options) {
+  if (options?.signal?.aborted) throw new TaskCancelledError();
+}
+
+async function openTaskCheckpoint(agent, task, options = {}) {
+  const key = options.checkpoint === false
+    ? ''
+    : await hashedCheckpointKey(task, agent?._xyzwCheckpointIdentity);
+  return {
+    key,
+    task,
+    storageOverride: options.checkpointStorage ?? agent?._xyzwCheckpointStorage,
+    now: options.now,
+    maxAgeMs: Math.max(60_000, Number(options.checkpointMaxAgeMs) || DEFAULT_CHECKPOINT_MAX_AGE_MS),
+  };
+}
+
+function readTaskCheckpoint(checkpoint) {
+  if (!checkpoint?.key) return null;
+  const saved = readCheckpoint(checkpoint.key, { storageOverride: checkpoint.storageOverride });
+  if (!saved || saved.task !== checkpoint.task || saved.status !== 'active') return null;
+  const now = checkpointNow(checkpoint);
+  const lastConfirmedAt = Number(saved.lastConfirmedAt || 0);
+  if (!lastConfirmedAt || now - lastConfirmedAt > checkpoint.maxAgeMs) {
+    clearCheckpoint(checkpoint.key, { storageOverride: checkpoint.storageOverride });
+    return null;
+  }
+  return saved;
+}
+
+function saveTaskCheckpoint(checkpoint, value) {
+  if (!checkpoint?.key) return false;
+  return writeCheckpoint(checkpoint.key, {
+    task: checkpoint.task,
+    status: 'active',
+    ...value,
+    lastConfirmedAt: checkpointNow(checkpoint),
+  }, { storageOverride: checkpoint.storageOverride, now: () => checkpointNow(checkpoint) });
+}
+
+function clearTaskCheckpoint(checkpoint) {
+  if (!checkpoint?.key) return false;
+  return clearCheckpoint(checkpoint.key, { storageOverride: checkpoint.storageOverride });
+}
+
+function checkpointShouldSurvive(error, agent) {
+  if (error?.cancelled) return false;
+  return Boolean(error?.checkpointPreserve || error?.safetyStop || error?.reconnectRecommended || isConnectionFailure(error, agent));
+}
 
 export class AccountSafetyStopError extends Error {
   constructor(message) {
@@ -70,7 +156,7 @@ async function accountLockRequest(action, body) {
 
 async function acquireRoleLease(account, source = '任务控制台', options = {}) {
   const identity = accountIdentity(account);
-  if (STANDALONE_MOBILE) return acquireLocalRoleLease(identity);
+  if (STANDALONE_MOBILE) return acquireLocalRoleLease(identity, source);
   const owner = lockOwner();
   const waitMs = Math.max(0, Number(options.waitMs || 0));
   const pollMs = Math.max(250, Number(options.pollMs || 750));
@@ -103,6 +189,16 @@ async function acquireRoleLease(account, source = '任务控制台', options = {
 
 async function releaseRoleLease(lease) {
   if (!lease) return;
+  if (lease.native) {
+    if (lease.timer) window.clearInterval(lease.timer);
+    try {
+      const result = nativeLeaseCall('release', { identity: lease.identity, owner: lease.owner });
+      if (result?.ok === false) lease.lost = true;
+    } catch (_) {
+      // The native lease expires automatically.
+    }
+    return;
+  }
   if (lease.local) {
     lease.release?.();
     return;
@@ -115,7 +211,58 @@ async function releaseRoleLease(lease) {
   }
 }
 
-async function acquireLocalRoleLease(identity) {
+function nativeLeaseBridge() {
+  const bridge = globalThis.XyzwNativeLease;
+  return bridge && typeof bridge.acquire === 'function' ? bridge : null;
+}
+
+function nativeLeaseCall(method, payload) {
+  const bridge = nativeLeaseBridge();
+  if (!bridge || typeof bridge[method] !== 'function') {
+    throw new Error('Android 原生账号租约接口不可用');
+  }
+  const result = bridge[method](JSON.stringify(payload));
+  if (typeof result !== 'string') return result || {};
+  try { return JSON.parse(result); } catch (_) { return { ok: false, error: 'Android 原生账号租约返回了无效 JSON' }; }
+}
+
+function nativeLeaseError(result, fallback) {
+  const holder = result?.holder;
+  const details = holder
+    ? `（${holder.source || '其他连接'}，预计 ${holder.expiresAt ? new Date(holder.expiresAt).toLocaleTimeString('zh-CN', { hour12: false }) : '稍后'}释放）`
+    : '';
+  const error = new AccountSafetyStopError(`${result?.error || fallback}${details}`);
+  error.connectionBusy = Boolean(holder);
+  return error;
+}
+
+/**
+ * Android has two WebViews on different loopback origins, so browser locks
+ * cannot protect one role. Use the process-wide native lease first and keep
+ * navigator.locks only as a browser-only fallback.
+ */
+async function acquireLocalRoleLease(identity, source = '任务控制台') {
+  if (nativeLeaseBridge()) {
+    const owner = lockOwner();
+    const result = nativeLeaseCall('acquire', {
+      identity,
+      owner,
+      ttlMs: ACCOUNT_LOCK_TTL_MS,
+      source,
+    });
+    if (!result?.ok) throw nativeLeaseError(result, '无法获取账号连接租约');
+    const lease = { identity, owner, native: true, lost: false, timer: null };
+    lease.timer = window.setInterval(() => {
+      try {
+        const renewed = nativeLeaseCall('renew', { identity, owner, ttlMs: ACCOUNT_LOCK_TTL_MS });
+        if (!renewed?.ok) lease.lost = true;
+      } catch (_) {
+        lease.lost = true;
+      }
+    }, ACCOUNT_LOCK_RENEW_MS);
+    return lease;
+  }
+
   const lease = { identity, owner: lockOwner(), local: true, lost: false, release: null };
   if (!navigator.locks?.request) return lease;
 
@@ -135,38 +282,17 @@ async function acquireLocalRoleLease(identity) {
   return lease;
 }
 
-function isRateLimitError(error) {
-  const text = typeof error === 'string'
-    ? error
-    : String(error?.message || error?.error || '');
-  return /操作太快|稍后再试|too fast|rate.?limit/i.test(text);
-}
-
-function assertAgentCanSend(agent) {
-  if (agent._xyzwLease?.lost) {
-    throw new AccountSafetyStopError('账号连接租约已失效，已停止发送命令');
-  }
-  if (agent._xyzwSafetyStop) throw agent._xyzwSafetyStop;
-}
-
-async function waitForCommandSlot(agent) {
-  assertAgentCanSend(agent);
-  const waitMs = Number(agent._xyzwNextCommandAt || 0) - Date.now();
-  if (waitMs > 0) await sleep(waitMs);
-  agent._xyzwNextCommandAt = Date.now() + MIN_COMMAND_SPACING_MS;
-  assertAgentCanSend(agent);
-}
-
-function stopForRateLimit(agent, command, error) {
-  const message = `服务器提示“操作太快”，已停止当前账号本轮后续命令：${command}`;
-  const stop = new AccountSafetyStopError(message);
-  stop.cause = error;
-  agent._xyzwSafetyStop = stop;
-  return stop;
-}
-
 export function createAgent(account) {
-  return new Agent(normalizeToken(account.token), { onLog: () => {} });
+  const agent = new Agent(normalizeToken(account.token), { onLog: () => {} });
+  let mode = 'normal';
+  try { mode = loadAutomationSettings().cautiousMode ? 'cautious' : 'normal'; } catch (_) {}
+  agent._xyzwCheckpointIdentity = {
+    roleId: String(account.roleId || ''),
+    uid: String(account.uid || ''),
+    id: String(account.id || ''),
+    name: String(account.name || ''),
+  };
+  return attachPageTransport(agent, { mode, monitor: createPageProtocolMonitor() });
 }
 
 export async function withRole(account, callback, timeoutOrOptions = 20000) {
@@ -197,7 +323,7 @@ export async function withRole(account, callback, timeoutOrOptions = 20000) {
       body = await sendCommand(agent, 'role_getroleinfo', ROLE_REQUEST, timeout);
     }
     const result = await callback(agent, body.role || body || {});
-    assertAgentCanSend(agent);
+    pageTransport(agent).assertCanSend();
     return result;
   } finally {
     agent?.close();
@@ -206,22 +332,7 @@ export async function withRole(account, callback, timeoutOrOptions = 20000) {
 }
 
 export async function sendCommand(agent, command, body = {}, timeout = 15000) {
-  await waitForCommandSlot(agent);
-  let response;
-  try {
-    response = await agent.send(command, body, timeout);
-  } catch (error) {
-    if (isRateLimitError(error)) throw stopForRateLimit(agent, command, error);
-    throw error;
-  }
-  const code = response && response.code != null ? Number(response.code) : 0;
-  if (isRateLimitError(response?.error) || isRateLimitError(response?.message)) {
-    throw stopForRateLimit(agent, command, new Error(response.error || response.message));
-  }
-  if (!response || response.error || code !== 0) {
-    throw new Error((response && (response.error || `code=${code}`)) || '请求失败');
-  }
-  return response.body || {};
+  return pageTransport(agent).send(command, body, timeout);
 }
 
 export async function testAccount(account) {
@@ -455,80 +566,131 @@ export function arenaRemainingToGoal(role, goal = 3) {
   return { current, goal: normalizedGoal, remaining: Math.max(0, normalizedGoal - current) };
 }
 
-export async function runTower(agent, role, limit = 300) {
-  const safeLimit = Math.max(1, Math.min(500, Math.floor(Number(limit) || 300)));
+export async function runTower(agent, role, limitOrOptions = 300) {
+  const options = taskOptions(limitOrOptions, { limit: 300 });
+  const safeLimit = Math.max(1, Math.min(500, Math.floor(Number(options.limit) || 300)));
+  const checkpoint = await openTaskCheckpoint(agent, 'tower', options);
+  const saved = readTaskCheckpoint(checkpoint);
   let currentRole = role;
-  let energy = Number(currentRole?.tower?.energy || 0);
-  let climbed = 0;
-  let noProgress = 0;
-  while (energy > 0 && climbed < safeLimit) {
-    const towerId = Number(currentRole?.tower?.id || 0);
-    const rewardId = Math.floor(Math.max(0, towerId - 1) / 10) + 1;
-    if (towerId > 0 && towerId % 10 === 0 && !currentRole?.tower?.reward?.[rewardId]) {
-      await sendNoReply(agent, 'tower_claimreward', { rewardId }, 1800);
-      await sleep(350);
-      const body = await sendCommand(agent, 'role_getroleinfo', ROLE_REQUEST, 15000);
-      currentRole = body.role || currentRole;
-      energy = Number(currentRole?.tower?.energy || 0);
-      if (!currentRole?.tower?.reward?.[rewardId]) throw new Error(`咸将塔第 ${rewardId} 座奖励领取失败`);
-      if (energy <= 0) break;
-      await sleep(1200);
-    }
+  let climbed = Math.min(safeLimit, Math.floor(Number(saved?.climbed) || 0));
+  let noProgress = Math.max(0, Math.floor(Number(saved?.noProgress) || 0));
+  let attempts = Math.max(0, Math.floor(Number(saved?.attempts) || 0));
+  const startedAt = Number(saved?.startedAt) || checkpointNow(options);
 
-    const beforeEnergy = energy;
-    const beforeTowerId = Number(currentRole?.tower?.id || 0);
-    let fightError = null;
-    let body = null;
+  if (saved) {
     try {
-      body = await sendCommand(agent, 'fight_starttower', {}, 15000);
+      // A resumed task always trusts the current server role. Saved energy and
+      // tower ids are informational only and are never used as task state.
+      currentRole = await readRole(agent);
     } catch (error) {
-      if (error?.safetyStop) throw error;
-      if (isConnectionFailure(error, agent)) throw error;
-      fightError = error;
+      error.checkpointPreserve = true;
+      throw error;
     }
+  }
 
-    await sleep(900);
-    let roleRefreshed = false;
-    if (body?.role?.tower) {
-      currentRole = {
-        ...currentRole,
-        ...body.role,
-        tower: { ...(currentRole?.tower || {}), ...(body.role.tower || {}) },
-      };
-      roleRefreshed = true;
-    } else {
+  let energy = Number(currentRole?.tower?.energy || 0);
+  try {
+    while (energy > 0 && climbed < safeLimit) {
+      throwIfCancelled(options);
+      const towerId = Number(currentRole?.tower?.id || 0);
+      const rewardId = Math.floor(Math.max(0, towerId - 1) / 10) + 1;
+      if (towerId > 0 && towerId % 10 === 0 && !currentRole?.tower?.reward?.[rewardId]) {
+        await sendNoReply(agent, 'tower_claimreward', { rewardId }, 1800);
+        throwIfCancelled(options);
+        const body = await sendCommand(agent, 'role_getroleinfo', ROLE_REQUEST, 15000);
+        currentRole = body.role || currentRole;
+        energy = Number(currentRole?.tower?.energy || 0);
+        if (!currentRole?.tower?.reward?.[rewardId]) throw new Error(`咸将塔第 ${rewardId} 座奖励领取失败`);
+        if (energy <= 0) break;
+      }
+
+      const beforeEnergy = energy;
+      const beforeTowerId = Number(currentRole?.tower?.id || 0);
+      let fightError = null;
+      let body = null;
       try {
-        currentRole = await readRole(agent);
-        roleRefreshed = true;
+        body = await sendCommand(agent, 'fight_starttower', {}, 15000);
       } catch (error) {
         if (error?.safetyStop) throw error;
         if (isConnectionFailure(error, agent)) throw error;
-        if (fightError) throw fightError;
+        fightError = error;
       }
-    }
-    if (!roleRefreshed) {
-      currentRole = {
-        ...currentRole,
-        tower: { ...(currentRole?.tower || {}), energy: Math.max(0, beforeEnergy - 1) },
-      };
-    }
-    energy = Math.max(0, Number(currentRole?.tower?.energy ?? (fightError ? beforeEnergy : beforeEnergy - 1)));
 
-    const progressed = !fightError || energy < beforeEnergy || Number(currentRole?.tower?.id || 0) !== beforeTowerId;
-    if (progressed) {
-      climbed += 1;
-      noProgress = 0;
-    } else {
-      noProgress += 1;
+      throwIfCancelled(options);
+      let roleRefreshed = false;
+      if (body?.role?.tower) {
+        // The command already returned authoritative tower state. The page
+        // transport still enforces the safe interval before the next command.
+        currentRole = {
+          ...currentRole,
+          ...body.role,
+          tower: { ...(currentRole?.tower || {}), ...(body.role.tower || {}) },
+        };
+        roleRefreshed = true;
+      } else {
+        try {
+          currentRole = await readRole(agent);
+          roleRefreshed = true;
+        } catch (error) {
+          if (error?.safetyStop) throw error;
+          if (isConnectionFailure(error, agent)) throw error;
+          if (fightError) throw fightError;
+        }
+      }
+      if (!roleRefreshed) {
+        // A successful request is not proof that the tower advanced. Stop
+        // instead of guessing when authoritative role state is unavailable.
+        if (fightError) throw fightError;
+        throw new Error('咸将塔战斗后无法确认服务器状态，已停止本轮任务');
+      }
+      energy = Math.max(0, Number(currentRole?.tower?.energy ?? beforeEnergy));
+
+      attempts += 1;
+      const progressed = energy < beforeEnergy || Number(currentRole?.tower?.id || 0) !== beforeTowerId;
+      if (progressed) {
+        climbed += 1;
+        noProgress = 0;
+      } else {
+        noProgress += 1;
+      }
+      saveTaskCheckpoint(checkpoint, {
+        attempts,
+        climbed,
+        noProgress,
+        energy,
+        towerId: Number(currentRole?.tower?.id || 0),
+        startedAt,
+      });
       if (noProgress >= 3) throw new Error(`咸将塔连续 3 次没有推进，剩余 ${energy} 次体力`);
     }
-    await sleep(1200);
+    clearTaskCheckpoint(checkpoint);
+    return climbed;
+  } catch (error) {
+    if (!checkpointShouldSurvive(error, agent)) clearTaskCheckpoint(checkpoint);
+    throw error;
   }
-  return climbed;
 }
 
 function evotowerFromBody(body) {
-  return body?.evoTower || body?.evotower || body?.tower || (body?.energy != null ? body : null);
+  const role = body?.role || {};
+  return body?.evoTower
+    || body?.evotower
+    || body?.tower
+    || role?.evoTower
+    || role?.evotower
+    || (body?.energy != null ? body : null);
+}
+
+function evotowerSnapshot(body) {
+  const evoTower = evotowerFromBody(body);
+  return {
+    available: Boolean(evoTower),
+    evoTower: evoTower || null,
+    raw: body,
+    energy: Math.max(0, Number(evoTower?.energy || 0)),
+    towerId: Number(evoTower?.towerId ?? evoTower?.clientTowerId ?? 0),
+    rewardTowerId: Number(evoTower?.rewardTowerId || 0),
+  };
 }
 
 export function evotowerNeedsReward(evoTower) {
@@ -554,9 +716,18 @@ async function claimEvotowerRewardIfNeeded(agent, snapshot) {
   let claimError = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      await sendCommand(agent, 'evotower_claimreward', {}, 12000);
-      await sleep(attempt ? 1100 : 700);
-      current = await getEvotowerState(agent);
+      const response = await sendCommand(agent, 'evotower_claimreward', {}, 12000);
+      const inline = evotowerSnapshot(response);
+      if (inline.available) {
+        current = inline;
+      } else {
+        await sleep(attempt ? 1100 : 700);
+        current = await getEvotowerState(agent);
+        if (current.error) {
+          claimError = new Error(`宝箱领取后状态读取失败：${current.error}`);
+          break;
+        }
+      }
       claimed += 1;
       if (!current.available || !evotowerNeedsReward(current.evoTower)) break;
     } catch (error) {
@@ -579,15 +750,7 @@ async function claimEvotowerRewardIfNeeded(agent, snapshot) {
 export async function getEvotowerState(agent) {
   try {
     const body = await sendCommand(agent, 'evotower_getinfo', {}, 12000);
-    const evoTower = evotowerFromBody(body);
-    return {
-      available: Boolean(evoTower),
-      evoTower: evoTower || null,
-      raw: body,
-      energy: Math.max(0, Number(evoTower?.energy || 0)),
-      towerId: Number(evoTower?.towerId ?? evoTower?.clientTowerId ?? 0),
-      rewardTowerId: Number(evoTower?.rewardTowerId || 0),
-    };
+    return evotowerSnapshot(body);
   } catch (error) {
     if (error?.safetyStop) throw error;
     if (isConnectionFailure(error, agent)) throw error;
@@ -595,101 +758,155 @@ export async function getEvotowerState(agent) {
   }
 }
 
-export async function runEvotower(agent, limit = 100) {
-  const safeLimit = Math.max(1, Math.min(300, Math.floor(Number(limit) || 100)));
-  let snapshot = await getEvotowerState(agent);
-  if (!snapshot.available) {
-    return {
-      ok: true,
-      skipped: true,
-      available: false,
-      climbed: 0,
-      message: '怪异咸将塔本周未开放，已跳过',
-    };
-  }
-
-  let rewardClaims = 0;
-  let rewardError = null;
-  const claimPendingReward = async () => {
-    const result = await claimEvotowerRewardIfNeeded(agent, snapshot);
-    snapshot = result.snapshot;
-    rewardClaims += result.claimed;
-    if (result.error && !rewardError) rewardError = result.error;
+export async function runEvotower(agent, limitOrOptions = 100) {
+  const options = taskOptions(limitOrOptions, { limit: 100 });
+  const safeLimit = Math.max(1, Math.min(300, Math.floor(Number(options.limit) || 100)));
+  const checkpoint = await openTaskCheckpoint(agent, 'evotower', options);
+  const saved = readTaskCheckpoint(checkpoint);
+  let settled = false;
+  const complete = (result) => {
+    settled = true;
     return result;
   };
 
-  await claimPendingReward();
-  let energy = snapshot.available ? snapshot.energy : 0;
-  if (energy <= 0) {
-    return {
-      ok: !rewardError,
-      skipped: true,
-      available: true,
-      climbed: 0,
-      energy,
-      rewardClaims,
-      message: `怪异咸将塔当前没有可用体力，已领取宝箱 ${rewardClaims} 个${rewardError ? `；宝箱领取失败：${rewardError.message}` : ''}`,
-    };
-  }
-
-  let climbed = 0;
-  let noProgress = 0;
-  while (energy > 0 && climbed < safeLimit) {
-    const before = energy;
-    const beforeTowerId = Number(snapshot.towerId || 0);
-    let fightError = null;
-    try {
-      await sendCommand(agent, 'evotower_readyfight', {}, 12000);
-      await sendCommand(agent, 'evotower_fight', {
-        battleNum: 1,
-        winNum: 1,
-        isSkip: false,
-        isAuto: false,
-      }, 20000);
-    } catch (error) {
-      if (error?.safetyStop) throw error;
-      if (isConnectionFailure(error, agent)) throw error;
-      fightError = error;
+  try {
+    // Always read the live tower first. Checkpoint counters never override
+    // server energy, tower id or reward state.
+    let snapshot = await getEvotowerState(agent);
+    if (snapshot.error) {
+      return complete({
+        ok: false,
+        skipped: true,
+        available: false,
+        climbed: 0,
+        message: `怪异咸将塔状态读取失败：${snapshot.error}`,
+      });
+    }
+    if (!snapshot.available) {
+      return complete({
+        ok: true,
+        skipped: true,
+        available: false,
+        climbed: 0,
+        message: '怪异咸将塔本周未开放，已跳过',
+      });
     }
 
-    await sleep(1000);
-    snapshot = await getEvotowerState(agent);
+    let rewardClaims = Math.max(0, Math.floor(Number(saved?.rewardClaims) || 0));
+    let rewardError = null;
+    let climbed = Math.min(safeLimit, Math.floor(Number(saved?.climbed) || 0));
+    let noProgress = Math.max(0, Math.floor(Number(saved?.noProgress) || 0));
+    let attempts = Math.max(0, Math.floor(Number(saved?.attempts) || 0));
+    const startedAt = Number(saved?.startedAt) || checkpointNow(options);
+    const persist = () => saveTaskCheckpoint(checkpoint, {
+      attempts,
+      climbed,
+      noProgress,
+      rewardClaims,
+      energy: snapshot.available ? snapshot.energy : 0,
+      towerId: Number(snapshot.towerId || 0),
+      startedAt,
+    });
+    const claimPendingReward = async () => {
+      throwIfCancelled(options);
+      const result = await claimEvotowerRewardIfNeeded(agent, snapshot);
+      snapshot = result.snapshot;
+      rewardClaims += result.claimed;
+      if (result.error && !rewardError) rewardError = result.error;
+      if (result.claimed) persist();
+      return result;
+    };
+
     await claimPendingReward();
-    energy = snapshot.available ? snapshot.energy : Math.max(0, fightError ? before : before - 1);
-    const progressed = !fightError || energy < before || Number(snapshot.towerId || 0) !== beforeTowerId;
-    if (progressed) {
-      climbed += 1;
-      noProgress = 0;
-    } else {
-      noProgress += 1;
+    let energy = snapshot.available ? snapshot.energy : 0;
+    if (energy <= 0) {
+      return complete({
+        ok: !rewardError,
+        skipped: true,
+        available: true,
+        climbed,
+        energy,
+        rewardClaims,
+        resumed: Boolean(saved),
+        message: `怪异咸将塔当前没有可用体力，已领取宝箱 ${rewardClaims} 个${rewardError ? `；宝箱领取失败：${rewardError.message}` : ''}`,
+      });
+    }
+
+    while (energy > 0 && climbed < safeLimit) {
+      throwIfCancelled(options);
+      const before = energy;
+      const beforeTowerId = Number(snapshot.towerId || 0);
+      let fightError = null;
+      let fightBody = null;
+      try {
+        await sendCommand(agent, 'evotower_readyfight', {}, 12000);
+        fightBody = await sendCommand(agent, 'evotower_fight', {
+          battleNum: 1,
+          winNum: 1,
+          isSkip: false,
+          isAuto: false,
+        }, 20000);
+      } catch (error) {
+        if (error?.safetyStop) throw error;
+        if (isConnectionFailure(error, agent)) throw error;
+        fightError = error;
+      }
+
+      throwIfCancelled(options);
+      const inline = evotowerSnapshot(fightBody);
+      if (inline.available) {
+        snapshot = inline;
+      } else {
+        await sleep(1000);
+        snapshot = await getEvotowerState(agent);
+        if (snapshot.error) throw new Error(`怪异咸将塔战斗后状态读取失败：${snapshot.error}`);
+      }
+      await claimPendingReward();
+      energy = snapshot.available ? snapshot.energy : Math.max(0, fightError ? before : before - 1);
+      attempts += 1;
+      const progressed = energy < before || Number(snapshot.towerId || 0) !== beforeTowerId;
+      if (progressed) {
+        climbed += 1;
+        noProgress = 0;
+      } else {
+        noProgress += 1;
+      }
+      persist();
       if (noProgress >= 3) {
-        return {
+        return complete({
           ok: Boolean(!rewardError),
           skipped: false,
           available: true,
           climbed,
           energy,
           rewardClaims,
+          resumed: Boolean(saved),
           message: `连续 3 次没有推进，剩余 ${energy} 次体力，已领取宝箱 ${rewardClaims} 个${fightError ? `；战斗：${fightError.message}` : ''}${rewardError ? `；宝箱领取失败：${rewardError.message}` : ''}`,
-        };
+        });
       }
     }
-  }
 
-  const limitReached = energy > 0 && climbed >= safeLimit;
-  return {
-    ok: !rewardError,
-    skipped: false,
-    available: true,
-    climbed,
-    energy,
-    towerId: snapshot.towerId,
-    rewardClaims,
-    limitReached,
-    message: limitReached
-      ? `怪异咸将塔达到 ${safeLimit} 次安全上限，剩余体力 ${energy}；已领取宝箱 ${rewardClaims} 个${rewardError ? `；宝箱领取失败：${rewardError.message}` : ''}`
-      : `怪异咸将塔完成 ${climbed} 次，剩余体力 ${energy}，已领取宝箱 ${rewardClaims} 个${rewardError ? `；宝箱领取失败：${rewardError.message}` : ''}`,
-  };
+    const limitReached = energy > 0 && climbed >= safeLimit;
+    return complete({
+      ok: !rewardError,
+      available: true,
+      skipped: false,
+      climbed,
+      energy,
+      towerId: snapshot.towerId,
+      rewardClaims,
+      limitReached,
+      resumed: Boolean(saved),
+      message: limitReached
+        ? `怪异咸将塔达到 ${safeLimit} 次安全上限，剩余体力 ${energy}；已领取宝箱 ${rewardClaims} 个${rewardError ? `；宝箱领取失败：${rewardError.message}` : ''}`
+        : `怪异咸将塔完成 ${climbed} 次，剩余体力 ${energy}，已领取宝箱 ${rewardClaims} 个${rewardError ? `；宝箱领取失败：${rewardError.message}` : ''}`,
+    });
+  } catch (error) {
+    if (!checkpointShouldSurvive(error, agent)) clearTaskCheckpoint(checkpoint);
+    throw error;
+  } finally {
+    if (settled) clearTaskCheckpoint(checkpoint);
+  }
 }
 
 export async function runTowers(agent, role) {
@@ -793,12 +1010,32 @@ function monthlyConnectionRecovery(message, cause, details = {}) {
 async function fillMonthlyNormalCapture(agent, initial, onProgress, options = {}) {
   const target = MONTHLY_ACTIVITY_TARGETS.normalCapture;
   const sessionBatchLimit = Math.max(1, Number(options.sessionBatchLimit || MONTHLY_CAPTURE_SESSION_BATCHES));
+  const checkpoint = options.checkpoint || null;
+  const saved = readTaskCheckpoint(checkpoint);
   let current = initial;
-  let performed = 0;
+  // `performed` is the cross-session total. `batches` is intentionally local
+  // to this connection so a resumed task gets a fresh session window.
+  let performed = Math.max(0, Math.floor(Number(saved?.performed) || 0));
   let batches = 0;
-  if (current >= target) return { ok: true, current, target, performed, message: `普通捕获已满 ${current}/${target}` };
+  const startedAt = Number(saved?.startedAt) || checkpointNow(options);
+  const persist = () => saveTaskCheckpoint(checkpoint, {
+    attempts: performed,
+    performed,
+    current,
+    target,
+    startedAt,
+  });
+  const fail = (result) => {
+    clearTaskCheckpoint(checkpoint);
+    return result;
+  };
+  if (current >= target) {
+    clearTaskCheckpoint(checkpoint);
+    return { ok: true, current, target, performed, message: `普通捕获已满 ${current}/${target}` };
+  }
 
   while (current < target) {
+    throwIfCancelled(options);
     const batch = Math.min(MONTHLY_CAPTURE_BATCH_SIZE, target - current);
     try {
       // Type 1 is the normal capture pool. Keep this fixed so this task can never use advanced capture.
@@ -816,16 +1053,17 @@ async function fillMonthlyNormalCapture(agent, initial, onProgress, options = {}
           { current, target, performed },
         );
       }
-      return {
+      return fail({
         ok: false,
         current,
         target,
         performed,
         message: `普通捕获在 ${current}/${target} 停止：${error.message}`,
-      };
+      });
     }
 
     performed += batch;
+    throwIfCancelled(options);
     await sleep(MONTHLY_CAPTURE_PACE_MS);
     let latest;
     try {
@@ -839,25 +1077,26 @@ async function fillMonthlyNormalCapture(agent, initial, onProgress, options = {}
           { current, target, performed },
         );
       }
-      return {
+      return fail({
         ok: false,
         current,
         target,
         performed,
         message: `普通捕获已发送，但刷新进度失败：${error.message}`,
-      };
+      });
     }
     if (latest.normalCapture <= current) {
-      return {
+      return fail({
         ok: false,
         current,
         target,
         performed,
         message: `普通捕获进度停在 ${current}/${target}，请检查普通鱼竿或剩余次数`,
-      };
+      });
     }
     current = latest.normalCapture;
     batches += 1;
+    persist();
     onProgress?.({ key: 'normalCapture', current, target, performed });
     if (current < target && batches >= sessionBatchLimit) {
       throw monthlyConnectionRecovery(
@@ -868,25 +1107,47 @@ async function fillMonthlyNormalCapture(agent, initial, onProgress, options = {}
     }
   }
 
+  clearTaskCheckpoint(checkpoint);
   return { ok: true, current, target, performed, message: `普通捕获已补全 ${current}/${target}` };
 }
 
 async function fillMonthlyArena(agent, initial, onProgress, options = {}) {
   const target = MONTHLY_ACTIVITY_TARGETS.arena;
   const sessionBattleLimit = Math.max(1, Number(options.sessionBattleLimit || MONTHLY_ARENA_SESSION_BATTLES));
+  const checkpoint = options.checkpoint || null;
+  const saved = readTaskCheckpoint(checkpoint);
   let current = initial;
-  let battles = 0;
-  if (current >= target) return { ok: true, current, target, battles, message: `咸神争霸已满 ${current}/${target}` };
+  // `battles` is the cross-session total; `sessionBattles` controls only the
+  // current connection rotation window.
+  let battles = Math.max(0, Math.floor(Number(saved?.battles) || 0));
+  let sessionBattles = 0;
+  const startedAt = Number(saved?.startedAt) || checkpointNow(options);
+  const persist = () => saveTaskCheckpoint(checkpoint, {
+    attempts: battles,
+    battles,
+    current,
+    target,
+    startedAt,
+  });
+  const fail = (result) => {
+    clearTaskCheckpoint(checkpoint);
+    return result;
+  };
+  if (current >= target) {
+    clearTaskCheckpoint(checkpoint);
+    return { ok: true, current, target, battles, message: `咸神争霸已满 ${current}/${target}` };
+  }
 
   const hour = new Date().getHours();
   if (hour < 6 || hour >= 22) {
-    return {
+    clearTaskCheckpoint(checkpoint);
+    return fail({
       ok: false,
       current,
       target,
       battles,
       message: `咸神争霸当前 ${current}/${target}，竞技场仅在 06:00–22:00 开放`,
-    };
+    });
   }
 
   const { battleVersion, selfRoleId } = await prepareArenaBattle(agent);
@@ -900,17 +1161,18 @@ async function fillMonthlyArena(agent, initial, onProgress, options = {}) {
     if (isConnectionFailure(error, agent)) {
       throw monthlyConnectionRecovery('开始咸神争霸时连接中断，切换新连接后继续', error, { current, target, battles });
     }
-    return {
+    return fail({
       ok: false,
       current,
       target,
       battles,
       message: `咸神争霸开始失败：${error.message}`,
-    };
+    });
   }
 
   let stopReason = '';
-  while (current < target && battles < MONTHLY_ARENA_MAX_BATTLES) {
+  while (current < target && battles < MONTHLY_ARENA_MAX_BATTLES && sessionBattles < MONTHLY_ARENA_MAX_BATTLES) {
+    throwIfCancelled(options);
     const now = new Date().getHours();
     if (now < 6 || now >= 22) {
       stopReason = '已到竞技场关闭时间';
@@ -948,6 +1210,8 @@ async function fillMonthlyArena(agent, initial, onProgress, options = {}) {
       fightError = error;
     }
     battles += 1;
+    sessionBattles += 1;
+    throwIfCancelled(options);
 
     await sleep(MONTHLY_ARENA_PACE_MS);
     let latest;
@@ -983,8 +1247,9 @@ async function fillMonthlyArena(agent, initial, onProgress, options = {}) {
     }
 
     current = latest.arena;
+    persist();
     onProgress?.({ key: 'arena', current, target, battles });
-    if (current < target && battles >= sessionBattleLimit) {
+    if (current < target && sessionBattles >= sessionBattleLimit) {
       throw monthlyConnectionRecovery(
         `咸神争霸已推进到 ${current}/${target}，主动切换新连接继续`,
         null,
@@ -994,24 +1259,29 @@ async function fillMonthlyArena(agent, initial, onProgress, options = {}) {
   }
 
   if (current >= target) {
+    clearTaskCheckpoint(checkpoint);
     return { ok: true, current, target, battles, message: `咸神争霸已补满 ${current}/${target}，共挑战 ${battles} 场` };
   }
   if (!stopReason && battles >= MONTHLY_ARENA_MAX_BATTLES) {
     stopReason = `达到 ${MONTHLY_ARENA_MAX_BATTLES} 场安全上限`;
   }
-  return {
+  return fail({
     ok: false,
     current,
     target,
     battles,
     message: `咸神争霸在 ${current}/${target} 停止：${stopReason || '月度积分未达到上限'}`,
-  };
+  });
 }
 
 export async function runMonthlyActivityFill(agent, role, options = {}) {
   const settings = { ...createDefaultMonthlyActivityOptions(), ...options };
   const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
   if (!settings.normalCapture && !settings.arena) throw new Error('请至少选择一个月度活动');
+
+  const checkpoints = {};
+  if (settings.normalCapture) checkpoints.normalCapture = await openTaskCheckpoint(agent, 'monthly-capture', options);
+  if (settings.arena) checkpoints.arena = await openTaskCheckpoint(agent, 'monthly-arena', options);
 
   let progress;
   try {
@@ -1026,17 +1296,35 @@ export async function runMonthlyActivityFill(agent, role, options = {}) {
   const items = [];
 
   if (settings.normalCapture) {
-    const result = await fillMonthlyNormalCapture(agent, progress.normalCapture, onProgress, {
-      sessionBatchLimit: options.sessionCaptureBatches,
-    });
+    let result;
+    try {
+      result = await fillMonthlyNormalCapture(agent, progress.normalCapture, onProgress, {
+        sessionBatchLimit: options.sessionCaptureBatches,
+        checkpoint: checkpoints.normalCapture,
+        now: options.now,
+        signal: options.signal,
+      });
+    } catch (error) {
+      if (error?.cancelled) clearTaskCheckpoint(checkpoints.normalCapture);
+      throw error;
+    }
     progress = { ...progress, normalCapture: result.current };
     items.push({ key: 'normalCapture', label: '捕获达标', ok: result.ok, message: result.message, ...result });
   }
 
   if (settings.arena) {
-    const result = await fillMonthlyArena(agent, progress.arena, onProgress, {
-      sessionBattleLimit: options.sessionArenaBattles,
-    });
+    let result;
+    try {
+      result = await fillMonthlyArena(agent, progress.arena, onProgress, {
+        sessionBattleLimit: options.sessionArenaBattles,
+        checkpoint: checkpoints.arena,
+        now: options.now,
+        signal: options.signal,
+      });
+    } catch (error) {
+      if (error?.cancelled) clearTaskCheckpoint(checkpoints.arena);
+      throw error;
+    }
     progress = { ...progress, arena: result.current };
     items.push({ key: 'arena', label: '咸神争霸', ok: result.ok, message: result.message, ...result });
   }
@@ -1060,32 +1348,73 @@ export async function runMonthlyActivityFill(agent, role, options = {}) {
   };
 }
 
-const DAILY_BOSS_IDS = [9904, 9905, 9901, 9902, 9903, 9904, 9905];
-
-export async function runDailyBoss(agent, count = 1) {
-  const bossId = DAILY_BOSS_IDS[new Date().getDay()];
-  let completed = 0;
-  for (let index = 0; index < count; index += 1) {
-    try {
-      await sendCommand(agent, 'fight_startboss', { bossId }, 15000);
-      completed += 1;
-      await sleep(350);
-    } catch {
-      break;
-    }
+export async function loadDailyBossState(agent, role) {
+  const bossId = Number(role?.bossId || 0);
+  if (!Number.isFinite(bossId) || bossId <= 0) return readDailyBossState(role, null);
+  try {
+    const state = await sendCommand(agent, 'boss_getstate', { bossId }, 12000);
+    return readDailyBossState(role, state);
+  } catch (error) {
+    if (error?.safetyStop) throw error;
+    return { ...readDailyBossState(role, null), error: error.message || String(error) };
   }
-  return { completed, bossId };
 }
 
-export async function claimBattlePassRewards(agent, actId = 1) {
-  try {
-    const response = await sendCommand(agent, 'activity_recyclewarorderrewardclaim', { actId }, 10000);
-    const reward = Array.isArray(response.reward) ? response.reward : [];
-    return { actId, rewardCount: reward.length, reward };
-  } catch (error) {
-    if (String(error.message).includes('没有可领取')) return { actId, rewardCount: 0, reward: [] };
-    throw error;
+/** Daily boss remains read-only until both state and write responses are verified. */
+export async function runDailyBoss(agent, role, count = 1) {
+  const state = await loadDailyBossState(agent, role);
+  const requested = Math.max(1, Math.floor(Number(count) || 1));
+  return {
+    completed: 0,
+    requested,
+    bossId: state.bossId,
+    readOnly: true,
+    state,
+    message: state.bossIdKnown
+      ? `已读取真实 BOSS ${state.bossId}；写入协议未验证，未发送挑战命令${state.error ? `（状态读取失败：${state.error}）` : ''}`
+      : '角色状态没有返回 BOSS ID；未发送挑战命令',
+  };
+}
+
+export async function loadBattlePassState(agent) {
+  const response = await sendCommand(agent, 'activity_get', {}, 10000);
+  const discovered = discoverActivities(response);
+  if (!discovered.ok) throw new Error(discovered.validation?.message || '活动数据结构已变化');
+  return { passes: freeBattlePasses(response), discovered, loadedAt: new Date().toISOString() };
+}
+
+export async function claimBattlePassRewards(agent, actIds = null) {
+  const before = await sendCommand(agent, 'activity_get', {}, 10000);
+  const requested = Array.isArray(actIds) ? new Set(actIds.map(Number)) : null;
+  const passes = freeBattlePasses(before).filter((pass) => !requested || requested.has(pass.actId));
+  if (!passes.length) return { actIds: [], rewardCount: 0, claims: [], failures: [], message: '当前没有免费通行证奖励' };
+
+  const claims = [];
+  const failures = [];
+  for (const pass of passes) {
+    try {
+      const response = await sendCommand(agent, 'activity_recyclewarorderrewardclaim', { actId: pass.actId }, 10000);
+      claims.push({ actId: pass.actId, rewardCount: Array.isArray(response.reward) ? response.reward.length : 0 });
+    } catch (error) {
+      if (error?.safetyStop) throw error;
+      if (!String(error.message).includes('没有可领取')) failures.push(`通行证 ${pass.actId}：${error.message}`);
+    }
   }
+
+  const after = await sendCommand(agent, 'activity_get', {}, 10000);
+  for (const row of verifyBattlePassClaims(before, after, claims)) {
+    if (!row.verified) failures.push(`通行证 ${row.actId} 领取后状态未更新`);
+  }
+  const rewardCount = claims.reduce((total, row) => total + row.rewardCount, 0);
+  return {
+    actIds: passes.map((pass) => pass.actId),
+    rewardCount,
+    claims,
+    failures,
+    message: failures.length
+      ? `通行证领取失败 ${failures.length} 项`
+      : `已检查 ${passes.length} 个免费通行证，领取 ${rewardCount} 项奖励`,
+  };
 }
 
 export async function runGenieDaily(agent, role, options = {}) {
@@ -1136,67 +1465,30 @@ function keyedValues(value) {
   return Object.entries(value).map(([key, item]) => ({ key, item }));
 }
 
-function activityGoodsList(entry) {
-  const data = entry?.data && typeof entry.data === 'object' ? entry.data : entry;
-  const value = data?.goodsList ?? data?.goods ?? data?.storeGoodsList ?? entry?.goodsList;
-  return keyedValues(value).map(({ item }, goodsIndex) => ({ ...item, goodsIndex }));
-}
-
-function activityStoreInfo(myStoreInfo, activityId) {
-  if (Array.isArray(myStoreInfo)) {
-    return myStoreInfo.find((item) => Number(item?.activityId ?? item?.id) === Number(activityId)) || null;
-  }
-  return myStoreInfo?.[activityId] ?? myStoreInfo?.[String(activityId)] ?? null;
-}
-
-function storeProgressValue(value, index) {
-  if (Array.isArray(value)) return value[index];
-  if (value && typeof value === 'object') return value[index] ?? value[String(index)];
-  return undefined;
-}
-
-function freeGoodsHandled(storeInfo, item) {
-  const completed = storeProgressValue(storeInfo?.complete, item.goodsIndex)
-    ?? storeProgressValue(storeInfo?.claimed, item.goodsIndex)
-    ?? storeProgressValue(storeInfo?.buyNum, item.goodsIndex)
-    ?? storeProgressValue(storeInfo?.buyCount, item.goodsIndex);
-  if (completed === true || completed === 'true' || completed === 'claimed') return true;
-  const number = Number(completed);
-  return Number.isFinite(number) && number !== 0;
-}
-
 export async function loadWeeklyActivitySnapshot(agent) {
   const response = await sendCommand(agent, 'activity_get', {}, 10000);
-  const root = response?.activity ?? response?.body?.activity ?? response?.data?.activity ?? {};
-  const myStoreInfo = response?.myStoreInfo ?? response?.body?.myStoreInfo ?? response?.data?.myStoreInfo ?? {};
-  const activities = keyedValues(root).map(({ key, item }) => {
-    const data = item?.data && typeof item.data === 'object' ? item.data : item || {};
-    const activityId = Number(item?.activityId ?? item?.id ?? data?.activityId ?? data?.id ?? key);
-    const activityName = item?.name ?? item?.title ?? data?.name ?? data?.title ?? `活动 ${activityId}`;
-    const goods = activityGoodsList(item);
-    const storeInfo = activityStoreInfo(myStoreInfo, activityId);
-    return { activityId, activityName, goods, storeInfo };
-  }).filter((item) => Number.isFinite(item.activityId));
-
-  const freeGoods = activities.flatMap((activity) => activity.goods
-    .filter((goods) => Number(goods?.price) === 0)
-    .map((goods) => ({
-      ...goods,
-      activityId: activity.activityId,
-      activityName: activity.activityName,
-      handled: freeGoodsHandled(activity.storeInfo, goods),
-    })));
-  return { activities, freeGoods, loadedAt: new Date().toISOString() };
+  const scan = scanFreeGoods(response);
+  if (!scan.ok) throw new Error(scan.validation?.message || '活动数据结构已变化');
+  return {
+    activities: scan.activities,
+    freeGoods: scan.free,
+    battlePasses: freeBattlePasses(response),
+    structure: scan.structure,
+    loadedAt: new Date().toISOString(),
+  };
 }
 
 export async function runWeeklyFreeGoods(agent) {
-  let snapshot = await loadWeeklyActivitySnapshot(agent);
-  const pending = snapshot.freeGoods.filter((goods) => !goods.handled);
-  if (!snapshot.freeGoods.length) {
-    return { ok: true, skipped: true, claimed: [], snapshot, message: '当前周活动没有零价格商品' };
+  let response = await sendCommand(agent, 'activity_get', {}, 10000);
+  let scan = scanFreeGoods(response);
+  if (!scan.ok) throw new Error(scan.validation?.message || '活动数据结构已变化');
+  const beforeResponse = response;
+  const pending = scan.pending;
+  if (!scan.free.length) {
+    return { ok: true, skipped: true, claimed: [], snapshot: activitySnapshot(scan), message: '当前活动没有明确标价为 0 的商品' };
   }
   if (!pending.length) {
-    return { ok: true, skipped: true, claimed: [], snapshot, message: '本周零价格商品已经全部领取' };
+    return { ok: true, skipped: true, claimed: [], snapshot: activitySnapshot(scan), message: '当前零价格商品已经全部领取' };
   }
 
   const claimed = [];
@@ -1217,20 +1509,13 @@ export async function runWeeklyFreeGoods(agent) {
   }
 
   await sleep(500);
-  let refreshed = false;
-  try {
-    snapshot = await loadWeeklyActivitySnapshot(agent);
-    refreshed = true;
-  } catch {}
-  if (refreshed) {
-    const handled = new Set(snapshot.freeGoods.filter((goods) => goods.handled)
-      .map((goods) => `${goods.activityId}:${goods.goodsIndex}`));
-    for (const goods of claimed) {
-      if (!handled.has(`${goods.activityId}:${goods.goodsIndex}`)) {
-        failures.push(`${goods.activityName} 免费物品 ${goods.goodsIndex + 1} 领取后状态未更新`);
-      }
-    }
+  response = await sendCommand(agent, 'activity_get', {}, 10000);
+  scan = scanFreeGoods(response);
+  if (!scan.ok) throw new Error(scan.validation?.message || '领取后活动数据结构已变化');
+  for (const row of verifyFreeClaims(beforeResponse, response, claimed)) {
+    if (!row.verified) failures.push(`${row.activityName} 免费物品 ${row.goodsIndex + 1} 领取后状态未更新`);
   }
+  const snapshot = activitySnapshot(scan);
   const claimedText = claimed.length
     ? claimed.map((goods) => `${goods.activityName}免费物品 ${goods.goodsIndex + 1}`).join('、')
     : '没有领取成功';
@@ -1244,66 +1529,46 @@ export async function runWeeklyFreeGoods(agent) {
   };
 }
 
-const LEGION_PEARL_GOODS_ID = 6;
-const LEGION_PEARL_GOODS_NAME = '宝珠碎片';
-
-function legionStoreGoodsList(response) {
-  const value = response?.goodsList ?? response?.storeGoodsList ?? response?.goods ?? response?.list ?? [];
-  return keyedValues(value).map(({ key, item }) => ({
-    ...(item || {}),
-    id: Number(item?.id ?? item?.goodsId ?? key),
-  }));
-}
-
-function legionPearlBought(goods) {
-  const bought = Number(goods?.buyNum ?? goods?.buyQuantity ?? goods?.buyCount ?? goods?.purchaseNum ?? 0);
-  if (bought > 0) return true;
-  const limit = Number(goods?.limit ?? goods?.limitNum ?? goods?.maxNum ?? 1);
-  const soldOut = goods?.soldOut === true || goods?.complete === true;
-  return soldOut && limit > 0;
-}
-
-export async function loadLegionPearlState(agent) {
-  const response = await sendCommand(agent, 'legion_storegoodslist', {}, 12000);
-  const goods = legionStoreGoodsList(response).find((item) => Number(item.id) === LEGION_PEARL_GOODS_ID) || null;
+function activitySnapshot(scan) {
   return {
-    available: Boolean(goods),
-    goods,
-    bought: Boolean(goods && legionPearlBought(goods)),
+    activities: scan.activities,
+    freeGoods: scan.free,
+    structure: scan.structure,
     loadedAt: new Date().toISOString(),
   };
 }
 
-export async function runWeeklyLegionPearl(agent) {
-  let snapshot = await loadLegionPearlState(agent);
-  if (!snapshot.available) {
-    return { ok: true, skipped: true, snapshot, message: '俱乐部商店没有找到商品 6 宝珠碎片' };
-  }
-  if (snapshot.bought) {
-    return { ok: true, skipped: true, snapshot, message: '本周俱乐部宝珠碎片已经购买' };
-  }
-  try {
-    await sendCommand(agent, 'legion_storebuygoods', { id: LEGION_PEARL_GOODS_ID, num: 1 }, 12000);
-  } catch (error) {
-    if (error?.safetyStop) throw error;
-    if (/已购买|上限|次数|售罄|already|limit/i.test(String(error.message || ''))) {
-      return { ok: true, skipped: true, snapshot, message: '本周俱乐部宝珠碎片已经购买' };
-    }
-    throw error;
-  }
-  await sleep(500);
-  let refreshed = false;
-  try {
-    snapshot = await loadLegionPearlState(agent);
-    refreshed = true;
-  } catch {}
+export async function loadLegionPearlState(agent) {
+  const response = await sendCommand(agent, 'legion_storegoodslist', {}, 12000);
+  const discovered = discoverClubGoods(response, DEFAULT_ACTIVITY_REGISTRY);
+  const goods = discovered.matches.length === 1 ? discovered.matches[0] : null;
+  const purchaseCount = goods ? Number(discovered.purchaseCounts[String(goods.id)] || 0) : 0;
   return {
-    ok: !refreshed || snapshot.bought,
-    skipped: false,
+    available: Boolean(goods),
+    catalogAvailable: discovered.catalogAvailable,
+    goods,
+    bought: purchaseCount > 0,
+    purchaseCount,
+    readOnly: discovered.readOnly,
+    reason: discovered.readOnly ? '俱乐部商店只返回购买数量，商品目录与购买协议尚未验证' : '',
+    loadedAt: new Date().toISOString(),
+  };
+}
+
+export async function runWeeklyLegionPearl(agent, budget = {}) {
+  const snapshot = await loadLegionPearlState(agent);
+  if (!snapshot.available) {
+    return { ok: true, skipped: true, readOnly: true, snapshot, message: snapshot.reason || '俱乐部商店没有唯一匹配到宝珠碎片' };
+  }
+  if (snapshot.bought) return { ok: true, skipped: true, readOnly: true, snapshot, message: '本周俱乐部宝珠碎片已经购买' };
+  const decision = clubPurchaseAllowed({ ...snapshot.goods, quantity: 1 }, budget, DEFAULT_ACTIVITY_REGISTRY);
+  if (!decision.allowed) return { ok: true, skipped: true, readOnly: true, snapshot, message: decision.reason };
+  return {
+    ok: false,
+    skipped: true,
+    readOnly: true,
     snapshot,
-    message: refreshed && !snapshot.bought
-      ? `已发送${LEGION_PEARL_GOODS_NAME}购买请求，但刷新后未确认限购状态`
-      : `已购买${LEGION_PEARL_GOODS_NAME} 1 个（商品 ${LEGION_PEARL_GOODS_ID}）`,
+    message: '购买协议尚未验证，本次未发送购买命令',
   };
 }
 
@@ -1654,9 +1919,9 @@ export const CHALLENGE_ACTIONS = Object.freeze([
   { key: 'normalTower', label: '普通咸将塔（安全上限 300 次）' },
   { key: 'evoTower', label: '怪异咸将塔（安全上限 100 次）' },
   { key: 'evoTowerKeys', label: '怪异塔免费钥匙、合成与奖励' },
-  { key: 'dailyBoss', label: '每日咸王挑战 1 次' },
+  { key: 'dailyBoss', label: '每日咸王状态（只读）' },
   { key: 'arena', label: '竞技场挑战（场次可设置）' },
-  { key: 'battlePass', label: '通行证奖励领取' },
+  { key: 'battlePass', label: '动态通行证免费奖励领取' },
   { key: 'genieSweep', label: '灯神四阵营免费扫荡' },
   { key: 'genieTickets', label: '领取 3 次免费扫荡魔毯' },
   { key: 'legionBossFree', label: '俱乐部 BOSS 免费 2 次' },
@@ -1812,12 +2077,13 @@ export async function runChallengeActions(agent, role, options = {}) {
 
   if (settings.dailyBoss) {
     try {
-      const result = await runDailyBoss(agent, 1);
+      const result = await runDailyBoss(agent, role, 1);
       items.push({
         key: 'dailyBoss',
         label: '每日咸王挑战',
-        ok: result.completed > 0,
-        message: `完成 ${result.completed}/1 次（BOSS ${result.bossId}）`,
+        ok: true,
+        readOnly: true,
+        message: result.message,
       });
     } catch (error) {
       items.push({ key: 'dailyBoss', label: '每日咸王挑战', ok: false, message: error.message });
@@ -1844,12 +2110,12 @@ export async function runChallengeActions(agent, role, options = {}) {
 
   if (settings.battlePass) {
     try {
-      const result = await claimBattlePassRewards(agent, 1);
+      const result = await claimBattlePassRewards(agent);
       items.push({
         key: 'battlePass',
         label: '通行证奖励',
-        ok: true,
-        message: result.rewardCount ? `领取 ${result.rewardCount} 项奖励` : '当前没有可领取奖励',
+        ok: result.failures.length === 0,
+        message: result.message,
       });
     } catch (error) {
       items.push({ key: 'battlePass', label: '通行证奖励', ok: false, message: error.message });
@@ -1943,36 +2209,6 @@ function answerForStudyQuestion(question) {
   return bestScore >= 0.9 && Number(best?.value) > 0 ? Number(best.value) : null;
 }
 
-function waitForAgentPush(agent, command, timeoutMs = 15000) {
-  const expected = String(command || '').toLowerCase();
-  const previous = typeof agent.onPush === 'function' ? agent.onPush : null;
-  let timer = null;
-  let listener = null;
-  const promise = new Promise((resolve, reject) => {
-    const finish = (callback, value) => {
-      if (timer) clearTimeout(timer);
-      timer = null;
-      if (listener && agent.onPush === listener) agent.onPush = previous;
-      callback(value);
-    };
-    listener = (message) => {
-      try {
-        previous?.(message);
-      } catch {
-        // 其他监听器异常不能影响当前命令等待。
-      }
-      if (String(message?.cmd || '').toLowerCase() === expected) {
-        finish(resolve, message);
-      }
-    };
-    timer = setTimeout(() => {
-      finish(reject, new Error(`等待 ${command} 返回超时`));
-    }, timeoutMs);
-    agent.onPush = listener;
-  });
-  return promise;
-}
-
 function studyQuestionsFrom(payload) {
   const body = payload?.body || payload || {};
   const role = body.role || {};
@@ -2032,21 +2268,9 @@ export async function runTriviaChallenge(agent, role) {
   let responseCommand = null;
 
   if (needsPlay) {
-    await waitForCommandSlot(agent);
-    const studyResponse = waitForAgentPush(agent, 'studyresp', 15000);
-    const startReply = agent.send('study_startgame', {}, 15000).catch((error) => ({ error }));
-    let payload = null;
-    try {
-      payload = await studyResponse;
-      responseCommand = 'studyresp';
-    } catch (pushError) {
-      const reply = await startReply;
-      if (reply?.error) throw pushError;
-      const code = reply?.code == null ? 0 : Number(reply.code);
-      if (code !== 0 || reply?.error) throw new Error(reply?.error || `开始答题失败 code=${code}`);
-      payload = reply;
-      responseCommand = reply?.cmd || 'study_startgameresp';
-    }
+    const startedGame = await pageTransport(agent).sendPush('study_startgame', 'studyresp', {}, 15000);
+    const payload = startedGame.payload;
+    responseCommand = startedGame.responseCommand;
     started = true;
     currentRole = payload?.body?.role || payload?.role || currentRole;
     const studyId = studyIdFrom(payload, currentRole);
@@ -2063,8 +2287,7 @@ export async function runTriviaChallenge(agent, role) {
         answer = 1;
         unknownAnswers += 1;
       }
-      await waitForCommandSlot(agent);
-      agent.sendNoWait('study_answer', { id: studyId, option: [answer], questionId: [question.id] });
+      await pageTransport(agent).sendNoWait('study_answer', { id: studyId, option: [answer], questionId: [question.id] });
       answered += 1;
       await sleep(120);
     }
@@ -2074,8 +2297,7 @@ export async function runTriviaChallenge(agent, role) {
 
   let claimAttempts = 0;
   for (let rewardId = 1; rewardId <= 10; rewardId += 1) {
-    await waitForCommandSlot(agent);
-    agent.sendNoWait('study_claimreward', { rewardId });
+    await pageTransport(agent).sendNoWait('study_claimreward', { rewardId });
     claimAttempts += 1;
     await sleep(120);
   }
@@ -2443,21 +2665,7 @@ async function readRole(agent, timeout = 20000) {
 }
 
 async function sendNoReply(agent, command, body = {}, waitMs = 3000) {
-  await waitForCommandSlot(agent);
-  let result;
-  try {
-    result = await agent.sendNoReply(command, body, waitMs);
-  } catch (error) {
-    if (isRateLimitError(error)) throw stopForRateLimit(agent, command, error);
-    throw error;
-  }
-  if (isRateLimitError(result?.error) || isRateLimitError(result?.message)) {
-    throw stopForRateLimit(agent, command, new Error(result.error || result.message));
-  }
-  if (!result || result.error || Number(result.code) !== 0) {
-    throw new Error(result?.error || `发送失败: ${command}`);
-  }
-  return result;
+  return pageTransport(agent).sendNoReply(command, body, waitMs);
 }
 
 async function executeDailyTask(agent, task, quantity, options = {}) {

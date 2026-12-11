@@ -20,6 +20,7 @@ namespace XYZWLauncher
     {
         private const string PayloadResource = "XYZW.Payload.zip";
         private const int DefaultPort = 8123;
+        private const int DefaultBackgroundPort = 8137;
         private static Process childProcess;
         private static readonly ConsoleCtrlDelegate ConsoleHandler = OnConsoleControl;
 
@@ -45,11 +46,39 @@ namespace XYZWLauncher
 
             try
             {
-                string appDir = EnsurePayload();
+                string appDir = EnsurePayload(ReadOption(args, "--app-dir"));
                 int port = ReadPort(args);
                 bool saltDaemon = HasArg(args, "--salt-daemon");
                 bool binTool = HasArg(args, "--bin-tool");
                 bool noBrowser = HasArg(args, "--no-browser");
+                bool backgroundWorker = HasArg(args, "--background-worker");
+                bool stopBackground = HasArg(args, "--stop-background");
+                bool noBackground = HasArg(args, "--no-background");
+
+                if (backgroundWorker && stopBackground)
+                {
+                    throw new ArgumentException("--background-worker 与 --stop-background 不能同时使用");
+                }
+
+                if (stopBackground)
+                {
+                    return RunLifecycle(appDir, args, "stop");
+                }
+
+                if (backgroundWorker)
+                {
+                    return RunLifecycle(appDir, args, "start");
+                }
+
+                if (!saltDaemon && !binTool && !noBackground)
+                {
+                    int workerExitCode = RunLifecycle(appDir, args, "start");
+                    if (workerExitCode != 0)
+                    {
+                        Console.WriteLine("警告：后台常驻调度未能启动，页面服务仍会继续启动。");
+                        Console.WriteLine("可稍后使用 --background-worker 重试，并查看 _runtime\\background\\worker.log。");
+                    }
+                }
 
                 if (!saltDaemon && !binTool && IsServerRunning(port))
                 {
@@ -111,12 +140,14 @@ namespace XYZWLauncher
             catch { }
         }
 
-        private static string EnsurePayload()
+        private static string EnsurePayload(string requestedDirectory)
         {
-            string appDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "XYZWGameManager",
-                "app");
+            string appDir = String.IsNullOrWhiteSpace(requestedDirectory)
+                ? Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "XYZWGameManager",
+                    "app")
+                : Path.GetFullPath(Environment.ExpandEnvironmentVariables(requestedDirectory.Trim()));
             string marker = Path.Combine(appDir, ".payload.sha256");
             string nodeExe = Path.Combine(appDir, "runtime", "node.exe");
             string serveScript = Path.Combine(appDir, "serve.mjs");
@@ -193,7 +224,14 @@ namespace XYZWLauncher
             for (int index = 0; index < args.Length; index++)
             {
                 string value = args[index];
-                if (value == "--no-browser" || value == "--salt-daemon" || value == "--bin-tool") continue;
+                if (value == "--no-browser" || value == "--salt-daemon" || value == "--bin-tool"
+                    || value == "--background-worker" || value == "--stop-background" || value == "--no-background") continue;
+                if (value == "--app-dir")
+                {
+                    index += 1;
+                    continue;
+                }
+                if (value.StartsWith("--app-dir=", StringComparison.OrdinalIgnoreCase)) continue;
                 if (value == "--port")
                 {
                     index += 1;
@@ -206,6 +244,9 @@ namespace XYZWLauncher
             if (!saltDaemon && !binTool)
             {
                 arguments.Append(" --port ").Append(port);
+                // The launcher owns worker startup. The page server must never
+                // create or stop a second worker with a different lifetime.
+                arguments.Append(" --no-background");
             }
 
             return new ProcessStartInfo
@@ -216,6 +257,50 @@ namespace XYZWLauncher
                 UseShellExecute = false,
                 CreateNoWindow = false
             };
+        }
+
+        private static int RunLifecycle(string appDir, string[] args, string action)
+        {
+            ProcessStartInfo startInfo = BuildLifecycleStartInfo(appDir, args, action);
+            Console.WriteLine("后台命令：" + Path.GetFileName(startInfo.FileName) + " " + startInfo.Arguments);
+            using (Process process = Process.Start(startInfo))
+            {
+                if (process == null) throw new InvalidOperationException("无法启动后台生命周期程序");
+                process.WaitForExit();
+                return process.ExitCode;
+            }
+        }
+
+        private static ProcessStartInfo BuildLifecycleStartInfo(string appDir, string[] args, string action)
+        {
+            string nodeExe = Path.Combine(appDir, "runtime", "node.exe");
+            string script = Path.Combine(appDir, "background", "lifecycle.mjs");
+            StringBuilder arguments = new StringBuilder();
+            arguments.Append(Quote(script)).Append(' ').Append(action);
+
+            if (action == "start")
+            {
+                arguments.Append(" --port ").Append(ReadBackgroundPort(args));
+            }
+
+            string state = ReadOption(args, "--background-state");
+            if (!String.IsNullOrEmpty(state)) arguments.Append(" --state ").Append(Quote(state));
+
+            ProcessStartInfo startInfo = new ProcessStartInfo
+            {
+                FileName = nodeExe,
+                Arguments = arguments.ToString(),
+                WorkingDirectory = appDir,
+                UseShellExecute = false,
+                CreateNoWindow = false
+            };
+
+            string vault = ReadOption(args, "--background-vault");
+            if (!String.IsNullOrEmpty(vault))
+            {
+                startInfo.EnvironmentVariables["XYZW_BACKGROUND_VAULT_FILE"] = vault;
+            }
+            return startInfo;
         }
 
         private static void ExtractArchive(string zipFile, string targetDirectory)
@@ -259,6 +344,32 @@ namespace XYZWLauncher
                 }
             }
             return DefaultPort;
+        }
+
+        private static int ReadBackgroundPort(string[] args)
+        {
+            string value = ReadOption(args, "--background-port");
+            int parsed;
+            if (Int32.TryParse(value, out parsed) && parsed > 0 && parsed <= 65535) return parsed;
+            return DefaultBackgroundPort;
+        }
+
+        private static string ReadOption(string[] args, string name)
+        {
+            for (int index = 0; index < args.Length; index++)
+            {
+                string value = args[index];
+                if (String.Equals(value, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return index + 1 < args.Length ? args[index + 1] : String.Empty;
+                }
+                string prefix = name + "=";
+                if (value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    return value.Substring(prefix.Length);
+                }
+            }
+            return String.Empty;
         }
 
         private static bool WaitForServer(int port, int timeoutMs)
@@ -337,6 +448,13 @@ namespace XYZWLauncher
             Console.WriteLine("直接双击：启动本地控制台并打开浏览器。");
             Console.WriteLine("  --port <端口>       使用指定端口，默认 8123。");
             Console.WriteLine("  --no-browser        启动服务，但不自动打开浏览器。");
+            Console.WriteLine("  --app-dir <目录>    使用指定应用目录；默认保存在当前用户的 LocalAppData。");
+            Console.WriteLine("  --background-worker 只启动独立后台常驻调度，不启动页面服务。");
+            Console.WriteLine("  --stop-background   停止独立后台常驻调度。");
+            Console.WriteLine("  --no-background     只启动页面服务，不启动后台常驻调度。");
+            Console.WriteLine("  --background-port <端口>       后台端口，默认 8137。");
+            Console.WriteLine("  --background-state <目录>      后台状态目录。");
+            Console.WriteLine("  --background-vault <文件>      DPAPI 凭证仓库文件。");
             Console.WriteLine("  --salt-daemon       启动盐罐守护，可继续附加守护参数。");
             Console.WriteLine("  --bin-tool          启动 bin 转换工具，可继续附加工具参数。");
             Console.WriteLine("  --help              显示帮助。");

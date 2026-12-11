@@ -17,6 +17,12 @@ export function connectionIdentity(account) {
 
 export async function loadConnectionStatus(account) {
   const identity = connectionIdentity(account);
+  const nativeLease = globalThis.XyzwNativeLease;
+  if (nativeLease && typeof nativeLease.status === 'function') {
+    const payload = parseNativeLease(nativeLease.status(JSON.stringify({ identity })));
+    if (payload?.ok === false) throw new Error(payload.error || '无法读取 Android 账号连接租约');
+    return { ...payload, identity, native: true };
+  }
   if (STANDALONE_MOBILE) {
     return { ok: true, identity, locked: false, standalone: true };
   }
@@ -25,6 +31,13 @@ export async function loadConnectionStatus(account) {
 }
 
 export async function forceReleaseConnection(account) {
+  const nativeLease = globalThis.XyzwNativeLease;
+  if (nativeLease && typeof nativeLease.forceRelease === 'function') {
+    const identity = connectionIdentity(account);
+    const payload = parseNativeLease(nativeLease.forceRelease(JSON.stringify({ identity })));
+    if (payload?.ok === false) throw new Error(payload.error || '无法释放 Android 账号连接租约');
+    return { ...payload, identity, native: true };
+  }
   if (STANDALONE_MOBILE) return { ok: true, released: false, standalone: true };
   const identity = connectionIdentity(account);
   const payload = await requestJson('/api/account-lock/force-release', {
@@ -33,4 +46,9 @@ export async function forceReleaseConnection(account) {
     body: JSON.stringify({ identity }),
   });
   return { ...payload, identity };
+}
+
+function parseNativeLease(value) {
+  if (typeof value !== 'string') return value || {};
+  try { return JSON.parse(value); } catch (_) { return { ok: false, error: 'Android 原生账号租约返回了无效 JSON' }; }
 }

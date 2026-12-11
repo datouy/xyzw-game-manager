@@ -5,6 +5,7 @@ import PageHeader from '../components/PageHeader.vue';
 import LogPanel from '../components/LogPanel.vue';
 import { nowTime } from '../lib/api.js';
 import {
+  hydrateCredentials,
   isTokenRefreshCandidate,
   readTokens,
   refreshAccountTokenFromBin,
@@ -171,7 +172,7 @@ async function runSelected() {
 }
 
 onMounted(() => {
-  readAccounts();
+  hydrateCredentials().then(readAccounts).catch((error) => log('err', `读取安全凭证仓库失败：${error.message}`));
   log('info', '盐罐会先停止再启动，把计时重置为 8 小时；本页不会领取罐子');
 });
 </script>

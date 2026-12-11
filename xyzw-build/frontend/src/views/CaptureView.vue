@@ -4,7 +4,7 @@ import PageHeader from '../components/PageHeader.vue';
 import LogPanel from '../components/LogPanel.vue';
 import { clearAccountStorage } from '../admin/lib/resetStorage.js';
 import { nowTime, requestJson } from '../lib/api.js';
-import { saveCapturedAccount } from '../lib/tokens.js';
+import { hydrateCredentials, saveCapturedAccount } from '../lib/tokens.js';
 
 const links = [
   { href: '/admin/dashboard', label: '← 控制台' },
@@ -311,6 +311,7 @@ function displayRoleId(account) {
 }
 
 onMounted(async () => {
+  await hydrateCredentials();
   await poll();
   pollTimer = window.setInterval(poll, 2000);
 });
