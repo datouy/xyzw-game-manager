@@ -30,18 +30,18 @@ function emptyTaskSnapshot(task, settings, error = '') {
 /** Map the page settings to the worker's persisted scheduler settings. */
 export function toWorkerSettings(settings = {}) {
   return {
-    hangupEnabled: settings.hangupEnabled !== false,
+    hangupEnabled: settings.hangupEnabled === true,
     hangupIntervalHours: settings.hangupIntervalHours,
-    saltEnabled: settings.saltEnabled !== false,
+    saltEnabled: settings.saltEnabled === true,
     saltCheckIntervalMinutes: settings.saltCheckIntervalMinutes,
     saltMode: settings.saltOnlyRenew === false ? 'restart_and_claim' : 'restart',
-    legacyEnabled: settings.legacyEnabled !== false,
+    legacyEnabled: settings.legacyEnabled === true,
     legacyIntervalHours: settings.legacyIntervalHours,
     activityFreeEnabled: settings.activityFreeEnabled === true,
     activityFreeIntervalHours: settings.activityFreeIntervalHours,
     cautiousMode: settings.cautiousMode === true,
-    notificationsEnabled: settings.notificationsEnabled !== false,
-    dailySummaryEnabled: settings.dailySummaryEnabled !== false,
+    notificationsEnabled: settings.notificationsEnabled === true,
+    dailySummaryEnabled: settings.dailySummaryEnabled === true,
   };
 }
 

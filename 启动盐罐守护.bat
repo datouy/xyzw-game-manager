@@ -7,12 +7,12 @@ if not exist "%NODE%" set "NODE=node"
 
 echo ============================================================
 echo   Salt pot robot restart
-echo   - restarts salt pots every 30 min and resets the timer to 8 hours
+echo   - restarts salt pots every 60 min and resets the timer to 8 hours
 echo   - NEVER claims pots (obtainCnt stays untouched)
 echo   - log: logs\salt-daemon.log
 echo   Close this window to stop.
 echo ============================================================
 echo.
 
-"%NODE%" "%~dp0salt-daemon.mjs" --interval 30
+"%NODE%" "%~dp0salt-daemon.mjs"
 pause

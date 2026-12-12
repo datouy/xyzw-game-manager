@@ -293,7 +293,7 @@ onMounted(() => {
     <section class="card">
       <h2 class="card-heading"><span class="dot"></span>常驻自动（不用点）</h2>
       <div class="hint">
-        已经装了 Windows 计划任务 <code>XYZW-Salt-KeepAlive</code>：<b>每 30 分钟</b>静默重启盐罐，把计时重置为 8 小时，开机也在。<br />
+        已经装了 Windows 计划任务 <code>XYZW-Salt-KeepAlive</code>：<b>每 60 分钟</b>静默重启盐罐，把计时重置为 8 小时，开机也在。<br />
         查看：<code>Get-ScheduledTaskInfo -TaskName 'XYZW-Salt-KeepAlive'</code>　日志：<code>logs\salt-daemon.log</code>
       </div>
     </section>

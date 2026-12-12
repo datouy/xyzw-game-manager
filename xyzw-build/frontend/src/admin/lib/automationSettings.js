@@ -1,20 +1,24 @@
+import { SALT_DEFAULT_INTERVAL_MINUTES } from '../../shared/scheduler-state.js';
+
 export const AUTOMATION_SETTINGS_KEY = 'xyzwAutomationSettingsV1';
+export const AUTOMATION_OPT_IN_REVISION_KEY = 'xyzwAutomationSettingsOptInV1';
+const AUTOMATION_OPT_IN_REVISION = '1';
 export const AUTOMATION_SETTINGS_EVENT = 'xyzw:automation-settings';
 export const NATIVE_AUTOMATION_SETTINGS_KEY = 'automation-settings';
 
 export const DEFAULT_AUTOMATION_SETTINGS = Object.freeze({
-  hangupEnabled: true,
+  hangupEnabled: false,
   hangupIntervalHours: 8,
-  saltEnabled: true,
-  saltCheckIntervalMinutes: 30,
+  saltEnabled: false,
+  saltCheckIntervalMinutes: SALT_DEFAULT_INTERVAL_MINUTES,
   saltOnlyRenew: true,
-  legacyEnabled: true,
+  legacyEnabled: false,
   legacyIntervalHours: 6,
   activityFreeEnabled: false,
   activityFreeIntervalHours: 24,
   cautiousMode: false,
-  notificationsEnabled: true,
-  dailySummaryEnabled: true,
+  notificationsEnabled: false,
+  dailySummaryEnabled: false,
 });
 
 function integer(value, fallback, min, max) {
@@ -24,18 +28,18 @@ function integer(value, fallback, min, max) {
 
 export function normalizeAutomationSettings(value = {}) {
   return {
-    hangupEnabled: value.hangupEnabled !== false,
+    hangupEnabled: value.hangupEnabled === true,
     hangupIntervalHours: integer(value.hangupIntervalHours, 8, 1, 72),
-    saltEnabled: value.saltEnabled !== false,
-    saltCheckIntervalMinutes: integer(value.saltCheckIntervalMinutes, 30, 5, 360),
+    saltEnabled: value.saltEnabled === true,
+    saltCheckIntervalMinutes: integer(value.saltCheckIntervalMinutes, SALT_DEFAULT_INTERVAL_MINUTES, 5, 360),
     saltOnlyRenew: value.saltOnlyRenew !== false,
-    legacyEnabled: value.legacyEnabled !== false,
+    legacyEnabled: value.legacyEnabled === true,
     legacyIntervalHours: integer(value.legacyIntervalHours, 6, 1, 72),
     activityFreeEnabled: value.activityFreeEnabled === true,
     activityFreeIntervalHours: integer(value.activityFreeIntervalHours, 24, 1, 72),
     cautiousMode: value.cautiousMode === true,
-    notificationsEnabled: value.notificationsEnabled !== false,
-    dailySummaryEnabled: value.dailySummaryEnabled !== false,
+    notificationsEnabled: value.notificationsEnabled === true,
+    dailySummaryEnabled: value.dailySummaryEnabled === true,
   };
 }
 
@@ -70,12 +74,30 @@ function writeNativeSettings(value) {
 
 export function loadAutomationSettings() {
   const native = readNativeSettings();
-  if (native) return normalizeAutomationSettings(native);
-  try {
-    return normalizeAutomationSettings(JSON.parse(localStorage.getItem(AUTOMATION_SETTINGS_KEY) || '{}'));
-  } catch {
-    return normalizeAutomationSettings();
+  let loaded;
+  if (native) {
+    loaded = normalizeAutomationSettings(native);
+  } else {
+    try {
+      loaded = normalizeAutomationSettings(JSON.parse(localStorage.getItem(AUTOMATION_SETTINGS_KEY) || '{}'));
+    } catch {
+      loaded = normalizeAutomationSettings();
+    }
   }
+  if (localStorage.getItem(AUTOMATION_OPT_IN_REVISION_KEY) === AUTOMATION_OPT_IN_REVISION) return loaded;
+  const optedIn = {
+    ...loaded,
+    hangupEnabled: false,
+    saltEnabled: false,
+    legacyEnabled: false,
+    activityFreeEnabled: false,
+    notificationsEnabled: false,
+    dailySummaryEnabled: false,
+  };
+  localStorage.setItem(AUTOMATION_OPT_IN_REVISION_KEY, AUTOMATION_OPT_IN_REVISION);
+  localStorage.setItem(AUTOMATION_SETTINGS_KEY, JSON.stringify(optedIn));
+  writeNativeSettings(optedIn);
+  return optedIn;
 }
 
 export function saveAutomationSettings(value) {

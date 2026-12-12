@@ -2,10 +2,11 @@ export const SCHEDULER_STATE_VERSION = 2;
 export const MIN_RETRY_MS = 5 * 60 * 1000;
 export const MAX_RETRY_MS = 6 * 60 * 60 * 1000;
 export const RUNNING_GUARD_MS = 20 * 60 * 1000;
+export const SALT_DEFAULT_INTERVAL_MINUTES = 60;
 
 export const SCHEDULER_TASKS = Object.freeze({
   hangup: { label: '挂机奖励与好友加钟', intervalMs: 8 * 60 * 60 * 1000 },
-  salt: { label: '盐罐策略', intervalMs: 30 * 60 * 1000 },
+  salt: { label: '盐罐策略', intervalMs: SALT_DEFAULT_INTERVAL_MINUTES * 60 * 1000 },
   legacy: { label: '功法探索奖励', intervalMs: 6 * 60 * 60 * 1000 },
   activityFree: { label: '活动免费物品', intervalMs: 24 * 60 * 60 * 1000 },
 });
@@ -17,20 +18,20 @@ function integer(value, fallback, min, max) {
 
 export function normalizeSchedulerSettings(value = {}) {
   return {
-    hangupEnabled: value.hangupEnabled !== false,
+    hangupEnabled: value.hangupEnabled === true,
     hangupIntervalHours: integer(value.hangupIntervalHours, 8, 1, 72),
-    saltEnabled: value.saltEnabled !== false,
-    saltCheckIntervalMinutes: integer(value.saltCheckIntervalMinutes, 30, 5, 360),
+    saltEnabled: value.saltEnabled === true,
+    saltCheckIntervalMinutes: integer(value.saltCheckIntervalMinutes, SALT_DEFAULT_INTERVAL_MINUTES, 5, 360),
     saltMode: ['restart', 'restart_and_claim', 'claim_only', 'observe'].includes(value.saltMode)
       ? value.saltMode
       : 'restart',
-    legacyEnabled: value.legacyEnabled !== false,
+    legacyEnabled: value.legacyEnabled === true,
     legacyIntervalHours: integer(value.legacyIntervalHours, 6, 1, 72),
     activityFreeEnabled: value.activityFreeEnabled === true,
     activityFreeIntervalHours: integer(value.activityFreeIntervalHours, 24, 1, 72),
     cautiousMode: value.cautiousMode === true,
-    notificationsEnabled: value.notificationsEnabled !== false,
-    dailySummaryEnabled: value.dailySummaryEnabled !== false,
+    notificationsEnabled: value.notificationsEnabled === true,
+    dailySummaryEnabled: value.dailySummaryEnabled === true,
   };
 }
 
