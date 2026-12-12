@@ -197,21 +197,8 @@ function mergeAccountRecords(list) {
     });
   }
   const rows = [...merged.values()];
-  const latestBinByUid = new Map();
   for (const item of rows) {
-    const file = existingBinFile(item.binFile);
-    item.binFile = file;
-    const uid = uidFromAccount(item);
-    if (!uid || !file) continue;
-    const previous = latestBinByUid.get(uid);
-    if (!previous || (Date.parse(item.at || '') || 0) > (Date.parse(previous.at || '') || 0)) {
-      latestBinByUid.set(uid, { binFile: file, at: item.at });
-    }
-  }
-  for (const item of rows) {
-    if (item.binFile) continue;
-    const shared = latestBinByUid.get(uidFromAccount(item));
-    if (shared) item.binFile = shared.binFile;
+    item.binFile = existingBinFile(item.binFile);
   }
   return rows.sort((a, b) => (Date.parse(b.at || '') || 0) - (Date.parse(a.at || '') || 0));
 }

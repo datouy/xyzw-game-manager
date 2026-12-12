@@ -2,7 +2,9 @@ import { spawn } from 'node:child_process';
 
 const POWERSHELL_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
-$payload = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$encoded = [Console]::In.ReadToEnd().Trim()
+$json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))
+$payload = $json | ConvertFrom-Json
 Add-Type -AssemblyName System.Windows.Forms
 $icon = New-Object System.Windows.Forms.NotifyIcon
 $icon.Icon = [System.Drawing.SystemIcons]::Information
@@ -29,7 +31,7 @@ export function createNotifier({ enabled = true, platform = process.platform, sp
         child.stderr?.on('data', (chunk) => { stderr += String(chunk); });
         child.on('error', (error) => resolve({ ok: false, error: error.message }));
         child.on('exit', (code) => resolve(code === 0 ? { ok: true } : { ok: false, error: stderr.trim() || `PowerShell exited ${code}` }));
-        child.stdin.end(JSON.stringify({ title, message, timeoutMs }));
+        child.stdin.end(Buffer.from(JSON.stringify({ title, message, timeoutMs }), 'utf8').toString('base64'));
       });
     },
   };

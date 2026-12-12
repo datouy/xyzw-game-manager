@@ -32,23 +32,25 @@ function protect(value) {
   const script = [
     '$ErrorActionPreference="Stop"',
     'Add-Type -AssemblyName System.Security',
-    '$plain=[Console]::In.ReadToEnd()',
-    '$bytes=[Text.Encoding]::UTF8.GetBytes($plain)',
+    '$encoded=[Console]::In.ReadToEnd().Trim()',
+    '$bytes=[Convert]::FromBase64String($encoded)',
     'try { $protected=[Security.Cryptography.ProtectedData]::Protect($bytes,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser); [Console]::Out.Write([Convert]::ToBase64String($protected)) } finally { [Array]::Clear($bytes,0,$bytes.Length) }',
   ].join('; ');
-  return runPowerShell(script, value);
+  // PowerShell 5 reads redirected stdin using the active code page. Passing
+  // raw UTF-8 through that pipe corrupts Chinese names and server labels.
+  return runPowerShell(script, Buffer.from(String(value), 'utf8').toString('base64'));
 }
 
 function unprotect(value) {
   const script = [
     '$ErrorActionPreference="Stop"',
     'Add-Type -AssemblyName System.Security',
-    '$encoded=[Console]::In.ReadToEnd()',
+    '$encoded=[Console]::In.ReadToEnd().Trim()',
     '$protected=[Convert]::FromBase64String($encoded)',
     '$bytes=[Security.Cryptography.ProtectedData]::Unprotect($protected,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)',
-    '[Console]::Out.Write([Text.Encoding]::UTF8.GetString($bytes))',
+    '[Console]::Out.Write([Convert]::ToBase64String($bytes))',
   ].join('; ');
-  return runPowerShell(script, value);
+  return Buffer.from(runPowerShell(script, value), 'base64').toString('utf8');
 }
 
 function readEnvelope() {
@@ -209,7 +211,11 @@ export function removeVaultAccount(key) {
   const current = load();
   const removed = current.accounts.filter((row) => accountKey(row) === String(key));
   current.accounts = current.accounts.filter((row) => accountKey(row) !== String(key));
-  for (const account of removed) if (account.binKey) delete current.bins[String(account.binKey)];
+  const retainedBinKeys = new Set(current.accounts.map((account) => String(account.binKey || '')).filter(Boolean));
+  for (const account of removed) {
+    const binKey = String(account.binKey || '');
+    if (binKey && !retainedBinKeys.has(binKey)) delete current.bins[binKey];
+  }
   save(current);
   return { removed: removed.length };
 }

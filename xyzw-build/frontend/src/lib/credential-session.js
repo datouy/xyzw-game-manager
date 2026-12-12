@@ -82,6 +82,15 @@ function serializeBins(bins) {
   }]));
 }
 
+function pruneUnreferencedBins(accounts, bins) {
+  const activeKeys = new Set(
+    accounts
+      .map((account) => String(account?.binKey || '').trim())
+      .filter(Boolean),
+  );
+  return new Map([...bins.entries()].filter(([key]) => activeKeys.has(String(key))));
+}
+
 export function createCredentialSession({
   storageKind = 'memory-only',
   loadSecure = async () => ({ accounts: [], bins: {} }),
@@ -130,6 +139,7 @@ export function createCredentialSession({
     const stored = await loadSecure();
     const storedAccounts = Array.isArray(stored?.accounts) ? stored.accounts : [];
     const storedBins = binsFromObject(stored?.bins || {});
+    if (storedAccounts.length !== expected.accounts.length || storedBins.size !== expected.bins.size) return false;
     for (const account of expected.accounts) {
       const key = accountKey(account);
       const match = storedAccounts.find((row) => accountKey(row) === key);
@@ -143,25 +153,29 @@ export function createCredentialSession({
   }
 
   async function persistSnapshot(value, { clearLegacyAfter = false } = {}) {
+    const next = {
+      accounts: value.accounts.map((account) => ({ ...account })),
+      bins: pruneUnreferencedBins(value.accounts, value.bins),
+    };
     if (storageKind === 'memory-only') {
       lastWriteError = null;
       updateStatus({ phase: 'degraded', secure: false, error: '当前环境没有安全凭证仓库，账号仅保留在本次运行内存中' });
-      return true;
+      return next;
     }
     try {
-      await saveSecure({ accounts: value.accounts, bins: serializeBins(value.bins), replace: true });
-      if (!(await verifyPersisted(value))) throw new Error('安全凭证仓库回读校验失败');
+      await saveSecure({ accounts: next.accounts, bins: serializeBins(next.bins), replace: true });
+      if (!(await verifyPersisted(next))) throw new Error('安全凭证仓库回读校验失败');
       if (clearLegacyAfter || legacyPending) {
         await clearLegacy();
         legacyPending = false;
       }
       lastWriteError = null;
       updateStatus({ phase: 'ready', secure: true, migrated: true, error: '' });
-      return true;
+      return next;
     } catch (error) {
       lastWriteError = error;
       updateStatus({ phase: 'error', secure: false, error: error.message || String(error) });
-      return false;
+      return null;
     }
   }
 
@@ -169,8 +183,8 @@ export function createCredentialSession({
     const operation = writeChain.then(async () => {
       const persisted = await persistSnapshot(value);
       if (!persisted) return { ...status };
-      accounts = value.accounts;
-      bins = value.bins;
+      accounts = persisted.accounts;
+      bins = persisted.bins;
       onChange(snapshot());
       return { ...status };
     });
@@ -191,13 +205,23 @@ export function createCredentialSession({
       try {
         const secure = await loadSecure();
         const secureAccounts = Array.isArray(secure?.accounts) ? secure.accounts : [];
+        const secureBins = binsFromObject(secure?.bins || {});
         const pending = {
-          accounts: mergeAccounts([...secureAccounts, ...legacyAccounts]),
-          bins: mergeBins(binsFromObject(secure?.bins || {}), legacyBins),
+          accounts: secureAccounts.length ? mergeAccounts(secureAccounts) : mergeAccounts(legacyAccounts),
+          bins: secureAccounts.length ? secureBins : mergeBins(new Map(), legacyBins),
         };
         if (legacyPending) {
-          if (!(await persistSnapshot(pending, { clearLegacyAfter: true }))) {
-            throw new Error(status.error || '旧凭证迁移失败');
+          if (secureAccounts.length) {
+            await clearLegacy();
+            legacyPending = false;
+            updateStatus({ phase: 'ready', secure: true, migrated: true, error: '' });
+          } else {
+            const persisted = await persistSnapshot(pending, { clearLegacyAfter: true });
+            if (!persisted) {
+              throw new Error(status.error || '旧凭证迁移失败');
+            }
+            pending.accounts = persisted.accounts;
+            pending.bins = persisted.bins;
           }
         } else if (storageKind === 'memory-only') {
           updateStatus({ phase: 'degraded', secure: false, error: '当前环境没有安全凭证仓库，账号仅保留在本次运行内存中' });

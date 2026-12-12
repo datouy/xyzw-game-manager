@@ -6,7 +6,7 @@ import {
   releaseAccountLock,
   renewAccountLock,
 } from '../account-lock.mjs';
-import { binToToken, verifyToken } from '../bin-session.mjs';
+import { binToToken, ensureWebSocket, verifyToken } from '../bin-session.mjs';
 import { createCommandPacer } from '../xyzw-build/frontend/src/shared/pacing.js';
 
 const READ_COMMANDS = new Set([
@@ -109,6 +109,7 @@ export function createBackgroundSession({
   }
 
   async function connectAgent() {
+    ensureWebSocket();
     agent = new Agent(normalizeToken(account.token), { onLog: () => {} });
     await agent.connect(connectTimeoutMs);
   }
