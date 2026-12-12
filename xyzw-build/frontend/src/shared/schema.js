@@ -8,9 +8,11 @@ export const RESPONSE_SCHEMAS = Object.freeze({
   legion_getpayloadtask: ['payloadTask.phase', 'payloadTask.progressMap', 'payloadTask.taskMap'],
   bottlehelper_getinfo: ['role.bottleHelpers.bottleHelper', 'role.bottleHelpers.helperStopTime'],
   fight_getlevelbattledata: ['battleData.id', 'battleData.version', 'battleData.leftTeam.power', 'battleData.leftTeam.team', 'battleData.rightTeam.team', 'battleData.options.levelId'],
+  fight_startlevel: ['battleData.version', 'battleData.leftTeam.power', 'battleData.leftTeam.team', 'battleData.rightTeam.team', 'battleData.options.levelId'],
+  fight_startboss: ['battleData.id', 'battleData.mode', 'battleData.version', 'battleData.leftTeam.roleId', 'battleData.leftTeam.team', 'battleData.rightTeam.team'],
   collection_getinfo: ['collection.collectMap', 'collection.heroSeries', 'collection.themeSeries', 'collection.suitSeries'],
   collection_goodslist: ['storeInfo.freeRewardTime', 'storeInfo.storeMap', 'storeInfo.exchangeStoreMap'],
-  store_goodslist: ['refresh', 'goodsList'],
+  store_goodslist: ['goodsList'],
 });
 
 // A response is valid when every path in at least one group is present. This

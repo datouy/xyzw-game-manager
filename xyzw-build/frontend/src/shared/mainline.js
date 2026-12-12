@@ -2,7 +2,7 @@ import { validateResponse } from './schema.js';
 
 export const MAINLINE_CAPABILITIES = Object.freeze({
   read: { command: 'fight_getlevelbattledata', verified: true },
-  submit: { command: null, verified: false, reason: '没有可靠的主线战斗提交协议样本' },
+  submit: { command: null, verified: false, reason: 'fight_startlevel 已确认只生成战斗预览；尚无可靠的主线结算与关卡推进命令样本' },
 });
 
 export const MAINLINE_RESOURCE_FIELDS = Object.freeze({

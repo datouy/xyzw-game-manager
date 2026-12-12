@@ -35,6 +35,16 @@ export class TaskCancelledError extends Error {
   }
 }
 
+export class StudyAnswerNeedsReviewError extends Error {
+  constructor(questions = []) {
+    super(`有 ${questions.length} 道题未匹配题库，已在提交答案前暂停，请先补录答案`);
+    this.name = 'StudyAnswerNeedsReviewError';
+    this.needsAnswerReview = true;
+    this.safetyStop = true;
+    this.questions = questions;
+  }
+}
+
 function taskOptions(value, defaults = {}) {
   if (value && typeof value === 'object' && !Array.isArray(value)) return { ...defaults, ...value };
   return { ...defaults, limit: value ?? defaults.limit };
@@ -47,6 +57,21 @@ function checkpointNow(options) {
 
 function throwIfCancelled(options) {
   if (options?.signal?.aborted) throw new TaskCancelledError();
+}
+
+async function waitForTaskControl(options) {
+  throwIfCancelled(options);
+  if (typeof options?.isPaused !== 'function') return;
+  let reported = false;
+  while (options.isPaused()) {
+    if (!reported) {
+      options.onPaused?.();
+      reported = true;
+    }
+    await sleep(200);
+    throwIfCancelled(options);
+  }
+  if (reported) options.onResumed?.();
 }
 
 async function openTaskCheckpoint(agent, task, options = {}) {
@@ -591,7 +616,7 @@ export async function runTower(agent, role, limitOrOptions = 300) {
   let energy = Number(currentRole?.tower?.energy || 0);
   try {
     while (energy > 0 && climbed < safeLimit) {
-      throwIfCancelled(options);
+      await waitForTaskControl(options);
       const towerId = Number(currentRole?.tower?.id || 0);
       const rewardId = Math.floor(Math.max(0, towerId - 1) / 10) + 1;
       if (towerId > 0 && towerId % 10 === 0 && !currentRole?.tower?.reward?.[rewardId]) {
@@ -833,7 +858,7 @@ export async function runEvotower(agent, limitOrOptions = 100) {
     }
 
     while (energy > 0 && climbed < safeLimit) {
-      throwIfCancelled(options);
+      await waitForTaskControl(options);
       const before = energy;
       const beforeTowerId = Number(snapshot.towerId || 0);
       let fightError = null;
@@ -1035,7 +1060,7 @@ async function fillMonthlyNormalCapture(agent, initial, onProgress, options = {}
   }
 
   while (current < target) {
-    throwIfCancelled(options);
+    await waitForTaskControl(options);
     const batch = Math.min(MONTHLY_CAPTURE_BATCH_SIZE, target - current);
     try {
       // Type 1 is the normal capture pool. Keep this fixed so this task can never use advanced capture.
@@ -1172,7 +1197,7 @@ async function fillMonthlyArena(agent, initial, onProgress, options = {}) {
 
   let stopReason = '';
   while (current < target && battles < MONTHLY_ARENA_MAX_BATTLES && sessionBattles < MONTHLY_ARENA_MAX_BATTLES) {
-    throwIfCancelled(options);
+    await waitForTaskControl(options);
     const now = new Date().getHours();
     if (now < 6 || now >= 22) {
       stopReason = '已到竞技场关闭时间';
@@ -1303,6 +1328,9 @@ export async function runMonthlyActivityFill(agent, role, options = {}) {
         checkpoint: checkpoints.normalCapture,
         now: options.now,
         signal: options.signal,
+        isPaused: options.isPaused,
+        onPaused: options.onPaused,
+        onResumed: options.onResumed,
       });
     } catch (error) {
       if (error?.cancelled) clearTaskCheckpoint(checkpoints.normalCapture);
@@ -1320,6 +1348,9 @@ export async function runMonthlyActivityFill(agent, role, options = {}) {
         checkpoint: checkpoints.arena,
         now: options.now,
         signal: options.signal,
+        isPaused: options.isPaused,
+        onPaused: options.onPaused,
+        onResumed: options.onResumed,
       });
     } catch (error) {
       if (error?.cancelled) clearTaskCheckpoint(checkpoints.arena);
@@ -1360,19 +1391,72 @@ export async function loadDailyBossState(agent, role) {
   }
 }
 
-/** Daily boss remains read-only until both state and write responses are verified. */
+function validateDailyBossBattle(response, expectedRoleId) {
+  const battle = response?.battleData;
+  if (!battle || typeof battle !== 'object') throw new Error('每日咸王开战响应缺少 battleData');
+  const mode = Number(battle.mode);
+  if (mode !== 5) throw new Error(`每日咸王开战响应模式异常：${mode || '未知'}`);
+  const battleRoleId = String(battle.leftTeam?.roleId || '').trim();
+  const expected = String(expectedRoleId || '').trim();
+  if (expected && battleRoleId && expected !== battleRoleId) {
+    throw new Error(`每日咸王开战角色不一致：期望 ${expected}，响应 ${battleRoleId}`);
+  }
+  return { id: String(battle.id || ''), mode, version: Number(battle.version || 0) };
+}
+
 export async function runDailyBoss(agent, role, count = 1) {
   const state = await loadDailyBossState(agent, role);
-  const requested = Math.max(1, Math.floor(Number(count) || 1));
+  const requested = Math.max(1, Math.min(3, Math.floor(Number(count) || 1)));
+  if (!state.bossIdKnown) {
+    return {
+      ok: true,
+      skipped: true,
+      completed: 0,
+      requested,
+      bossId: state.bossId,
+      readOnly: false,
+      state,
+      attempts: [],
+      message: '角色状态没有返回 BOSS ID，未发送挑战命令',
+    };
+  }
+
+  const attempts = [];
+  let latestState = state;
+  let completed = 0;
+  for (let index = 0; index < requested; index += 1) {
+    try {
+      const response = await sendCommand(agent, 'fight_startboss', { bossId: state.bossId }, 15000);
+      const battle = validateDailyBossBattle(response, role?.roleId || role?.id);
+      completed += 1;
+      attempts.push({ ok: true, ...battle });
+      await sleep(350);
+      try {
+        latestState = await loadDailyBossState(agent, role);
+      } catch (error) {
+        if (error?.safetyStop) throw error;
+        attempts[attempts.length - 1].readbackError = error.message;
+      }
+    } catch (error) {
+      if (error?.safetyStop) throw error;
+      attempts.push({ ok: false, message: error.message });
+      break;
+    }
+  }
+
+  const failed = attempts.filter((attempt) => attempt.ok !== true).length;
   return {
-    completed: 0,
+    ok: failed === 0 && completed === requested,
+    skipped: false,
+    completed,
     requested,
     bossId: state.bossId,
-    readOnly: true,
-    state,
-    message: state.bossIdKnown
-      ? `已读取真实 BOSS ${state.bossId}；写入协议未验证，未发送挑战命令${state.error ? `（状态读取失败：${state.error}）` : ''}`
-      : '角色状态没有返回 BOSS ID；未发送挑战命令',
+    readOnly: false,
+    state: latestState,
+    attempts,
+    message: failed
+      ? `BOSS ${state.bossId} 完成 ${completed}/${requested} 次，已停止：${attempts.find((attempt) => attempt.ok !== true)?.message || '开战失败'}`
+      : `BOSS ${state.bossId} 已完成 ${completed}/${requested} 次挑战并回读状态`,
   };
 }
 
@@ -1919,7 +2003,7 @@ export const CHALLENGE_ACTIONS = Object.freeze([
   { key: 'normalTower', label: '普通咸将塔（安全上限 300 次）' },
   { key: 'evoTower', label: '怪异咸将塔（安全上限 100 次）' },
   { key: 'evoTowerKeys', label: '怪异塔免费钥匙、合成与奖励' },
-  { key: 'dailyBoss', label: '每日咸王状态（只读）' },
+  { key: 'dailyBoss', label: '每日咸王考验（每次 1 次）' },
   { key: 'arena', label: '竞技场挑战（场次可设置）' },
   { key: 'battlePass', label: '动态通行证免费奖励领取' },
   { key: 'genieSweep', label: '灯神四阵营免费扫荡' },
@@ -1928,7 +2012,7 @@ export const CHALLENGE_ACTIONS = Object.freeze([
 ]);
 
 export function createDefaultChallengeActions() {
-  const enabled = new Set(['dailyBoss', 'arena', 'battlePass', 'genieSweep', 'genieTickets', 'legionBossFree']);
+  const enabled = new Set(['arena', 'battlePass', 'genieSweep', 'genieTickets', 'legionBossFree']);
   return Object.fromEntries(CHALLENGE_ACTIONS.map((item) => [item.key, enabled.has(item.key)]));
 }
 
@@ -2037,22 +2121,30 @@ export async function runLegionDaily(agent, role) {
 export async function runChallengeActions(agent, role, options = {}) {
   const settings = { ...createDefaultChallengeActions(), ...options };
   const arenaCount = normalizeArenaCount(options.arenaCount);
+  const controlOptions = {
+    signal: options.signal,
+    isPaused: options.isPaused,
+    onPaused: options.onPaused,
+    onResumed: options.onResumed,
+  };
   const items = [];
 
   if (settings.normalTower) {
     try {
-      const climbed = await runTower(agent, role);
+      const climbed = await runTower(agent, role, controlOptions);
       items.push({ key: 'normalTower', label: '咸将塔', ok: true, message: `自动完成 ${climbed} 次（安全上限 300 次）` });
     } catch (error) {
+      if (error?.cancelled) throw error;
       items.push({ key: 'normalTower', label: '咸将塔', ok: false, message: error.message });
     }
   }
 
   if (settings.evoTower) {
     try {
-      const result = await runEvotower(agent);
+      const result = await runEvotower(agent, controlOptions);
       items.push({ key: 'evoTower', label: '怪异咸将塔', ok: result.ok, message: result.message });
     } catch (error) {
+      if (error?.cancelled) throw error;
       items.push({ key: 'evoTower', label: '怪异咸将塔', ok: false, message: error.message });
     }
   }
@@ -2080,13 +2172,13 @@ export async function runChallengeActions(agent, role, options = {}) {
       const result = await runDailyBoss(agent, role, 1);
       items.push({
         key: 'dailyBoss',
-        label: '每日咸王挑战',
-        ok: true,
-        readOnly: true,
+        label: '每日咸王考验',
+        ok: result.ok,
+        readOnly: false,
         message: result.message,
       });
     } catch (error) {
-      items.push({ key: 'dailyBoss', label: '每日咸王挑战', ok: false, message: error.message });
+      items.push({ key: 'dailyBoss', label: '每日咸王考验', ok: false, message: error.message });
     }
   }
 
@@ -2166,6 +2258,124 @@ function normalizeQuestionText(value) {
     .toLowerCase();
 }
 
+export const STUDY_ANSWER_FEEDBACK_KEY = 'xyzwStudyAnswerFeedbackV1';
+export const STUDY_CUSTOM_ANSWERS_KEY = 'xyzwStudyCustomAnswersV1';
+
+function studyStorage(storageOverride) {
+  if (storageOverride) return storageOverride;
+  try { return globalThis.localStorage || null; } catch { return null; }
+}
+
+function studyStorageValue(key, storageOverride) {
+  const storage = studyStorage(storageOverride);
+  if (!storage) return [];
+  try {
+    const value = JSON.parse(storage.getItem(key) || '[]');
+    return Array.isArray(value) ? value : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStudyStorageValue(key, value, storageOverride) {
+  const storage = studyStorage(storageOverride);
+  if (!storage) return false;
+  try {
+    storage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function studyQuestionFingerprint(text) {
+  let hash = 2166136261;
+  for (const char of String(text || '')) {
+    hash ^= char.codePointAt(0) || 0;
+    hash = Math.imul(hash, 16777619);
+  }
+  return `q_${(hash >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function studyOptionsFrom(question) {
+  const raw = question?.options
+    ?? question?.option
+    ?? question?.answers
+    ?? question?.answerList
+    ?? question?.choices
+    ?? [];
+  const rows = Array.isArray(raw)
+    ? raw.map((item) => (typeof item === 'string' ? item : item?.text ?? item?.name ?? item?.title ?? ''))
+    : raw && typeof raw === 'object'
+      ? Object.values(raw).map((item) => (typeof item === 'string' ? item : item?.text ?? item?.name ?? item?.title ?? ''))
+      : [];
+  return rows.map((item) => String(item || '').trim().slice(0, 160)).filter(Boolean).slice(0, 8);
+}
+
+export function loadStudyAnswerFeedback({ storageOverride } = {}) {
+  return studyStorageValue(STUDY_ANSWER_FEEDBACK_KEY, storageOverride)
+    .map((row) => {
+      const question = String(row?.question || '').trim().slice(0, 500);
+      const key = String(row?.key || studyQuestionFingerprint(normalizeQuestionText(question))).trim();
+      if (!question || !key) return null;
+      return {
+        key,
+        questionId: row?.questionId ?? null,
+        question,
+        options: Array.isArray(row?.options) ? row.options.map((item) => String(item || '').slice(0, 160)).filter(Boolean).slice(0, 8) : [],
+        createdAt: Number(row?.createdAt || 0),
+      };
+    })
+    .filter(Boolean)
+    .slice(0, 200);
+}
+
+export function recordUnknownStudyQuestions(questions, { storageOverride } = {}) {
+  const current = loadStudyAnswerFeedback({ storageOverride });
+  const byKey = new Map(current.map((row) => [row.key, row]));
+  for (const question of questions || []) {
+    const text = String(question?.question || '').trim();
+    const normalized = normalizeQuestionText(text);
+    if (!text || !normalized) continue;
+    const key = studyQuestionFingerprint(normalized);
+    byKey.set(key, {
+      key,
+      questionId: question?.id ?? null,
+      question: text.slice(0, 500),
+      options: studyOptionsFrom(question),
+      createdAt: Date.now(),
+    });
+  }
+  const rows = [...byKey.values()].slice(-200);
+  writeStudyStorageValue(STUDY_ANSWER_FEEDBACK_KEY, rows, storageOverride);
+  return rows;
+}
+
+export function completeStudyAnswerFeedback(key, answer, { storageOverride } = {}) {
+  const option = Math.floor(Number(answer));
+  if (!Number.isFinite(option) || option < 1 || option > 8) throw new Error('补录答案必须选择 1–8 之间的选项');
+  const pending = loadStudyAnswerFeedback({ storageOverride });
+  const entry = pending.find((row) => row.key === String(key || ''));
+  if (!entry) throw new Error('待补录题目不存在或已经处理');
+  const custom = studyStorageValue(STUDY_CUSTOM_ANSWERS_KEY, storageOverride)
+    .filter((row) => normalizeQuestionText(row?.name) !== normalizeQuestionText(entry.question));
+  custom.push({ name: entry.question, value: option, updatedAt: Date.now() });
+  writeStudyStorageValue(STUDY_CUSTOM_ANSWERS_KEY, custom.slice(-500), storageOverride);
+  writeStudyStorageValue(
+    STUDY_ANSWER_FEEDBACK_KEY,
+    pending.filter((row) => row.key !== entry.key),
+    storageOverride,
+  );
+  return { entry: { ...entry, answer: option }, pending: loadStudyAnswerFeedback({ storageOverride }) };
+}
+
+export function removeStudyAnswerFeedback(key, { storageOverride } = {}) {
+  const rows = loadStudyAnswerFeedback({ storageOverride });
+  const next = rows.filter((row) => row.key !== String(key || ''));
+  writeStudyStorageValue(STUDY_ANSWER_FEEDBACK_KEY, next, storageOverride);
+  return next;
+}
+
 function questionSimilarity(left, right) {
   const a = Array.from(left || '');
   const b = Array.from(right || '');
@@ -2187,19 +2397,23 @@ function questionSimilarity(left, right) {
   return 1 - row[b.length] / Math.max(a.length, b.length);
 }
 
-function answerForStudyQuestion(question) {
+function answerForStudyQuestion(question, { storageOverride } = {}) {
   const text = normalizeQuestionText(typeof question === 'string' ? question : question?.question);
   if (!text) return null;
-  const exact = ANSWER_BANK.find((entry) => normalizeQuestionText(entry?.name) === text);
+  const customAnswers = studyStorageValue(STUDY_CUSTOM_ANSWERS_KEY, storageOverride)
+    .filter((entry) => Number(entry?.value) > 0 && normalizeQuestionText(entry?.name))
+    .map((entry) => ({ ...entry, value: Number(entry.value) }));
+  const answers = [...customAnswers, ...ANSWER_BANK];
+  const exact = answers.find((entry) => normalizeQuestionText(entry?.name) === text);
   if (exact) return Number(exact.value) > 0 ? Number(exact.value) : null;
-  const fuzzy = ANSWER_BANK.find((entry) => {
+  const fuzzy = answers.find((entry) => {
     const name = normalizeQuestionText(entry?.name);
     return name && (name.includes(text) || text.includes(name));
   });
   if (fuzzy) return Number(fuzzy.value) > 0 ? Number(fuzzy.value) : null;
   let best = null;
   let bestScore = 0;
-  for (const entry of ANSWER_BANK) {
+  for (const entry of answers) {
     const score = questionSimilarity(text, normalizeQuestionText(entry?.name));
     if (score > bestScore) {
       best = entry;
@@ -2231,6 +2445,7 @@ function studyQuestionsFrom(payload) {
         ...source,
         id: source.id ?? source.questionId ?? item?.questionId ?? item?.id,
         question: source.question ?? source.name ?? source.title ?? source.text ?? item?.question,
+        options: studyOptionsFrom(source),
         state: source.state ?? item?.state,
       };
     })
@@ -2257,13 +2472,12 @@ function completedStudyToday(study) {
     && played.getDate() === now.getDate();
 }
 
-export async function runTriviaChallenge(agent, role) {
+export async function runTriviaChallenge(agent, role, options = {}) {
   let currentRole = role;
   // 10/10 和 claimed 可能是往期状态；只有 beginTime 是今天且 10/10 才算今天已完成。
   const needsPlay = !completedStudyToday(currentRole?.study);
   let answered = 0;
   let questionCount = 0;
-  let unknownAnswers = 0;
   let started = false;
   let responseCommand = null;
 
@@ -2281,13 +2495,21 @@ export async function runTriviaChallenge(agent, role) {
       const studyKeys = Object.keys(payload?.body?.role?.study || payload?.body?.study || payload?.body || {}).slice(0, 12);
       throw new Error(`开始答题后没有解析到题目（${responseCommand}，字段：${studyKeys.join(', ') || '空'}）`);
     }
-    for (const question of questions) {
-      let answer = answerForStudyQuestion(question);
-      if (!answer) {
-        answer = 1;
-        unknownAnswers += 1;
-      }
-      await pageTransport(agent).sendNoWait('study_answer', { id: studyId, option: [answer], questionId: [question.id] });
+    const prepared = questions.map((question) => ({
+      question,
+      answer: answerForStudyQuestion(question, { storageOverride: options.storageOverride }),
+    }));
+    const unknown = prepared.filter((row) => !row.answer).map((row) => row.question);
+    if (unknown.length) {
+      recordUnknownStudyQuestions(unknown, { storageOverride: options.storageOverride });
+      throw new StudyAnswerNeedsReviewError(unknown);
+    }
+    for (const row of prepared) {
+      await pageTransport(agent).sendNoWait('study_answer', {
+        id: studyId,
+        option: [row.answer],
+        questionId: [row.question.id],
+      });
       answered += 1;
       await sleep(120);
     }
@@ -2308,13 +2530,12 @@ export async function runTriviaChallenge(agent, role) {
   const finalTaskStates = Object.values(currentRole.study?.taskComplete || {});
   const allRewardsClaimed = finalTaskStates.length > 0 && finalTaskStates.every((value) => value === 'claimed');
   const completed = needsPlay ? dailyCorrect >= 10 : (dailyCorrect >= 10 || allRewardsClaimed);
-  const unknownText = unknownAnswers ? `，${unknownAnswers} 题未匹配题库已按默认答案提交` : '';
   return {
     ok: completed,
     started,
     answered,
     claimed: claimAttempts,
-    unknownAnswers,
+    unknownAnswers: 0,
     correct,
     dailyMaxCorrectNum: dailyCorrect,
     questionCount,
@@ -2323,8 +2544,8 @@ export async function runTriviaChallenge(agent, role) {
     detail: !needsPlay
       ? `今天已经完成 ${dailyCorrect}/10，未重复消耗答题次数`
       : completed
-        ? `收到并提交 ${answered}/${questionCount || answered} 题，今日最高 ${dailyCorrect}/10，已发送 ${claimAttempts} 个奖励领取请求${unknownText}`
-        : `收到并提交 ${answered}/${questionCount || answered} 题，今日最高 ${dailyCorrect}/10${unknownText}`,
+        ? `收到并提交 ${answered}/${questionCount || answered} 题，今日最高 ${dailyCorrect}/10，已发送 ${claimAttempts} 个奖励领取请求`
+        : `收到并提交 ${answered}/${questionCount || answered} 题，今日最高 ${dailyCorrect}/10`,
     role: currentRole,
   };
 }
@@ -2462,75 +2683,172 @@ export const BLACK_MARKET_GOODS = Object.freeze([
   { id: 1, name: '青铜宝箱', basePrice: 400, amount: 2 },
   { id: 2, name: '黄金宝箱', basePrice: 375, amount: 1 },
   { id: 3, name: '铂金宝箱', basePrice: 625, amount: 1 },
-  { id: 6, name: '黄金鱼竿', basePrice: 2500, amount: 10 },
+  { id: 4, name: '进阶石', basePrice: 300, amount: 200 },
+  { id: 5, name: '精铁', basePrice: 250, amount: 300 },
+  { id: 6, name: '普通鱼竿', basePrice: 2500, amount: 10 },
+  { id: 7, name: '商品 #7', basePrice: 0, amount: 1, priceVerified: false },
+  { id: 8, name: '商品 #8', basePrice: 0, amount: 1, priceVerified: false },
+  { id: 9, name: '商品 #9', basePrice: 0, amount: 1, priceVerified: false },
+  { id: 10, name: '商品 #10', basePrice: 0, amount: 1, priceVerified: false },
+  { id: 11, name: '商品 #11', basePrice: 0, amount: 1, priceVerified: false },
   { id: 12, name: '黄金鱼竿', basePrice: 2500, amount: 5 },
+  { id: 13, name: '商品 #13', basePrice: 0, amount: 1, priceVerified: false },
+  { id: 14, name: '商品 #14', basePrice: 0, amount: 1, priceVerified: false },
+  { id: 15, name: '商品 #15', basePrice: 0, amount: 1, priceVerified: false },
+  { id: 16, name: '商品 #16', basePrice: 0, amount: 1, priceVerified: false },
 ]);
+
+const BLACK_MARKET_CATALOG_VERSION = 6;
+const BLACK_MARKET_EXPANDED_CATALOG_VERSION = 5;
+const BLACK_MARKET_PLACEHOLDER_NAME = /^商品\s*#\d+$/;
+
+const BLACK_MARKET_DEFAULT_RULES = Object.freeze({
+  1: { mustBuy: false, maxPrice: 0, discountFold: 0 },
+  2: { mustBuy: false, maxPrice: 0, discountFold: 0 },
+  3: { mustBuy: false, maxPrice: 0, discountFold: 0 },
+  6: { mustBuy: false, maxPrice: 0, discountFold: 0 },
+  12: { mustBuy: true, maxPrice: 0, discountFold: 0 },
+});
+
+function defaultBlackMarketCatalog() {
+  return Object.fromEntries(BLACK_MARKET_GOODS.map((goods) => [goods.id, {
+    id: goods.id,
+    name: goods.name,
+    basePrice: goods.basePrice,
+    amount: goods.amount,
+    priceVerified: goods.priceVerified !== false,
+  }]));
+}
+
+function normalizeBlackMarketGoods(goods = {}) {
+  const id = Math.floor(Number(goods.id));
+  if (!Number.isFinite(id) || id <= 0) return null;
+  return {
+    id,
+    name: String(goods.name || `商品 #${id}`).trim().slice(0, 40),
+    basePrice: Math.max(0, Number(goods.basePrice) || 0),
+    amount: Math.max(1, Math.floor(Number(goods.amount) || 1)),
+    priceVerified: goods.priceVerified === true,
+  };
+}
+
+function isBlackMarketPlaceholderName(name) {
+  return BLACK_MARKET_PLACEHOLDER_NAME.test(String(name || '').trim());
+}
+
+function normalizeBlackMarketRule(rule = {}) {
+  const legacyAlways = rule.enabled !== false && rule.condition === 'always';
+  const maxPrice = Math.max(0, Number(rule.maxPrice) || 0);
+  const legacyPercent = Math.max(0, Math.min(100, Number(rule.discountPercent) || 0));
+  const discountFold = Math.max(0, Math.min(9, Math.round(
+    Number(rule.discountFold) || (legacyPercent > 0 ? legacyPercent / 10 : 0),
+  )));
+  return {
+    mustBuy: rule.mustBuy == null ? legacyAlways : Boolean(rule.mustBuy),
+    maxPrice,
+    discountFold,
+  };
+}
+
+export function blackMarketRuleConfigured(rule = {}) {
+  return Boolean(rule.mustBuy) || Number(rule.maxPrice) > 0 || Number(rule.discountFold) > 0;
+}
 
 export function createDefaultBlackMarketConfig() {
   return {
+    catalogVersion: BLACK_MARKET_CATALOG_VERSION,
     storeId: 1,
     refreshAfterPurchase: true,
     refreshTimes: 1,
-    rules: {
-      1: { enabled: true, condition: 'always', maxPrice: 0, discountPercent: 0 },
-      2: { enabled: true, condition: 'price', maxPrice: 250, discountPercent: 0 },
-      3: { enabled: true, condition: 'always', maxPrice: 0, discountPercent: 0 },
-      6: { enabled: false, condition: 'discount', maxPrice: 0, discountPercent: 70 },
-      12: { enabled: true, condition: 'discount', maxPrice: 0, discountPercent: 70 },
-    },
+    catalog: defaultBlackMarketCatalog(),
+    rules: Object.fromEntries(Object.entries(BLACK_MARKET_DEFAULT_RULES).map(([id, rule]) => [id, { ...rule }])),
   };
 }
 
 export function normalizeBlackMarketConfig(value) {
   const defaults = createDefaultBlackMarketConfig();
   const source = value && typeof value === 'object' ? value : {};
+  const sourceVersion = Math.max(0, Math.floor(Number(source.catalogVersion) || 0));
+  const hasExpandedCatalog = sourceVersion >= BLACK_MARKET_EXPANDED_CATALOG_VERSION;
+  const catalog = { ...defaults.catalog };
+  for (const [rawId, rawGoods] of Object.entries(source.catalog || {})) {
+    const id = Math.floor(Number(rawGoods?.id ?? rawId));
+    if (!hasExpandedCatalog && !defaults.catalog[id] && !Number(source.rules?.[id]?.mustBuy) && !Number(source.rules?.[id]?.maxPrice)) continue;
+    const goods = normalizeBlackMarketGoods({ ...rawGoods, id: rawGoods?.id ?? rawId });
+    if (!goods) continue;
+    const builtIn = defaults.catalog[goods.id];
+    const name = builtIn && isBlackMarketPlaceholderName(goods.name) && !isBlackMarketPlaceholderName(builtIn.name)
+      ? builtIn.name
+      : goods.name;
+    catalog[goods.id] = { ...(catalog[goods.id] || {}), ...goods, name };
+  }
+  for (const rawId of Object.keys(source.rules || {})) {
+    const id = Math.floor(Number(rawId));
+    if (!Number.isFinite(id) || id <= 0 || catalog[id]) continue;
+    if (!hasExpandedCatalog && !defaults.catalog[id]) continue;
+    catalog[id] = normalizeBlackMarketGoods({ id });
+  }
   const rules = {};
-  for (const goods of BLACK_MARKET_GOODS) {
-    const fallback = defaults.rules[goods.id];
-    const rule = source.rules?.[goods.id] || {};
-    rules[goods.id] = {
-      enabled: rule.enabled == null ? fallback.enabled : Boolean(rule.enabled),
-      condition: ['always', 'price', 'discount'].includes(rule.condition) ? rule.condition : fallback.condition,
-      maxPrice: Math.max(0, Number(rule.maxPrice ?? fallback.maxPrice) || 0),
-      discountPercent: Math.max(0, Math.min(100, Number(rule.discountPercent ?? fallback.discountPercent) || 0)),
-    };
+  for (const id of Object.keys(catalog).map(Number)) {
+    const fallback = defaults.rules[id] || { mustBuy: false, maxPrice: 0, discountFold: 0 };
+    const useResetRule = !hasExpandedCatalog;
+    const rawRule = useResetRule ? {} : (source.rules?.[id] || source.rules?.[String(id)] || {});
+    const hasSourceRule = !useResetRule && Object.keys(rawRule).length > 0;
+    const migrated = hasSourceRule
+      ? normalizeBlackMarketRule({
+        ...rawRule,
+        maxPrice: rawRule.maxPrice ?? fallback.maxPrice,
+        discountFold: rawRule.discountFold ?? fallback.discountFold,
+      })
+      : { ...fallback };
+    rules[id] = migrated;
   }
   return {
+    catalogVersion: BLACK_MARKET_CATALOG_VERSION,
     storeId: 1,
     refreshAfterPurchase: source.refreshAfterPurchase == null ? defaults.refreshAfterPurchase : Boolean(source.refreshAfterPurchase),
     refreshTimes: Math.max(0, Math.min(1, Math.floor(Number(source.refreshTimes ?? defaults.refreshTimes) || 0))),
+    catalog,
     rules,
   };
 }
 
 export function blackMarketOfferPrice(goods, offer) {
+  const basePrice = Number(goods?.basePrice);
+  if (!Number.isFinite(basePrice) || basePrice <= 0) return null;
   const discount = Number(offer?.discount);
   const rate = discount > 0 ? discount : 1;
-  return Math.max(0, Math.round(Number(goods.basePrice) * rate));
+  return Math.max(0, Math.round(basePrice * rate));
 }
 
 export function evaluateBlackMarketRule(goods, offer, rule) {
-  if (!rule?.enabled || !offer) return false;
+  if (!blackMarketRuleConfigured(rule) || !offer) return false;
   if (Number(offer.buy_quantity || offer.buyQuantity || 0) > 0) return false;
-  const discountPercent = (Number(offer.discount) > 0 ? Number(offer.discount) : 1) * 100;
+  if (rule.mustBuy) return true;
+  const discountFold = Math.max(1, Math.min(9, Math.round((Number(offer.discount) > 0 ? Number(offer.discount) : 1) * 10)));
   const price = blackMarketOfferPrice(goods, offer);
-  if (rule.condition === 'price') return price < Number(rule.maxPrice || 0);
-  if (rule.condition === 'discount') return discountPercent <= Number(rule.discountPercent || 0) + 0.0001;
-  return true;
+  const discountMatch = Number(rule.discountFold) > 0
+    && discountFold <= Number(rule.discountFold);
+  const priceMatch = Number(rule.maxPrice) > 0
+    && Number.isFinite(price)
+    && price <= Number(rule.maxPrice);
+  return discountMatch || priceMatch;
 }
 
 export function describeBlackMarketRule(rule) {
-  if (!rule?.enabled) return '不购买';
-  if (rule.condition === 'price') return `价格 < ${Number(rule.maxPrice || 0)}`;
-  if (rule.condition === 'discount') return `折扣不高于 ${Number(rule.discountPercent || 0)}%`;
-  return '每次购买';
+  const parts = [];
+  if (rule?.mustBuy) parts.push('必买');
+  if (Number(rule?.discountFold) > 0) parts.push(`≤${Number(rule.discountFold)}折`);
+  if (Number(rule?.maxPrice) > 0) parts.push(`≤${Number(rule.maxPrice)}`);
+  return parts.length ? parts.join(' / ') : '不购买';
 }
 
-function mapBlackMarketOffers(raw = {}) {
-  return BLACK_MARKET_GOODS
-    .map((goods) => {
-      const offer = raw[goods.id] || raw[String(goods.id)];
-      if (!offer) return null;
+function mapBlackMarketOffers(raw = {}, catalog = defaultBlackMarketCatalog()) {
+  return Object.entries(raw || {})
+    .map(([rawId, offer]) => {
+      const id = Math.floor(Number(rawId));
+      if (!Number.isFinite(id) || id <= 0 || !offer || typeof offer !== 'object') return null;
+      const goods = normalizeBlackMarketGoods(catalog[id] || { id });
       return {
         ...goods,
         discount: Number(offer.discount) > 0 ? Number(offer.discount) : 1,
@@ -2542,14 +2860,14 @@ function mapBlackMarketOffers(raw = {}) {
     .filter(Boolean);
 }
 
-export async function loadBlackMarketOffers(agent, storeId = 1) {
+export async function loadBlackMarketOffers(agent, storeId = 1, catalog = defaultBlackMarketCatalog()) {
   const body = await sendCommand(agent, 'store_goodslist', { storeId }, 15000);
-  return mapBlackMarketOffers(body.goodsList || {});
+  return mapBlackMarketOffers(body.goodsList || {}, catalog);
 }
 
 function buildBlackMarketPlan(offers, config) {
   const normalized = normalizeBlackMarketConfig(config);
-  return BLACK_MARKET_GOODS.map((goods) => {
+  return Object.values(normalized.catalog).map((goods) => {
     const offer = offers.find((item) => item.id === goods.id) || null;
     const rule = normalized.rules[goods.id];
     const purchased = Number(offer?.buyQuantity || 0) > 0;
@@ -2565,7 +2883,7 @@ function buildBlackMarketPlan(offers, config) {
 
 export async function runBlackMarketPlan(agent, config) {
   const settings = normalizeBlackMarketConfig(config);
-  let offers = await loadBlackMarketOffers(agent, settings.storeId);
+  let offers = await loadBlackMarketOffers(agent, settings.storeId, settings.catalog);
   const purchased = [];
   const failures = [];
   const warnings = [];
@@ -2592,8 +2910,8 @@ export async function runBlackMarketPlan(agent, config) {
     try {
       const response = await sendCommand(agent, 'store_refresh', { storeId: settings.storeId }, 5000);
       refreshed += 1;
-      if (response.goodsList) offers = mapBlackMarketOffers(response.goodsList);
-      else offers = await loadBlackMarketOffers(agent, settings.storeId);
+      if (response.goodsList) offers = mapBlackMarketOffers(response.goodsList, settings.catalog);
+      else offers = await loadBlackMarketOffers(agent, settings.storeId, settings.catalog);
       await sleep(300);
     } catch (error) {
       const unavailable = /请求超时/.test(error.message) ? '免费刷新不可用，可能今天已经使用过' : error.message;
@@ -2603,7 +2921,7 @@ export async function runBlackMarketPlan(agent, config) {
   }
 
   try {
-    offers = await loadBlackMarketOffers(agent, settings.storeId);
+    offers = await loadBlackMarketOffers(agent, settings.storeId, settings.catalog);
   } catch {
     // 购买与刷新已经完成时，列表刷新失败不影响本次结果。
   }
@@ -2848,6 +3166,7 @@ export async function runBenefitClaims(agent, role, options = {}) {
       items.push({ key: 'studyChallenge', label: '咸鱼大冲关', ok: study.ok, message: study.detail });
       if (study.role) role = study.role;
     } catch (error) {
+      if (error?.safetyStop) throw error;
       items.push({ key: 'studyChallenge', label: '咸鱼大冲关', ok: false, message: error.message });
     }
   }

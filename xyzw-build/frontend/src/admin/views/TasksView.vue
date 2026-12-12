@@ -17,6 +17,11 @@ import {
   subscribeHangupSchedule,
 } from '../lib/hangupScheduler.js';
 import {
+  checkActivityFreeSchedule,
+  getActivityFreeScheduleSnapshot,
+  subscribeActivityFreeSchedule,
+} from '../lib/activityFreeScheduler.js';
+import {
   checkLegacySchedule,
   getLegacyScheduleSnapshot,
   subscribeLegacySchedule,
@@ -29,18 +34,22 @@ import {
 import {
   DAILY_TASKS,
   BLACK_MARKET_GOODS,
+  blackMarketRuleConfigured,
   BENEFIT_CLAIM_OPTIONS,
   CHALLENGE_ACTIONS,
   MONTHLY_ACTIVITY_OPTIONS,
   createDefaultBlackMarketConfig,
+  completeStudyAnswerFeedback,
   describeBlackMarketRule,
   evaluateBlackMarketRule,
   loadBlackMarketOffers,
   loadLegionPearlState,
   loadMonthlyActivity,
+  loadStudyAnswerFeedback,
   loadWeeklyActivitySnapshot,
   normalizeBlackMarketConfig,
   normalizeArenaCount,
+  removeStudyAnswerFeedback,
   runBlackMarketPlan,
   runBenefitClaims,
   runChallengeActions,
@@ -70,7 +79,7 @@ const TASK_GROUP_DEFS = [
 ];
 const TASK_TYPES = [
   { key: 'task-rewards', label: '任务与活跃奖励', description: '领取单项任务、日活跃与周活跃奖励。', group: 'daily', kind: 'benefit', actions: ['taskRewards'], cost: '免费', defaultSelected: true },
-  { key: 'daily-boss', label: '每日咸王状态（只读）', description: '读取角色真实 BOSS ID 和状态；写入协议未验证，不会发送挑战命令。', group: 'daily', kind: 'challenge', actions: ['dailyBoss'], cost: '只读', defaultSelected: true },
+  { key: 'daily-boss', label: '每日咸王考验', description: '读取真实 BOSS ID 后自动挑战 1 次，完成即结算奖励并回读伤害状态；需要你主动勾选。', group: 'daily', kind: 'challenge', actions: ['dailyBoss'], cost: '每次 1 次挑战', defaultSelected: false },
   { key: 'sign-in', label: '福利活动签到', description: '领取福利活动的每日签到奖励。', group: 'daily', kind: 'benefit', actions: ['signIn'], cost: '免费', defaultSelected: true },
   { key: 'daily-special', label: '每日特惠免费礼包', description: '领取每日特惠页面中的免费礼包。', group: 'daily', kind: 'benefit', actions: ['dailySpecial'], cost: '免费', defaultSelected: true },
   { key: 'privilege-card', label: '尊享特权福利卡', description: '领取尊享特权福利卡的每日奖励。', group: 'daily', kind: 'benefit', actions: ['privilegeCard'], cost: '免费', defaultSelected: true },
@@ -92,10 +101,12 @@ const TASK_TYPES = [
   { key: 'normal-tower', label: '普通咸将塔', description: '独立连续爬塔，失败但仍有体力时继续，连续成功最多 300 次。', group: 'normal-tower', kind: 'challenge', actions: ['normalTower'], cost: '消耗体力' },
   { key: 'evo-tower', label: '怪异咸将塔', description: '独立连续爬塔，失败但仍有体力时继续，连续成功最多 100 次。', group: 'evo-tower', kind: 'challenge', actions: ['evoTower'], cost: '消耗体力' },
   { key: 'evo-tower-keys', label: '钥匙、合成与奖励', description: '领取每 3 小时 1 把的免费钥匙和已完成俱乐部任务钥匙，使用后自动或手动合成并领取合成奖励；不购买付费钥匙。', group: 'evo-tower', kind: 'challenge', actions: ['evoTowerKeys'], cost: '仅免费钥匙' },
-  { key: 'blackmarket', label: '黑市按规则购买', description: '按下方价格或折扣规则购买，会消耗金币或金砖。', group: 'shop', kind: 'blackmarket', cost: '消耗金币/金砖' },
+  { key: 'blackmarket', label: '黑市价格购买表', description: '必买、折扣上限和价格上限可独立设置，任一满足就购买。', group: 'shop', kind: 'blackmarket', cost: '消耗金币/金砖' },
   { key: 'monthly-arena', label: '挑战补齐（咸神争霸）', description: '逐场挑战并累计积分，直到本月 240 分；默认不勾选。', group: 'monthly', kind: 'monthly', action: 'arena', target: 240, unit: '积分', cost: '消耗挑战次数' },
   { key: 'monthly-capture', label: '月度补齐（普通捕获）', description: '只调用普通捕获，逐批补齐到 320 次；默认不勾选。', group: 'monthly', kind: 'monthly', action: 'normalCapture', target: 320, unit: '次', cost: '消耗普通捕获次数' },
 ];
+const BACKGROUND_AUTOMATIC_TASKS = new Set(['battle-pass', 'weekly-free-goods']);
+const READ_ONLY_TASKS = new Set(['legion-pearl']);
 const allowedTasks = TASK_TYPES.map((item) => item.key);
 const DEFAULT_TASK_TYPES = TASK_TYPES.filter((item) => item.defaultSelected).map((item) => item.key);
 const TASK_BY_KEY = new Map(TASK_TYPES.map((item) => [item.key, item]));
@@ -110,7 +121,7 @@ const TASK_SELECTION_STORAGE_KEY = 'xyzwTaskSelectionV1';
 const SELECTED_ACCOUNTS_STORAGE_KEY = 'xyzwTaskSelectedAccountsV1';
 const ARENA_COUNT_STORAGE_KEY = 'xyzwArenaCountV1';
 const STANDARD_PLAN_REVISION_KEY = 'xyzwTaskStandardRevision';
-const STANDARD_PLAN_REVISION = 'daily-weekly-tower-monthly-v3';
+const STANDARD_PLAN_REVISION = 'daily-weekly-tower-monthly-v4';
 const STANDARD_PLAN_ID = '';
 const MAX_CONNECTION_SESSIONS = 24;
 const requestedTask = String(route.query.task || '').replaceAll('_', '-');
@@ -186,7 +197,8 @@ const automationSettings = reactive(loadAutomationSettings());
 const hangupSchedule = ref(getHangupScheduleSnapshot());
 const saltSchedule = ref(getSaltScheduleSnapshot());
 const legacySchedule = ref(getLegacyScheduleSnapshot());
-const automationChecking = reactive({ hangup: false, salt: false, legacy: false });
+const activityFreeSchedule = ref(getActivityFreeScheduleSnapshot());
+const automationChecking = reactive({ hangup: false, salt: false, legacy: false, activityFree: false });
 const androidBackground = isAndroidBackgroundAvailable();
 const backgroundService = ref(backgroundScheduler.service);
 const pendingBackgroundCommands = ref([]);
@@ -196,9 +208,16 @@ const connectionRefreshing = ref(false);
 const tokenRegeneratingAll = ref(false);
 const tokenRegeneratingAccount = ref('');
 const importHref = pageHref('/bin-login.html');
+const taskPaused = ref(false);
+const taskStopRequested = ref(false);
+const studyAnswerFeedback = ref([]);
+const studyFeedbackAnswers = reactive({});
+const studyFeedbackMessage = ref('');
+let taskRunControl = null;
 let unsubscribeHangupSchedule = null;
 let unsubscribeSaltSchedule = null;
 let unsubscribeLegacySchedule = null;
+let unsubscribeActivityFreeSchedule = null;
 let unsubscribeBackgroundService = null;
 let unsubscribeBackgroundCommands = null;
 let unsubscribeBackgroundResults = null;
@@ -286,6 +305,11 @@ const canRun = computed(() => {
   return true;
 });
 
+const canPauseLongTask = computed(() => (
+  running.value
+  && selectedTaskTypes.value.some((key) => ['normal-tower', 'evo-tower', 'monthly-arena', 'monthly-capture'].includes(key))
+));
+
 const blockingReasons = computed(() => {
   const reasons = [];
   if (!selected.value.length) reasons.push('请选择至少一个角色');
@@ -328,6 +352,16 @@ const automationGroups = computed(() => [
     enabled: automationSettings.legacyEnabled,
     schedule: legacySchedule.value,
     description: `每 ${automationSettings.legacyIntervalHours} 小时领取一次；奖励领取后自动重新开始下一轮功法探索。`,
+  },
+  {
+    kind: 'activityFree',
+    title: '免费活动物品与通行证',
+    shortLabel: '免费活动物品',
+    actionLabel: '立即领取免费活动',
+    runningLabel: '领取中…',
+    enabled: automationSettings.activityFreeEnabled,
+    schedule: activityFreeSchedule.value,
+    description: `每 ${automationSettings.activityFreeIntervalHours} 小时只领取价格严格为 0 的活动物品和免费通行证奖励；未知价格不执行。`,
   },
 ]);
 
@@ -392,8 +426,25 @@ function clearTaskSelection() {
 }
 
 const enabledBlackMarketRuleCount = computed(() => {
-  return BLACK_MARKET_GOODS.filter((goods) => blackMarketConfig.rules[goods.id]?.enabled).length;
+  return Object.keys(blackMarketConfig.rules).filter((id) => blackMarketRuleConfigured(blackMarketConfig.rules[id])).length;
 });
+
+const blackMarketGoods = computed(() => {
+  const goodsById = new Map();
+  for (const goods of BLACK_MARKET_GOODS) goodsById.set(goods.id, goods);
+  for (const goods of Object.values(blackMarketConfig.catalog || {})) goodsById.set(Number(goods.id), goods);
+  for (const snapshot of Object.values(blackMarketSnapshots)) {
+    for (const offer of snapshot?.offers || []) {
+      if (!goodsById.has(Number(offer.id))) goodsById.set(Number(offer.id), offer);
+    }
+  }
+  return [...goodsById.values()].sort((left, right) => Number(left.id) - Number(right.id));
+});
+
+const blackMarketConfiguredCount = computed(() => enabledBlackMarketRuleCount.value);
+const blackMarketMustBuyCount = computed(() => Object.values(blackMarketConfig.rules || {}).filter((rule) => rule?.mustBuy).length);
+const blackMarketDiscountCount = computed(() => Object.values(blackMarketConfig.rules || {}).filter((rule) => Number(rule?.discountFold) > 0).length);
+const blackMarketPriceCount = computed(() => Object.values(blackMarketConfig.rules || {}).filter((rule) => Number(rule?.maxPrice) > 0).length);
 
 function loadBlackMarketConfig() {
   try {
@@ -781,6 +832,7 @@ function setAutomationEnabled(kind, enabled) {
     hangup: 'hangupEnabled',
     salt: 'saltEnabled',
     legacy: 'legacyEnabled',
+    activityFree: 'activityFreeEnabled',
   }[kind];
   if (!settingKey) return;
   automationSettings[settingKey] = enabled;
@@ -830,6 +882,7 @@ async function checkAutomation(kind) {
     if (kind === 'hangup') result = await checkHangupSchedule({ force: true });
     if (kind === 'salt') result = await checkSaltSchedule({ force: true });
     if (kind === 'legacy') result = await checkLegacySchedule({ force: true });
+    if (kind === 'activityFree') result = await checkActivityFreeSchedule({ force: true });
     const label = automationGroups.value.find((group) => group.kind === kind)?.shortLabel || kind;
     log('info', result?.accepted
       ? `${label}已提交后台执行，等待后台处理结果`
@@ -849,6 +902,7 @@ async function checkAllAutomation() {
 
 onMounted(() => {
   refreshAccounts();
+  refreshStudyAnswerFeedback();
   unsubscribeHangupSchedule = subscribeHangupSchedule((value) => {
     hangupSchedule.value = value;
   });
@@ -857,6 +911,9 @@ onMounted(() => {
   });
   unsubscribeLegacySchedule = subscribeLegacySchedule((value) => {
     legacySchedule.value = value;
+  });
+  unsubscribeActivityFreeSchedule = subscribeActivityFreeSchedule((value) => {
+    activityFreeSchedule.value = value;
   });
   unsubscribeBackgroundService = backgroundScheduler.subscribeService((value) => {
     backgroundService.value = value;
@@ -886,6 +943,7 @@ onUnmounted(() => {
   unsubscribeHangupSchedule?.();
   unsubscribeSaltSchedule?.();
   unsubscribeLegacySchedule?.();
+  unsubscribeActivityFreeSchedule?.();
   unsubscribeBackgroundService?.();
   unsubscribeBackgroundCommands?.();
   unsubscribeBackgroundResults?.();
@@ -933,6 +991,46 @@ function taskCostClass(definition) {
   return 'warn';
 }
 
+function taskExecutionLabel(definition) {
+  if (READ_ONLY_TASKS.has(definition.key)) return '仅手动 · 只读';
+  if (BACKGROUND_AUTOMATIC_TASKS.has(definition.key)) return '后台可自动';
+  return '仅手动';
+}
+
+function taskExecutionClass(definition) {
+  if (READ_ONLY_TASKS.has(definition.key)) return 'warn';
+  return BACKGROUND_AUTOMATIC_TASKS.has(definition.key) ? 'ok' : '';
+}
+
+function refreshStudyAnswerFeedback() {
+  studyAnswerFeedback.value = loadStudyAnswerFeedback();
+  for (const entry of studyAnswerFeedback.value) {
+    if (studyFeedbackAnswers[entry.key] == null) studyFeedbackAnswers[entry.key] = '';
+  }
+}
+
+function setStudyFeedbackOption(entry, option) {
+  studyFeedbackAnswers[entry.key] = option;
+  studyFeedbackMessage.value = '';
+}
+
+function submitStudyFeedback(entry) {
+  try {
+    completeStudyAnswerFeedback(entry.key, studyFeedbackAnswers[entry.key]);
+    studyFeedbackMessage.value = '答案已补录；下一轮答题会优先使用本地补充答案。';
+    delete studyFeedbackAnswers[entry.key];
+    refreshStudyAnswerFeedback();
+  } catch (error) {
+    studyFeedbackMessage.value = error.message;
+  }
+}
+
+function ignoreStudyFeedback(entry) {
+  removeStudyAnswerFeedback(entry.key);
+  delete studyFeedbackAnswers[entry.key];
+  refreshStudyAnswerFeedback();
+}
+
 function taskGroupIcon(group) {
   return {
     daily: '日',
@@ -957,12 +1055,18 @@ function blackMarketOfferSummary(goods) {
     .map((account) => blackMarketOffer(account, goods.id))
     .filter(Boolean);
   if (!offers.length) return '执行时读取';
-  const prices = offers.map((offer) => offer.price);
+  const prices = offers.map((offer) => offer.price).filter((price) => Number.isFinite(price));
   const discounts = offers.map((offer) => offer.discountPercent);
-  if (offers.every((offer) => offer.price === prices[0] && offer.discountPercent === discounts[0])) {
-    return `${prices[0]}（${discounts[0]}%）${offers[0].buyQuantity ? ` · 已买 ${offers[0].buyQuantity}` : ''}`;
+  if (prices.length && offers.every((offer) => offer.price === prices[0] && offer.discountPercent === discounts[0])) {
+    return `${prices[0]}（${blackMarketDiscountLabel(discounts[0])}）${offers[0].buyQuantity ? ` · 已买 ${offers[0].buyQuantity}` : ''}`;
   }
-  return `价格 ${Math.min(...prices)}–${Math.max(...prices)} · 按角色判断`;
+  if (prices.length) return `价格 ${Math.min(...prices)}–${Math.max(...prices)} · 按角色判断`;
+  return `折扣 ${blackMarketDiscountLabel(Math.min(...discounts))}–${blackMarketDiscountLabel(Math.max(...discounts))} · 原价待设置`;
+}
+
+function blackMarketDiscountLabel(percent) {
+  const fold = Math.max(1, Math.min(9, Math.round(Number(percent) / 10)));
+  return `${fold}折`;
 }
 
 function blackMarketDecision(goods) {
@@ -979,6 +1083,24 @@ function blackMarketDecision(goods) {
   return '部分角色购买';
 }
 
+function mergeBlackMarketCatalog(offers = []) {
+  let changed = false;
+  const catalog = { ...(blackMarketConfig.catalog || {}) };
+  for (const offer of offers) {
+    if (!catalog[offer.id]) {
+      catalog[offer.id] = {
+        id: offer.id,
+        name: offer.name || `商品 #${offer.id}`,
+        basePrice: Number(offer.basePrice) || 0,
+        amount: Number(offer.amount) || 1,
+        priceVerified: false,
+      };
+      changed = true;
+    }
+  }
+  if (changed) Object.assign(blackMarketConfig, normalizeBlackMarketConfig({ ...blackMarketConfig, catalog }));
+}
+
 async function loadBlackMarketProgress() {
   if (blackMarketLoading.value || running.value) return;
   if (!selectedAccounts.value.length) {
@@ -991,9 +1113,10 @@ async function loadBlackMarketProgress() {
     for (const account of selectedAccounts.value) {
       try {
         const snapshot = await withRole(account, async (agent) => ({
-          offers: await loadBlackMarketOffers(agent, blackMarketConfig.storeId),
+          offers: await loadBlackMarketOffers(agent, blackMarketConfig.storeId, blackMarketConfig.catalog),
           loadedAt: new Date().toISOString(),
         }));
+        mergeBlackMarketCatalog(snapshot.offers);
         blackMarketSnapshots[accountKey(account)] = snapshot;
         loaded += 1;
       } catch (error) {
@@ -1007,10 +1130,7 @@ async function loadBlackMarketProgress() {
 }
 
 function resetBlackMarketConfig() {
-  const defaults = createDefaultBlackMarketConfig();
-  blackMarketConfig.refreshAfterPurchase = defaults.refreshAfterPurchase;
-  blackMarketConfig.refreshTimes = defaults.refreshTimes;
-  for (const goods of BLACK_MARKET_GOODS) Object.assign(blackMarketConfig.rules[goods.id], defaults.rules[goods.id]);
+  Object.assign(blackMarketConfig, cloneJson(createDefaultBlackMarketConfig()));
 }
 
 function monthlySnapshot(account) {
@@ -1185,6 +1305,10 @@ async function executeChallengeAction(account, agent, role, task) {
   const report = await runChallengeActions(agent, role, {
     ...singleActionOptions(CHALLENGE_ACTIONS, task.actions),
     arenaCount: arenaCount.value,
+    signal: taskRunControl?.signal,
+    isPaused: taskRunControl?.isPaused,
+    onPaused: taskRunControl?.onPaused,
+    onResumed: taskRunControl?.onResumed,
   });
   for (const item of report.items.filter((entry) => !entry.ok)) {
     log('warn', `${account.name} · ${item.label}：${item.message}`);
@@ -1196,6 +1320,10 @@ async function executeMonthlyAction(account, agent, role, task) {
   const key = accountKey(account);
   const report = await runMonthlyActivityFill(agent, role, {
     ...singleActionOptions(MONTHLY_ACTIVITY_OPTIONS, [task.action]),
+    signal: taskRunControl?.signal,
+    isPaused: taskRunControl?.isPaused,
+    onPaused: taskRunControl?.onPaused,
+    onResumed: taskRunControl?.onResumed,
     onProgress: ({ key: activityKey, current, target, battles, performed }) => {
       monthlySnapshots[key] = {
         ...(monthlySnapshots[key] || {}),
@@ -1314,6 +1442,10 @@ function taskOutcome(completed, failed, total) {
 }
 
 async function execute(account) {
+  if (taskRunControl?.signal.aborted) {
+    await updateResult(account, { status: '已停止', detail: '用户在开始前停止了任务' });
+    return;
+  }
   const tasks = TASK_TYPES.filter((item) => selectedTaskTypes.value.includes(item.key));
   await updateResult(account, { status: '执行中', detail: `准备执行 ${tasks.length} 项任务` });
   const completed = [];
@@ -1330,6 +1462,9 @@ async function execute(account) {
         let role = initialRole;
 
         while (startIndex < tasks.length) {
+          if (taskRunControl?.signal.aborted) {
+            return { status: '已停止', detail: '已按用户请求停止，不会继续发送后续命令' };
+          }
           const index = startIndex;
           const definition = tasks[index];
           await updateResult(account, {
@@ -1342,6 +1477,11 @@ async function execute(account) {
           try {
             result = await executeTask(definition.key, account, agent, role);
           } catch (error) {
+            if (error?.cancelled) {
+              await updateResult(account, { status: '已停止', detail: '已按用户请求停止，不会继续发送后续命令' });
+              log('warn', `${account.name} · 任务已停止`);
+              return;
+            }
             if (error?.safetyStop) throw error;
             if (isConnectionFailure(error, agent)) {
               if (definition.kind === 'monthly') {
@@ -1402,6 +1542,12 @@ async function execute(account) {
       await updateResult(account, outcome);
       return;
     } catch (error) {
+      if (error?.cancelled) {
+        await updateResult(account, { status: '已停止', detail: '已按用户请求停止，不会继续发送后续命令' });
+        log('warn', `${account.name} · 任务已停止`);
+        return;
+      }
+      if (error?.needsAnswerReview) refreshStudyAnswerFeedback();
       if (error?.safetyStop) {
         await updateResult(account, { status: '失败', detail: error.message });
         log('err', `${account.name}：${error.message}`);
@@ -1442,6 +1588,41 @@ async function execute(account) {
   await updateResult(account, taskOutcome(completed, failed, tasks.length));
 }
 
+function createTaskRunControl() {
+  const controller = new AbortController();
+  return {
+    signal: controller.signal,
+    isPaused: () => taskPaused.value,
+    onPaused: () => log('info', '长任务已暂停，正在等待继续'),
+    onResumed: () => log('info', '长任务已继续'),
+    stop: () => controller.abort(),
+  };
+}
+
+function pauseLongTask() {
+  if (!running.value || taskPaused.value) return;
+  if (!canPauseLongTask.value) {
+    log('warn', '当前没有可暂停的爬塔或月度长任务；如需立即结束，请使用停止');
+    return;
+  }
+  taskPaused.value = true;
+  log('info', '已请求暂停：当前游戏命令和回读结束后暂停');
+}
+
+function resumeLongTask() {
+  if (!running.value || !taskPaused.value) return;
+  taskPaused.value = false;
+  log('info', '已请求继续执行');
+}
+
+function stopRunningTasks() {
+  if (!running.value || taskStopRequested.value) return;
+  taskStopRequested.value = true;
+  taskPaused.value = false;
+  taskRunControl?.stop();
+  log('warn', '已请求停止：当前游戏命令和回读结束后不再继续');
+}
+
 async function runWechatPools(items, worker) {
   const groups = groupAccountsByWechat(items);
   await Promise.all(groups.map(async (group) => {
@@ -1472,6 +1653,9 @@ async function run() {
   }
   const targets = selectedAccounts.value;
   running.value = true;
+  taskPaused.value = false;
+  taskStopRequested.value = false;
+  taskRunControl = createTaskRunControl();
   try {
     const groups = groupAccountsByWechat(targets);
     const unknownCount = targets.filter((account) => !uidFromAccount(account)).length;
@@ -1489,6 +1673,8 @@ async function run() {
     });
   } finally {
     running.value = false;
+    taskPaused.value = false;
+    taskRunControl = null;
   }
 }
 </script>
@@ -1625,7 +1811,7 @@ async function run() {
                 >
                   <input v-model="selectedTaskTypes" type="checkbox" :value="definition.key" :disabled="running" />
                   <span>
-                    <strong>{{ definition.label }}</strong>
+                    <strong>{{ definition.label }} <span class="pill" :class="taskExecutionClass(definition)">{{ taskExecutionLabel(definition) }}</span></strong>
                     <small>{{ definition.description }}</small>
                   </span>
                   <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
@@ -1805,7 +1991,7 @@ async function run() {
                 <label v-for="definition in MOBILE_CLUB_TASKS" :key="definition.key" class="mobile-check-row" :class="{ selected: isTaskSelected(definition.key) }">
                   <input v-model="selectedTaskTypes" type="checkbox" :value="definition.key" :disabled="running" />
                   <span>
-                    <strong>{{ definition.label }}</strong>
+                    <strong>{{ definition.label }} <span class="pill" :class="taskExecutionClass(definition)">{{ taskExecutionLabel(definition) }}</span></strong>
                     <small>{{ definition.description }}</small>
                   </span>
                   <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
@@ -1831,7 +2017,7 @@ async function run() {
                 <label v-for="definition in group.items" :key="definition.key" class="mobile-check-row" :class="{ selected: isTaskSelected(definition.key) }">
                   <input v-model="selectedTaskTypes" type="checkbox" :value="definition.key" :disabled="running" />
                   <span>
-                    <strong>{{ definition.label }}</strong>
+                    <strong>{{ definition.label }} <span class="pill" :class="taskExecutionClass(definition)">{{ taskExecutionLabel(definition) }}</span></strong>
                     <small>{{ definition.description }}</small>
                   </span>
                   <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
@@ -1842,6 +2028,38 @@ async function run() {
                 <button class="btn small" type="button" :disabled="running" @click="setTaskGroupSelection(group, true)">全选本组</button>
                 <button class="btn small" type="button" :disabled="running" @click="setTaskGroupSelection(group, false)">全不选</button>
               </div>
+            </div>
+          </details>
+
+          <details v-if="isTaskSelected('trivia') || studyAnswerFeedback.length" class="mobile-task-row">
+            <summary>
+              <span class="mobile-task-icon">答</span>
+              <span class="mobile-task-summary">
+                <strong>答题反馈与补录</strong>
+                <small>{{ studyAnswerFeedback.length ? studyAnswerFeedback.length + ' 道题等待补录' : '未匹配题目会安全暂停，不会猜答案' }}</small>
+              </span>
+              <span class="mobile-task-badge" :class="studyAnswerFeedback.length ? 'on' : ''">{{ studyAnswerFeedback.length }}</span>
+              <span class="mobile-task-chevron">›</span>
+            </summary>
+            <div class="mobile-task-body study-feedback-list">
+              <p v-if="studyFeedbackMessage" class="mobile-inline-note">{{ studyFeedbackMessage }}</p>
+              <p v-if="!studyAnswerFeedback.length" class="mobile-inline-note">题库中没有匹配到题目时，程序会在提交答案和领取奖励前暂停，并把题目显示在这里。</p>
+              <article v-for="entry in studyAnswerFeedback" :key="entry.key" class="study-feedback-entry">
+                <strong>{{ entry.question }}</strong>
+                <div v-if="entry.options.length" class="study-feedback-options">
+                  <button v-for="(option, index) in entry.options" :key="`${entry.key}-${index}`" type="button" class="btn small" :class="{ primary: Number(studyFeedbackAnswers[entry.key]) === index + 1 }" @click="setStudyFeedbackOption(entry, index + 1)">
+                    {{ index + 1 }}. {{ option }}
+                  </button>
+                </div>
+                <label v-else class="study-feedback-number">
+                  正确选项序号
+                  <input v-model.number="studyFeedbackAnswers[entry.key]" class="input" type="number" min="1" max="8" />
+                </label>
+                <div class="button-row">
+                  <button class="btn small primary" type="button" @click="submitStudyFeedback(entry)">保存并补录</button>
+                  <button class="btn small" type="button" @click="ignoreStudyFeedback(entry)">忽略本题</button>
+                </div>
+              </article>
             </div>
           </details>
 
@@ -1892,15 +2110,15 @@ async function run() {
             <summary>
               <span class="mobile-task-icon">市</span>
               <span class="mobile-task-summary">
-                <strong>黑市购买规则</strong>
-                <small>{{ enabledBlackMarketRuleCount }} 条规则已启用 · 按实时折扣判断</small>
+                <strong>黑市价格购买表</strong>
+                <small>{{ enabledBlackMarketRuleCount }} 项已配置 · {{ blackMarketMustBuyCount }} 项必买 · 按实时价格和折扣判断</small>
               </span>
               <span class="mobile-task-badge">{{ enabledBlackMarketRuleCount }} 条</span>
               <span class="mobile-task-chevron">›</span>
             </summary>
             <div class="mobile-task-body">
               <div class="button-row mobile-task-actions">
-                <button class="btn small" type="button" :disabled="running" @click="resetBlackMarketConfig">恢复示例规则</button>
+                <button class="btn small" type="button" :disabled="running" @click="resetBlackMarketConfig">恢复默认规则</button>
                 <button class="btn small" type="button" :disabled="blackMarketLoading || running || !selected.length" @click="loadBlackMarketProgress">
                   {{ blackMarketLoading ? '读取中…' : '读取当前黑市' }}
                 </button>
@@ -1922,41 +2140,32 @@ async function run() {
                   />
                 </div>
               </div>
-              <div class="daily-safety-note">黑市规则会真实消耗金币或金砖，请确认价格阈值。</div>
-              <div class="market-rule-list">
-                <div v-for="goods in BLACK_MARKET_GOODS" :key="goods.id" class="market-rule-row" :class="{ enabled: blackMarketConfig.rules[goods.id].enabled }">
-                  <label class="market-goods-main">
-                    <input v-model="blackMarketConfig.rules[goods.id].enabled" type="checkbox" :disabled="running" />
+              <div class="daily-safety-note">勾选“必买”后不考虑折扣；也可以设置折扣上限或价格上限。任一条件满足且该商品今日未购买时执行购买。</div>
+              <div class="market-rule-summary">
+                <span>商品 {{ blackMarketGoods.length }}</span>
+                <span>已配置 {{ blackMarketConfiguredCount }}</span>
+                <span>必买 {{ blackMarketMustBuyCount }}</span>
+                <span>折扣 {{ blackMarketDiscountCount }}</span>
+                <span>价格 {{ blackMarketPriceCount }}</span>
+              </div>
+              <div class="market-rule-table">
+                <div class="market-rule-header"><span>商品与参考价</span><span>当前黑市</span><span>必买</span><span>折扣上限</span><span>价格上限</span><span>判断</span></div>
+                <div v-for="goods in blackMarketGoods" :key="goods.id" class="market-rule-row" :class="{ enabled: blackMarketConfig.rules[goods.id].mustBuy || blackMarketConfig.rules[goods.id].discountFold > 0 || blackMarketConfig.rules[goods.id].maxPrice > 0 }">
+                  <div class="market-goods-main">
+                    <span class="market-goods-id">#{{ goods.id }}</span>
                     <span class="market-goods-copy">
-                      <strong>{{ goods.name }}<small>×{{ goods.amount }}</small></strong>
-                      <span>原价 {{ goods.basePrice }}</span>
+                      <input v-model="blackMarketConfig.catalog[goods.id].name" class="market-name-input" maxlength="40" :disabled="running" />
+                      <span class="market-catalog-inputs">
+                        <label>数量 <input v-model.number="blackMarketConfig.catalog[goods.id].amount" class="input" type="number" min="1" :disabled="running" /></label>
+                        <label>参考原价 <input v-model.number="blackMarketConfig.catalog[goods.id].basePrice" class="input" type="number" min="0" :disabled="running" /></label>
+                      </span>
                     </span>
-                  </label>
-                  <div class="market-current-offer">
-                    <span>当前黑市</span>
-                    <strong>{{ blackMarketOfferSummary(goods) }}</strong>
                   </div>
-                  <div class="market-rule-editor">
-                    <select v-model="blackMarketConfig.rules[goods.id].condition" class="select" :disabled="running || !blackMarketConfig.rules[goods.id].enabled">
-                      <option value="always">每次购买</option>
-                      <option value="price">价格低于</option>
-                      <option value="discount">折扣达到</option>
-                    </select>
-                    <div v-if="blackMarketConfig.rules[goods.id].condition === 'price'" class="market-threshold">
-                      <span>&lt;</span>
-                      <input v-model.number="blackMarketConfig.rules[goods.id].maxPrice" class="input" type="number" min="0" :disabled="running || !blackMarketConfig.rules[goods.id].enabled" />
-                    </div>
-                    <div v-else-if="blackMarketConfig.rules[goods.id].condition === 'discount'" class="market-threshold">
-                      <span>≤</span>
-                      <input v-model.number="blackMarketConfig.rules[goods.id].discountPercent" class="input" type="number" min="0" max="100" :disabled="running || !blackMarketConfig.rules[goods.id].enabled" />
-                      <span>%</span>
-                    </div>
-                    <div v-else class="market-threshold muted">不看价格</div>
-                  </div>
-                  <div class="market-decision" :class="{ buy: blackMarketDecision(goods) === '本次购买' }">
-                    <span>{{ describeBlackMarketRule(blackMarketConfig.rules[goods.id]) }}</span>
-                    <strong>{{ blackMarketDecision(goods) }}</strong>
-                  </div>
+                  <div class="market-current-offer"><span>当前黑市</span><strong>{{ blackMarketOfferSummary(goods) }}</strong></div>
+                  <label class="market-bool"><input v-model="blackMarketConfig.rules[goods.id].mustBuy" type="checkbox" :disabled="running" /><span>必买</span></label>
+                  <select v-model.number="blackMarketConfig.rules[goods.id].discountFold" class="select market-fold-select" :disabled="running"><option :value="0">不使用</option><option v-for="fold in 9" :key="fold" :value="fold">{{ fold }}折</option></select>
+                  <label class="market-threshold"><span>≤</span><input v-model.number="blackMarketConfig.rules[goods.id].maxPrice" class="input" type="number" min="0" :disabled="running" /><span>货币</span></label>
+                  <div class="market-decision" :class="{ buy: blackMarketDecision(goods) === '本次购买' }"><span>{{ describeBlackMarketRule(blackMarketConfig.rules[goods.id]) }}</span><strong>{{ blackMarketDecision(goods) }}</strong></div>
                 </div>
               </div>
             </div>
@@ -1969,16 +2178,20 @@ async function run() {
               <span class="mobile-task-icon">自</span>
               <span class="mobile-task-summary">
                 <strong>自动领取与守护</strong>
-                <small>挂机奖励、盐罐重启和功法领取会按设置自动执行</small>
+                <small>挂机、盐罐、功法与免费活动会按设置自动执行</small>
               </span>
               <span class="mobile-task-badge">{{ automationGroups.filter((group) => group.enabled).length }} 项开启</span>
               <span class="mobile-task-chevron">›</span>
             </summary>
             <div class="mobile-task-body">
               <div class="button-row mobile-task-actions">
-                <button class="btn small" type="button" :disabled="automationChecking.hangup || automationChecking.salt || automationChecking.legacy" @click="checkAllAutomation">
+                <button class="btn small" type="button" :disabled="automationChecking.hangup || automationChecking.salt || automationChecking.legacy || automationChecking.activityFree" @click="checkAllAutomation">
                   执行全部已开启项目
                 </button>
+              </div>
+              <div class="automation-system-options">
+                <label><input v-model="automationSettings.notificationsEnabled" type="checkbox" /><span>后台失败通知</span></label>
+                <label><input v-model="automationSettings.dailySummaryEnabled" type="checkbox" /><span>每日汇总通知</span></label>
               </div>
             </div>
           </details>
@@ -1990,7 +2203,7 @@ async function run() {
             @change="persistAutomationSettings"
           >
             <summary>
-              <span class="mobile-task-icon">{{ group.kind === 'hangup' ? '挂' : group.kind === 'salt' ? '罐' : '功' }}</span>
+              <span class="mobile-task-icon">{{ group.kind === 'hangup' ? '挂' : group.kind === 'salt' ? '罐' : group.kind === 'legacy' ? '功' : '活' }}</span>
               <span class="mobile-task-summary">
                 <strong>{{ group.title }}</strong>
                 <small>{{ group.enabled ? formatScheduleTime(group.schedule?.nextDueAt) : '自动执行已关闭' }}</small>
@@ -2022,12 +2235,20 @@ async function run() {
                   <span>重启后不领取罐子</span>
                 </label>
               </div>
-              <div v-else class="automation-controls">
+              <div v-else-if="group.kind === 'legacy'" class="automation-controls">
                 <label class="automation-inline-field">
                   每
                   <input v-model.number="automationSettings.legacyIntervalHours" class="input" type="number" min="1" max="72" :disabled="!group.enabled" />
                   小时领取一次
                 </label>
+              </div>
+              <div v-else class="automation-controls">
+                <label class="automation-inline-field">
+                  每
+                  <input v-model.number="automationSettings.activityFreeIntervalHours" class="input" type="number" min="1" max="72" :disabled="!group.enabled" />
+                  小时领取免费活动
+                </label>
+                <span class="automation-note">只处理 price=0 的物品和免费通行证，领取后回读确认</span>
               </div>
               <div class="automation-panel-footer">
                 <div>
@@ -2100,15 +2321,23 @@ async function run() {
       <div class="mobile-run-dock">
         <div>
           <strong>{{ selected.length }} 个角色 · {{ selectedTaskTypes.length }} 项任务</strong>
-          <span>{{ blockingReasons[0] || (running ? `按 ${selectedWechatCount} 个微信号并行执行` : (selectedUnknownWechatCount ? `${selectedUnknownWechatCount} 个角色缺少 UID，已统一串行` : '每个微信号同时只连接 1 个角色')) }}</span>
+          <span>{{ blockingReasons[0] || (running ? (taskPaused ? '长任务已暂停，等待继续' : `按 ${selectedWechatCount} 个微信号并行执行`) : (selectedUnknownWechatCount ? `${selectedUnknownWechatCount} 个角色缺少 UID，已统一串行` : '每个微信号同时只连接 1 个角色')) }}</span>
         </div>
         <span class="mobile-concurrency-count">
           <span>微信号并发</span>
           <strong>{{ selectedWechatCount }}</strong>
         </span>
-        <button class="btn primary" type="button" :disabled="!canRun" @click="run">
-          {{ running ? '执行中…' : '执行任务' }}
-        </button>
+        <div class="mobile-run-buttons">
+          <button class="btn primary" type="button" :disabled="!canRun" @click="run">
+            {{ running ? '执行中…' : '执行任务' }}
+          </button>
+          <button v-if="running && canPauseLongTask" class="btn small" type="button" @click="taskPaused ? resumeLongTask() : pauseLongTask()">
+            {{ taskPaused ? '继续' : '暂停' }}
+          </button>
+          <button v-if="running" class="btn small danger" type="button" :disabled="taskStopRequested" @click="stopRunningTasks">
+            {{ taskStopRequested ? '停止中' : '停止' }}
+          </button>
+        </div>
       </div>
     </div>
 
@@ -2117,7 +2346,7 @@ async function run() {
       <div>
         <div class="page-kicker">Automation</div>
         <h1 class="page-title">任务管理</h1>
-        <p class="page-desc">上方是一次性任务，下方“自动领取与守护”分别执行挂机奖励与好友加钟、盐罐重启并重置为 8 小时、功法奖励领取。两套功能在当前页面清楚分区，执行记录互不混用。</p>
+        <p class="page-desc">上方任务会标注“后台可自动”或“仅手动”；下方“自动领取与守护”负责周期执行的挂机、盐罐、功法和免费活动。爬塔与月度补齐运行时可暂停或停止。</p>
       </div>
       <RouterLink class="btn" to="/admin/dashboard">返回控制台</RouterLink>
     </div>
@@ -2185,7 +2414,7 @@ async function run() {
           <div class="section-head task-picker-head">
             <div>
               <h2 class="section-title">逐项任务</h2>
-              <div class="muted">按角色组合需要的动作；每个任务只执行一次。</div>
+              <div class="muted">标有“后台可自动”的任务可在下方设置周期；“仅手动”任务不会进入后台常驻调度；只读任务不会发送写入命令。</div>
             </div>
             <div class="button-row">
               <button class="btn small" type="button" :disabled="running" @click="scrollToAutomation">自动任务</button>
@@ -2213,6 +2442,7 @@ async function run() {
                     <strong>
                       {{ definition.label }}
                       <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
+                      <span class="pill" :class="taskExecutionClass(definition)">{{ taskExecutionLabel(definition) }}</span>
                     </strong>
                     <small>{{ definition.description }}</small>
                   </span>
@@ -2317,6 +2547,15 @@ async function run() {
           <button class="btn primary task-run-button" :disabled="!canRun" @click="run">
             {{ running ? '执行中…' : `对 ${selected.length} 个角色执行 ${selectedTaskTypes.length} 项任务` }}
           </button>
+          <div v-if="running" class="task-live-controls">
+            <button v-if="canPauseLongTask" class="btn small" type="button" @click="taskPaused ? resumeLongTask() : pauseLongTask()">
+              {{ taskPaused ? '继续长任务' : '暂停长任务' }}
+            </button>
+            <button class="btn small danger" type="button" :disabled="taskStopRequested" @click="stopRunningTasks">
+              {{ taskStopRequested ? '停止中…' : '停止任务' }}
+            </button>
+            <span>{{ taskPaused ? '将在下一安全检查点继续' : '停止会在当前命令和回读结束后生效' }}</span>
+          </div>
         </section>
       </aside>
     </section>
@@ -2329,13 +2568,13 @@ async function run() {
       <div class="section-head automation-head">
         <div>
           <h2 class="section-title">自动领取与守护</h2>
-          <div class="muted">分别设置领挂机奖励、重启盐罐和领功法奖励；修改后立即保存并重新安排自动执行。</div>
+          <div class="muted">分别设置挂机、盐罐、功法与免费活动；修改后立即保存并重新安排自动执行。</div>
           <div class="hint">{{ backgroundServiceLabel }} · {{ backgroundServiceDetail }}</div>
         </div>
         <button
           class="btn small"
           type="button"
-          :disabled="!canRunBackground || automationChecking.hangup || automationChecking.salt || automationChecking.legacy"
+          :disabled="!canRunBackground || automationChecking.hangup || automationChecking.salt || automationChecking.legacy || automationChecking.activityFree"
           @click="checkAllAutomation"
         >
           执行全部已开启项目
@@ -2351,7 +2590,7 @@ async function run() {
         >
           <div class="automation-panel-head">
             <div class="automation-panel-title">
-              <span class="automation-mark">{{ group.kind === 'hangup' ? '挂' : group.kind === 'salt' ? '罐' : '功' }}</span>
+              <span class="automation-mark">{{ group.kind === 'hangup' ? '挂' : group.kind === 'salt' ? '罐' : group.kind === 'legacy' ? '功' : '活' }}</span>
               <div><strong>{{ group.title }}</strong><span>{{ group.description }}</span></div>
             </div>
             <label class="automation-switch">
@@ -2385,13 +2624,22 @@ async function run() {
             </span>
           </div>
 
-          <div v-else class="automation-controls">
+          <div v-else-if="group.kind === 'legacy'" class="automation-controls">
             <label class="automation-inline-field">
               每
               <input v-model.number="automationSettings.legacyIntervalHours" class="input" type="number" min="1" max="72" :disabled="!group.enabled" />
               小时领取一次
             </label>
             <span class="automation-note">奖励领取后自动重新开始下一轮功法探索</span>
+          </div>
+
+          <div v-else class="automation-controls">
+            <label class="automation-inline-field">
+              每
+              <input v-model.number="automationSettings.activityFreeIntervalHours" class="input" type="number" min="1" max="72" :disabled="!group.enabled" />
+              小时领取免费活动
+            </label>
+            <span class="automation-note">只处理 price=0 的物品和免费通行证，领取后回读确认</span>
           </div>
 
           <div class="automation-panel-footer">
@@ -2424,6 +2672,10 @@ async function run() {
           </details>
         </article>
       </div>
+      <div class="automation-system-options">
+        <label><input v-model="automationSettings.notificationsEnabled" type="checkbox" /><span>启用后台失败通知</span></label>
+        <label><input v-model="automationSettings.dailySummaryEnabled" type="checkbox" /><span>启用每日汇总通知</span></label>
+      </div>
     </section>
 
     <section v-if="selectedDailyTasks.length" class="surface card daily-picker">
@@ -2437,6 +2689,8 @@ async function run() {
         </button>
       </div>
 
+      <details class="inner-collapse">
+        <summary><strong>展开每日任务数量设置</strong><span>{{ selectedDailyTasks.length }} 项日常 · 修改后随任务执行</span></summary>
       <div class="daily-toolbar">
         <div class="daily-mode-tabs" role="group" aria-label="执行量模式">
           <button type="button" :class="{ active: dailyMode === 'fill' }" @click="dailyMode = 'fill'">
@@ -2494,6 +2748,7 @@ async function run() {
           </div>
         </div>
       </div>
+      </details>
     </section>
 
     <section v-if="selectedWeeklyTasks.length" class="surface card daily-picker weekly-picker">
@@ -2524,6 +2779,36 @@ async function run() {
           </div>
           <div class="daily-task-action">{{ item.action === 'legionPearl' ? '仅商品 6 · num=1' : item.action === 'freeGoods' ? '仅 price=0' : '今日答题与奖励' }}</div>
         </div>
+      </div>
+    </section>
+
+    <section v-if="isTaskSelected('trivia') || studyAnswerFeedback.length" class="surface card daily-picker study-feedback-card">
+      <div class="section-head daily-picker-head">
+        <div>
+          <h2 class="section-title">答题反馈与补录</h2>
+          <div class="muted">遇到未收录题时，程序会在提交答案和领取奖励前安全暂停。补录内容只保存在本机，并会优先用于后续答题。</div>
+        </div>
+        <span class="pill" :class="studyAnswerFeedback.length ? 'warn' : 'ok'">{{ studyAnswerFeedback.length ? `${studyAnswerFeedback.length} 题待补录` : '题库正常' }}</span>
+      </div>
+      <p v-if="studyFeedbackMessage" class="hint">{{ studyFeedbackMessage }}</p>
+      <p v-if="!studyAnswerFeedback.length" class="hint">目前没有待补录题目。未匹配题目会显示题目和选项，不会自动选择第 1 项。</p>
+      <div v-else class="study-feedback-list">
+        <article v-for="entry in studyAnswerFeedback" :key="entry.key" class="study-feedback-entry">
+          <strong>{{ entry.question }}</strong>
+          <div v-if="entry.options.length" class="study-feedback-options">
+            <button v-for="(option, index) in entry.options" :key="`${entry.key}-desktop-${index}`" type="button" class="btn small" :class="{ primary: Number(studyFeedbackAnswers[entry.key]) === index + 1 }" @click="setStudyFeedbackOption(entry, index + 1)">
+              {{ index + 1 }}. {{ option }}
+            </button>
+          </div>
+          <label v-else class="study-feedback-number">
+            正确选项序号
+            <input v-model.number="studyFeedbackAnswers[entry.key]" class="input" type="number" min="1" max="8" />
+          </label>
+          <div class="button-row">
+            <button class="btn small primary" type="button" @click="submitStudyFeedback(entry)">保存并补录</button>
+            <button class="btn small" type="button" @click="ignoreStudyFeedback(entry)">忽略本题</button>
+          </div>
+        </article>
       </div>
     </section>
 
@@ -2570,11 +2855,11 @@ async function run() {
     <section v-if="isTaskSelected('blackmarket')" class="surface card black-market-picker">
       <div class="section-head daily-picker-head">
         <div>
-          <h2 class="section-title">黑市购买规则</h2>
+          <h2 class="section-title">黑市价格购买表</h2>
           <div class="muted">规则会自动保存在本机。执行时按每个角色的实时折扣重新判断，已购买过的商品不会重复购买。</div>
         </div>
         <div class="button-row">
-          <button class="btn small" :disabled="running" @click="resetBlackMarketConfig">恢复示例规则</button>
+          <button class="btn small" :disabled="running" @click="resetBlackMarketConfig">恢复默认规则</button>
           <button class="btn small" :disabled="blackMarketLoading || running || !selected.length" @click="loadBlackMarketProgress">
             {{ blackMarketLoading ? '读取中…' : '读取当前黑市' }}
           </button>
@@ -2600,54 +2885,41 @@ async function run() {
         </div>
       </div>
 
-      <div class="daily-safety-note">
-        黑市规则会真实消耗金币或金砖。标准方案启用青铜宝箱、低价黄金宝箱、铂金宝箱和 7 折黄金鱼竿；执行前请确认价格阈值。
-      </div>
-
-      <div class="market-rule-list">
-        <div
-          v-for="goods in BLACK_MARKET_GOODS"
-          :key="goods.id"
-          class="market-rule-row"
-          :class="{ enabled: blackMarketConfig.rules[goods.id].enabled }"
-        >
-          <label class="market-goods-main">
-            <input v-model="blackMarketConfig.rules[goods.id].enabled" type="checkbox" :disabled="running" />
-            <span class="market-goods-copy">
-              <strong>{{ goods.name }}<small>×{{ goods.amount }}</small></strong>
-              <span>原价 {{ goods.basePrice }}</span>
-            </span>
-          </label>
-
-          <div class="market-current-offer">
-            <span>当前黑市</span>
-            <strong>{{ blackMarketOfferSummary(goods) }}</strong>
-          </div>
-
-          <div class="market-rule-editor">
-            <select v-model="blackMarketConfig.rules[goods.id].condition" class="select" :disabled="running || !blackMarketConfig.rules[goods.id].enabled">
-              <option value="always">每次购买</option>
-              <option value="price">价格低于</option>
-              <option value="discount">折扣达到</option>
-            </select>
-            <div v-if="blackMarketConfig.rules[goods.id].condition === 'price'" class="market-threshold">
-              <span>&lt;</span>
-              <input v-model.number="blackMarketConfig.rules[goods.id].maxPrice" class="input" type="number" min="0" :disabled="running || !blackMarketConfig.rules[goods.id].enabled" />
-            </div>
-            <div v-else-if="blackMarketConfig.rules[goods.id].condition === 'discount'" class="market-threshold">
-              <span>≤</span>
-              <input v-model.number="blackMarketConfig.rules[goods.id].discountPercent" class="input" type="number" min="0" max="100" :disabled="running || !blackMarketConfig.rules[goods.id].enabled" />
-              <span>%</span>
-            </div>
-            <div v-else class="market-threshold muted">不看价格</div>
-          </div>
-
-          <div class="market-decision" :class="{ buy: blackMarketDecision(goods) === '本次购买' }">
-            <span>{{ describeBlackMarketRule(blackMarketConfig.rules[goods.id]) }}</span>
-            <strong>{{ blackMarketDecision(goods) }}</strong>
-          </div>
+      <details class="inner-collapse market-table-collapse">
+        <summary><strong>展开 {{ blackMarketGoods.length }} 项商品购买表</strong><span>已配置 {{ blackMarketConfiguredCount }} 项 · 必买 {{ blackMarketMustBuyCount }} 项</span></summary>
+        <div class="daily-safety-note">
+          勾选“必买”后不考虑折扣；也可以设置折扣上限或价格上限。任一条件满足且该商品今日未购买时执行购买，会真实消耗金币或金砖。
         </div>
-      </div>
+
+        <div class="market-rule-summary">
+          <span>商品 {{ blackMarketGoods.length }}</span>
+          <span>已配置 {{ blackMarketConfiguredCount }}</span>
+          <span>必买 {{ blackMarketMustBuyCount }}</span>
+          <span>折扣 {{ blackMarketDiscountCount }}</span>
+          <span>价格 {{ blackMarketPriceCount }}</span>
+        </div>
+
+        <div class="market-rule-table">
+        <div class="market-rule-header"><span>商品与参考价</span><span>当前黑市</span><span>必买</span><span>折扣上限</span><span>价格上限</span><span>判断</span></div>
+        <div v-for="goods in blackMarketGoods" :key="goods.id" class="market-rule-row" :class="{ enabled: blackMarketConfig.rules[goods.id].mustBuy || blackMarketConfig.rules[goods.id].discountFold > 0 || blackMarketConfig.rules[goods.id].maxPrice > 0 }">
+          <div class="market-goods-main">
+            <span class="market-goods-id">#{{ goods.id }}</span>
+            <span class="market-goods-copy">
+              <input v-model="blackMarketConfig.catalog[goods.id].name" class="market-name-input" maxlength="40" :disabled="running" />
+              <span class="market-catalog-inputs">
+                <label>数量 <input v-model.number="blackMarketConfig.catalog[goods.id].amount" class="input" type="number" min="1" :disabled="running" /></label>
+                <label>参考原价 <input v-model.number="blackMarketConfig.catalog[goods.id].basePrice" class="input" type="number" min="0" :disabled="running" /></label>
+              </span>
+            </span>
+          </div>
+          <div class="market-current-offer"><span>当前黑市</span><strong>{{ blackMarketOfferSummary(goods) }}</strong></div>
+          <label class="market-bool"><input v-model="blackMarketConfig.rules[goods.id].mustBuy" type="checkbox" :disabled="running" /><span>必买</span></label>
+          <select v-model.number="blackMarketConfig.rules[goods.id].discountFold" class="select market-fold-select" :disabled="running"><option :value="0">不使用</option><option v-for="fold in 9" :key="fold" :value="fold">{{ fold }}折</option></select>
+          <label class="market-threshold"><span>≤</span><input v-model.number="blackMarketConfig.rules[goods.id].maxPrice" class="input" type="number" min="0" :disabled="running" /><span>货币</span></label>
+          <div class="market-decision" :class="{ buy: blackMarketDecision(goods) === '本次购买' }"><span>{{ describeBlackMarketRule(blackMarketConfig.rules[goods.id]) }}</span><strong>{{ blackMarketDecision(goods) }}</strong></div>
+        </div>
+        </div>
+      </details>
     </section>
 
     <section class="surface card">

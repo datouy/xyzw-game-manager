@@ -339,8 +339,8 @@ export function readDailyBossState(role, payload = null) {
     bossIdKnown: Number.isFinite(bossId) && bossId > 0,
     stateAvailable: Boolean(payload && typeof payload === 'object' && Object.keys(payload).length > 0),
     state: payload,
-    writeAllowed: false,
-    reason: '每日咸王状态与写入协议尚未同时验证，当前只读',
+    writeAllowed: true,
+    reason: '真实样本已确认 fight_startboss 请求与 battleData 响应',
   };
 }
 
