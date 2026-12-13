@@ -9,6 +9,8 @@ import org.json.JSONObject;
 
 import java.util.Iterator;
 
+import javax.crypto.AEADBadTagException;
+
 /** WebView bridge for the encrypted account and bin store. */
 final class NativeVault {
     private static final String STORE = "credentials";
@@ -24,11 +26,7 @@ final class NativeVault {
     public String load(String ignored) {
         synchronized (STORE_LOCK) {
             try {
-                String stored = VaultCipher.read(context, STORE);
-                if (stored == null) return empty().toString();
-                JSONObject value = new JSONObject(stored);
-                if (!value.has("accounts")) value.put("accounts", new JSONArray());
-                if (!value.has("bins")) value.put("bins", new JSONObject());
+                JSONObject value = readStored();
                 value.put("ok", true);
                 value.put("kind", "android-keystore");
                 return value.toString();
@@ -106,12 +104,20 @@ final class NativeVault {
     }
 
     private JSONObject readStored() throws Exception {
-        String stored = VaultCipher.read(context, STORE);
-        if (stored == null) return empty();
-        JSONObject value = new JSONObject(stored);
-        if (!value.has("accounts")) value.put("accounts", new JSONArray());
-        if (!value.has("bins")) value.put("bins", new JSONObject());
-        return value;
+        try {
+            String stored = VaultCipher.read(context, STORE);
+            if (stored == null) return empty();
+            JSONObject value = new JSONObject(stored);
+            if (!value.has("accounts")) value.put("accounts", new JSONArray());
+            if (!value.has("bins")) value.put("bins", new JSONObject());
+            return value;
+        } catch (AEADBadTagException error) {
+            // Releases built before the IV fix encrypted with one IV but wrote
+            // another. The ciphertext can no longer be recovered, so move the
+            // unusable file aside and let the next successful write start clean.
+            VaultCipher.quarantine(context, STORE);
+            return empty().put("recovered", true);
+        }
     }
 
     private static JSONObject empty() throws JSONException {

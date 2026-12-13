@@ -13,7 +13,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
-import java.security.SecureRandom;
 import java.util.Locale;
 
 import javax.crypto.Cipher;
@@ -37,7 +36,6 @@ final class VaultCipher {
     private static final int GCM_TAG_BITS = 128;
     private static final int IV_BYTES = 12;
     private static final int MAX_FILE_BYTES = 96 * 1024 * 1024;
-    private static final SecureRandom RANDOM = new SecureRandom();
     private static final Object FILE_LOCK = new Object();
 
     private VaultCipher() {
@@ -88,10 +86,12 @@ final class VaultCipher {
             byte[] cleartext = plaintext.getBytes(StandardCharsets.UTF_8);
             if (cleartext.length > MAX_FILE_BYTES) throw new IOException("加密仓库内容过大");
 
-            byte[] iv = new byte[IV_BYTES];
-            RANDOM.nextBytes(iv);
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(Cipher.ENCRYPT_MODE, secretKey());
+            byte[] iv = cipher.getIV();
+            if (iv == null || iv.length != IV_BYTES) {
+                throw new GeneralSecurityException("加密仓库 IV 无效");
+            }
             cipher.updateAAD(additionalData(name));
             byte[] ciphertext = cipher.doFinal(cleartext);
             String blob = FORMAT + "|"
@@ -131,6 +131,20 @@ final class VaultCipher {
             if (source.exists()) source.delete();
             File temporary = new File(source.getParentFile(), source.getName() + ".tmp");
             if (temporary.exists()) temporary.delete();
+        }
+    }
+
+    /** Preserve an unreadable vault file for diagnostics and free the active path. */
+    static void quarantine(Context context, String name) throws IOException {
+        synchronized (FILE_LOCK) {
+            File source = file(context, name);
+            if (!source.exists()) return;
+            File destination = new File(
+                    source.getParentFile(),
+                    source.getName() + ".invalid-" + System.currentTimeMillis());
+            if (!source.renameTo(destination)) {
+                throw new IOException("无法隔离损坏的加密仓库");
+            }
         }
     }
 
