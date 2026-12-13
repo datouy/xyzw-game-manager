@@ -115,6 +115,7 @@ const TASK_GROUPS = TASK_GROUP_DEFS.map((group) => ({
   ...group,
   items: TASK_TYPES.filter((item) => item.group === group.key),
 }));
+const WEEKLY_TASK_GROUP = TASK_GROUPS.find((group) => group.key === 'weekly');
 const TASK_PLANS_STORAGE_KEY = 'xyzwTaskPlansV1';
 const ACTIVE_TASK_PLAN_STORAGE_KEY = 'xyzwTaskPlanActiveV1';
 const TASK_SELECTION_STORAGE_KEY = 'xyzwTaskSelectionV1';
@@ -401,6 +402,21 @@ function isTaskSelected(key) {
   return selectedTaskTypes.value.includes(key);
 }
 
+function disableActivityFreeAutomation() {
+  if (!automationSettings.activityFreeEnabled) return;
+  automationSettings.activityFreeEnabled = false;
+  persistAutomationSettings();
+}
+
+function setTaskSelected(key, selected) {
+  if (!allowedTasks.includes(key)) return;
+  const next = new Set(selectedTaskTypes.value);
+  if (selected) next.add(key);
+  else next.delete(key);
+  selectedTaskTypes.value = allowedTasks.filter((taskKey) => next.has(taskKey));
+  if (!selected && key === 'weekly-free-goods') disableActivityFreeAutomation();
+}
+
 function selectedTaskCount(items) {
   return items.filter((item) => isTaskSelected(item.key)).length;
 }
@@ -419,10 +435,12 @@ function setTaskGroupSelection(group, selected) {
   selectedTaskTypes.value = selected
     ? [...otherKeys, ...groupKeys]
     : otherKeys;
+  if (!selected && group.key === 'weekly') disableActivityFreeAutomation();
 }
 
 function clearTaskSelection() {
   selectedTaskTypes.value = [];
+  disableActivityFreeAutomation();
 }
 
 const enabledBlackMarketRuleCount = computed(() => {
@@ -530,7 +548,7 @@ function applyTaskPlan(plan) {
     ? [...new Set(source.selectedTaskTypes.filter((key) => validTaskTypes.has(key)))]
     : DEFAULT_TASK_TYPES;
 
-  selectedTaskTypes.value = taskTypes.length ? taskTypes : [...DEFAULT_TASK_TYPES];
+  selectedTaskTypes.value = taskTypes;
   dailyMode.value = source.dailyMode === 'custom' ? 'custom' : 'fill';
   arenaCount.value = normalizeArenaCount(source.arenaCount, 3);
   for (const task of DAILY_TASKS) {
@@ -827,7 +845,7 @@ function persistAutomationSettings() {
   Object.assign(automationSettings, saveAutomationSettings(automationSettings));
 }
 
-function setAutomationEnabled(kind, enabled) {
+async function setAutomationEnabled(kind, enabled) {
   const settingKey = {
     hangup: 'hangupEnabled',
     salt: 'saltEnabled',
@@ -837,6 +855,20 @@ function setAutomationEnabled(kind, enabled) {
   if (!settingKey) return;
   automationSettings[settingKey] = enabled;
   persistAutomationSettings();
+  if (!androidBackground || !enabled || backgroundServicePhase.value === 'ready') return;
+
+  automationChecking[kind] = true;
+  log('info', '正在启动 Android 后台常驻服务…');
+  try {
+    await backgroundScheduler.startService({ requestNotifications: false });
+    log('ok', 'Android 后台常驻服务已启动，自动任务将独立执行');
+  } catch (error) {
+    automationSettings[settingKey] = false;
+    persistAutomationSettings();
+    log('err', `自动任务开启失败：${error.message}`);
+  } finally {
+    automationChecking[kind] = false;
+  }
 }
 
 function scrollToAutomation() {
@@ -1809,7 +1841,7 @@ async function run() {
                   class="mobile-check-row"
                   :class="{ selected: isTaskSelected(definition.key) }"
                 >
-                  <input v-model="selectedTaskTypes" type="checkbox" :value="definition.key" :disabled="running" />
+                  <input :checked="isTaskSelected(definition.key)" type="checkbox" :disabled="running" @change="setTaskSelected(definition.key, $event.target.checked)" />
                   <span>
                     <strong>{{ definition.label }} <span class="pill" :class="taskExecutionClass(definition)">{{ taskExecutionLabel(definition) }}</span></strong>
                     <small>{{ definition.description }}</small>
@@ -1845,6 +1877,7 @@ async function run() {
                 <button class="btn small" type="button" :disabled="weeklyLoading || running || !selected.length" @click="loadWeeklyProgress">
                   {{ weeklyLoading ? '读取中…' : '读取周活动进度' }}
                 </button>
+                <button class="btn small danger" type="button" :disabled="running" @click="setTaskGroupSelection(WEEKLY_TASK_GROUP, false)">取消本组执行</button>
               </div>
               <div class="daily-safety-note">免费物品只认 price=0；俱乐部付费商品必须同时具备目录、明确预算和已验证购买协议。</div>
               <div class="monthly-activity-list">
@@ -1856,6 +1889,9 @@ async function run() {
                     </span>
                   </div>
                   <div class="daily-task-progress monthly-progress"><span>当前状态</span><strong>{{ weeklyTaskStatus(item) }}</strong></div>
+                  <div class="daily-task-action">
+                    <button class="btn small danger" type="button" :disabled="running" @click="setTaskSelected(item.key, false)">取消执行</button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1989,7 +2025,7 @@ async function run() {
             <div class="mobile-task-body">
               <div class="mobile-check-list">
                 <label v-for="definition in MOBILE_CLUB_TASKS" :key="definition.key" class="mobile-check-row" :class="{ selected: isTaskSelected(definition.key) }">
-                  <input v-model="selectedTaskTypes" type="checkbox" :value="definition.key" :disabled="running" />
+                  <input :checked="isTaskSelected(definition.key)" type="checkbox" :disabled="running" @change="setTaskSelected(definition.key, $event.target.checked)" />
                   <span>
                     <strong>{{ definition.label }} <span class="pill" :class="taskExecutionClass(definition)">{{ taskExecutionLabel(definition) }}</span></strong>
                     <small>{{ definition.description }}</small>
@@ -2015,7 +2051,7 @@ async function run() {
             <div class="mobile-task-body">
               <div class="mobile-check-list">
                 <label v-for="definition in group.items" :key="definition.key" class="mobile-check-row" :class="{ selected: isTaskSelected(definition.key) }">
-                  <input v-model="selectedTaskTypes" type="checkbox" :value="definition.key" :disabled="running" />
+                  <input :checked="isTaskSelected(definition.key)" type="checkbox" :disabled="running" @change="setTaskSelected(definition.key, $event.target.checked)" />
                   <span>
                     <strong>{{ definition.label }} <span class="pill" :class="taskExecutionClass(definition)">{{ taskExecutionLabel(definition) }}</span></strong>
                     <small>{{ definition.description }}</small>
@@ -2437,7 +2473,7 @@ async function run() {
               </div>
               <div class="task-type-list">
                 <label v-for="definition in group.items" :key="definition.key" class="task-type-option" :class="{ selected: isTaskSelected(definition.key) }">
-                  <input v-model="selectedTaskTypes" type="checkbox" :value="definition.key" :disabled="running" />
+                  <input :checked="isTaskSelected(definition.key)" type="checkbox" :disabled="running" @change="setTaskSelected(definition.key, $event.target.checked)" />
                   <span>
                     <strong>
                       {{ definition.label }}
@@ -2594,7 +2630,7 @@ async function run() {
               <div><strong>{{ group.title }}</strong><span>{{ group.description }}</span></div>
             </div>
             <label class="automation-switch">
-              <input v-model="automationSettings[`${group.kind}Enabled`]" type="checkbox" />
+              <input :checked="group.enabled" type="checkbox" @change="setAutomationEnabled(group.kind, $event.target.checked)" />
               <span class="automation-switch-track"></span>
               <span>{{ group.enabled ? '已开启' : '已关闭' }}</span>
             </label>
@@ -2755,11 +2791,14 @@ async function run() {
       <div class="section-head daily-picker-head">
         <div>
           <h2 class="section-title">周活动日常</h2>
-          <div class="muted">只读取当前开放活动；零价格商品按 price=0 严格筛选，付费商品默认不自动化。</div>
+          <div class="muted">只读取当前开放活动；可在本卡直接取消，零价格周活动取消时会同步关闭后台调度。</div>
         </div>
-        <button class="btn small" :disabled="weeklyLoading || running || !selected.length" @click="loadWeeklyProgress">
-          {{ weeklyLoading ? '读取中…' : '读取周活动进度' }}
-        </button>
+        <div class="button-row">
+          <button class="btn small" :disabled="weeklyLoading || running || !selected.length" @click="loadWeeklyProgress">
+            {{ weeklyLoading ? '读取中…' : '读取周活动进度' }}
+          </button>
+          <button class="btn small danger" :disabled="running" @click="setTaskGroupSelection(WEEKLY_TASK_GROUP, false)">取消本组执行</button>
+        </div>
       </div>
       <div class="daily-safety-note">免费宝箱、免费金砖、免费招募等物品只领取 price=0 的条目；不会领取任何付费商品。</div>
       <div class="monthly-activity-list">
@@ -2777,7 +2816,10 @@ async function run() {
             <span>当前状态</span>
             <strong>{{ weeklyTaskStatus(item) }}</strong>
           </div>
-          <div class="daily-task-action">{{ item.action === 'legionPearl' ? '仅商品 6 · num=1' : item.action === 'freeGoods' ? '仅 price=0' : '今日答题与奖励' }}</div>
+          <div class="daily-task-action weekly-task-cancel">
+            <span>{{ item.action === 'legionPearl' ? '只读检查' : item.action === 'freeGoods' ? '仅 price=0' : '今日答题与奖励' }}</span>
+            <button class="btn small danger" type="button" :disabled="running" @click="setTaskSelected(item.key, false)">取消执行</button>
+          </div>
         </div>
       </div>
     </section>

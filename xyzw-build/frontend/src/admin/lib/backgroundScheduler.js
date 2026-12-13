@@ -272,7 +272,11 @@ export function createBackgroundSchedulerClient({
 
   async function runTask(task, { force = true, accountKey = '' } = {}) {
     if (!BACKGROUND_TASKS.includes(task)) throw new Error(`未知的后台任务：${task}`);
-    await syncSettings();
+    if (android && service?.phase !== 'ready') {
+      await startService({ requestNotifications: false });
+    } else {
+      await syncSettings();
+    }
     const response = await requestJson('/api/background/run', {
       method: 'POST',
       body: { force, task, accountKey },
