@@ -59,6 +59,7 @@ import {
   runWeeklyLegionPearl,
   TaskConnectionRecovery,
   isConnectionFailure,
+  sleep,
   testAccount,
   withRole,
 } from '../lib/game.js';
