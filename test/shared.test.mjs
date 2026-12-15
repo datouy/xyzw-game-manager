@@ -91,7 +91,13 @@ test('account deduplication prefers role, uid, id then name', () => {
 });
 
 test('scheduler persists due work, retries and recovers interrupted jobs', () => {
-  const settings = normalizeSchedulerSettings({ hangupIntervalHours: 2, activityFreeEnabled: true });
+  const settings = normalizeSchedulerSettings({
+    hangupEnabled: true,
+    saltEnabled: true,
+    legacyEnabled: true,
+    activityFreeEnabled: true,
+    hangupIntervalHours: 2,
+  });
   let state = ensureJobs(createSchedulerState(1_000), ['account-1'], settings, 1_000);
   assert.equal(Object.keys(state.jobs).length, 4);
   assert.equal(dueJobs(state, settings, 1_000).length, 4);
@@ -103,7 +109,7 @@ test('scheduler persists due work, retries and recovers interrupted jobs', () =>
 
   state = markRunning(state, 'salt:account-1', 3_000);
   state = markSuccess(state, 'salt:account-1', settings, { message: 'ok', claimed: false, durationMs: 50 }, 4_000);
-  assert.equal(state.jobs['salt:account-1'].nextDueAt, 4_000 + 30 * 60 * 1000);
+  assert.equal(state.jobs['salt:account-1'].nextDueAt, 4_000 + 60 * 60 * 1000);
 
   state.jobs['legacy:account-1'].status = 'running';
   const recovered = recoverInterruptedJobs(state, 5_000);
@@ -344,11 +350,12 @@ test('battle passes and club goods are discovered without fixed ids', () => {
   });
 });
 
-test('daily boss uses the role id and stays read-only', () => {
+test('daily boss uses the role id with the verified challenge path', () => {
   const state = readDailyBossState({ bossId: 9907 }, { currentHP: 100 });
   assert.equal(state.bossId, 9907);
   assert.equal(state.bossIdKnown, true);
-  assert.equal(state.writeAllowed, false);
+  assert.equal(state.writeAllowed, true);
+  assert.match(state.reason, /fight_startboss/);
   assert.equal(readDailyBossState({}, null).bossIdKnown, false);
 });
 
@@ -360,7 +367,7 @@ test('mainline remains read-only without a verified submit command', () => {
   const progress = createMainlineProgress(1_000);
   const decision = evaluateMainlineAttempt(state, normalizeMainlinePolicy({ targetLevelId: 101 }), progress, 1_000);
   assert.equal(decision.allowed, false);
-  assert.match(decision.reasons.join('|'), /没有可靠的主线战斗提交协议样本/);
+  assert.match(decision.reasons.join('|'), /尚无可靠的主线结算与关卡推进命令样本/);
 
   const next = updateMainlineProgress(progress, state, { ...state, roleLevelId: 100 });
   assert.equal(next.stuckAttempts, 1);

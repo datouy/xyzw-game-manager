@@ -208,6 +208,13 @@ test('background engine persists success, failure retry, health and restart reco
     legacy: async () => ({ claimed: true, message: 'legacy ok' }),
     activityFree: async () => ({ claimed: false, message: 'activity ok' }),
   });
+  first.engine.updateSettings({
+    hangupEnabled: true,
+    saltEnabled: true,
+    legacyEnabled: true,
+    activityFreeEnabled: true,
+    notificationsEnabled: true,
+  });
   const failed = await first.engine.runDue();
   assert.equal(failed.ok, false);
   assert.equal(first.notifications.length, 1);
@@ -234,6 +241,7 @@ test('background engine persists success, failure retry, health and restart reco
   });
   const started = second.start();
   assert.equal(started.recovered, 1);
+  await new Promise((resolve) => setTimeout(resolve, 10));
   await second.stop();
   assert.equal(attempts, 1);
   assert.equal(second.health().accounts[0].summary.successCount >= 1, true);
@@ -250,6 +258,7 @@ test('background engine retries only incomplete accounts on demand', async () =>
     legacy: async () => ({ message: 'ok' }),
     activityFree: async () => ({ message: 'ok' }),
   });
+  fixture.engine.updateSettings({ hangupEnabled: true });
   await fixture.engine.runDue();
   const retried = await fixture.engine.retryIncomplete();
   assert.equal(retried.ok, true);
