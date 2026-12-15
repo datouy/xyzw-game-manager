@@ -2677,6 +2677,15 @@ export const DAILY_TASKS = Object.freeze([
 ]);
 
 const DAILY_TASK_BY_ID = new Map(DAILY_TASKS.map((task) => [task.id, task]));
+export const TASK_DAILY_ACTION_IDS = Object.freeze({
+  share: 2,
+  'gift-coins': 3,
+  recruit: 4,
+  'gold-touch': 6,
+  'open-box': 7,
+  blackmarket: 12,
+  arena: 13,
+});
 const ROLE_REQUEST = { clientVersion: CLIENT_VERSION, inviteUid: 0, platform: 'hortor', platformExt: 'mix', scene: '' };
 
 export const BLACK_MARKET_GOODS = Object.freeze([
@@ -2960,6 +2969,23 @@ export function getDailyTaskProgress(role, taskId) {
   return { current: dailyProgressValue(role, task), target: task.target, complete: dailyProgressValue(role, task) >= task.target };
 }
 
+export function getTaskDailyActionId(taskKey) {
+  return TASK_DAILY_ACTION_IDS[taskKey] || null;
+}
+
+export function getTaskDailySkipReason(role, taskKey, options = {}) {
+  const taskId = getTaskDailyActionId(taskKey);
+  if (!taskId) return '';
+  const progress = getDailyTaskProgress(role, taskId);
+  if (!progress?.complete) return '';
+  if (taskKey === 'arena') {
+    // 竞技场允许把本日目标设得高于每日任务的 3 场；目标未达成时继续补齐缺口。
+    const arenaProgress = arenaRemainingToGoal(role, normalizeArenaCount(options?.arenaCount, 3));
+    if (arenaProgress.remaining > 0) return '';
+  }
+  return `今日已完成（${progress.current}/${progress.target}），自动跳过`;
+}
+
 export function getAdditionalDailyTasks(role) {
   const knownIds = new Set(DAILY_TASKS.map((task) => task.id));
   return Object.keys(role?.dailyTask?.complete || {})
@@ -2987,6 +3013,7 @@ async function sendNoReply(agent, command, body = {}, waitMs = 3000) {
 }
 
 async function executeDailyTask(agent, task, quantity, options = {}) {
+  throwIfCancelled(options);
   if (task.id === 2) {
     await sendNoReply(agent, 'system_mysharecallback', { isSkipShareCard: true, type: 2 });
     return { performed: 1, quantity: 1 };
@@ -2997,6 +3024,7 @@ async function executeDailyTask(agent, task, quantity, options = {}) {
   }
   if (task.id === 4) {
     for (let index = 0; index < quantity; index += 1) {
+      throwIfCancelled(options);
       await sendCommand(agent, 'hero_recruit', { recruitType: 3, recruitNumber: 1 }, 10000);
       if (index < quantity - 1) await sleep(180);
     }
@@ -3004,6 +3032,7 @@ async function executeDailyTask(agent, task, quantity, options = {}) {
   }
   if (task.id === 5) {
     for (let index = 0; index < quantity; index += 1) {
+      throwIfCancelled(options);
       await sendCommand(agent, 'system_claimhangupreward', {}, 10000);
       if (index < quantity - 1) await sleep(180);
     }
@@ -3011,6 +3040,7 @@ async function executeDailyTask(agent, task, quantity, options = {}) {
   }
   if (task.id === 6) {
     for (let index = 0; index < quantity; index += 1) {
+      throwIfCancelled(options);
       await sendNoReply(agent, 'system_buygold', { buyNum: 1 });
       if (index < quantity - 1) await sleep(180);
     }
@@ -3037,7 +3067,8 @@ async function executeDailyTask(agent, task, quantity, options = {}) {
   throw new Error('当前任务暂不支持自动执行');
 }
 
-async function claimDailyTaskRewards(agent, role) {
+async function claimDailyTaskRewards(agent, role, options = {}) {
+  throwIfCancelled(options);
   let latestRole = role;
   try {
     latestRole = await readRole(agent);
@@ -3049,22 +3080,25 @@ async function claimDailyTaskRewards(agent, role) {
   // 原版游戏固定检查 1-10 号任务点；未完成的任务会由服务器拒绝，不会产生消耗。
   for (let taskId = 1; taskId <= 10; taskId += 1) {
     try {
+      throwIfCancelled(options);
       await sendNoReply(agent, 'task_claimdailypoint', { taskId }, 1200);
       attempts += 1;
     } catch (error) {
-      if (error?.safetyStop) throw error;
+      if (error?.cancelled || error?.safetyStop) throw error;
       // 未达到领取条件时游戏会拒绝，这里只领取已满足条件的奖励。
     }
   }
   for (const command of ['task_claimdailyreward', 'task_claimweekreward']) {
     try {
+      throwIfCancelled(options);
       await sendCommand(agent, command, { rewardId: 0 }, 5000);
       attempts += 1;
     } catch (error) {
-      if (error?.safetyStop) throw error;
+      if (error?.cancelled || error?.safetyStop) throw error;
       // 没有可领取的总奖励时继续，不影响已经完成的日常任务。
     }
   }
+  throwIfCancelled(options);
   try {
     latestRole = await readRole(agent);
   } catch {
@@ -3237,6 +3271,7 @@ export async function runDailyPlan(agent, role, options = {}) {
   const items = [];
 
   for (const task of DAILY_TASKS) {
+    throwIfCancelled(options);
     if (!selectedIds.has(task.id)) continue;
     if (!task.executable) {
       items.push({ id: task.id, label: task.label, ok: false, skipped: true, message: '该任务为自动完成或暂不支持执行' });
@@ -3288,6 +3323,7 @@ export async function runDailyPlan(agent, role, options = {}) {
         message: result.detail || `已执行 ${result.performed} 次${task.quantityIsResourceAmount ? `，共 ${result.quantity} ${task.quantityUnit || '个'}` : ''}`,
       });
     } catch (error) {
+      if (error?.cancelled || error?.safetyStop) throw error;
       items.push({
         id: task.id,
         label: task.label,
@@ -3301,13 +3337,19 @@ export async function runDailyPlan(agent, role, options = {}) {
     await sleep(180);
   }
 
+  throwIfCancelled(options);
   let nextRole = role;
   try {
     nextRole = await readRole(agent);
   } catch {
     // 任务命令已经完成时，即使刷新失败也保留本次逐项结果。
   }
-  const rewardClaim = options.claimRewards ? await claimDailyTaskRewards(agent, nextRole) : null;
+  let rewardClaim = null;
+  if (options.claimRewards) {
+    throwIfCancelled(options);
+    rewardClaim = await claimDailyTaskRewards(agent, nextRole, options);
+    throwIfCancelled(options);
+  }
   if (rewardClaim?.role) nextRole = rewardClaim.role;
 
   const executed = items.filter((item) => item.ok && !item.skipped);

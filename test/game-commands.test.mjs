@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 
 import {
   claimBattlePassRewards,
+  getTaskDailyActionId,
+  getTaskDailySkipReason,
   runEvotower,
   runDailyBoss,
+  runDailyPlan,
   runMonthlyActivityFill,
   runTower,
   runWeeklyFreeGoods,
@@ -234,15 +237,28 @@ test('unknown prices and club purchases stay read-only', async () => {
   assert.deepEqual(commandNames(club.calls), ['legion_storegoodslist']);
 });
 
-test('daily boss and mainline remain read-only without verified submit commands', async () => {
+test('daily boss challenges with verified response while mainline stays read-only', async () => {
   const { agent, calls } = fakeAgent({
     boss_getstate: { code: 0, body: { state: 1 } },
+    fight_startboss: {
+      code: 0,
+      body: {
+        battleData: {
+          id: 321,
+          mode: 5,
+          version: 2,
+          leftTeam: { roleId: '10001', team: { 0: { heroId: 1 } } },
+          rightTeam: { team: { 0: { heroId: 2 } } },
+        },
+      },
+    },
   });
-  const boss = await runDailyBoss(agent, role({ bossId: 321 }), 3);
-  assert.equal(boss.readOnly, true);
-  assert.equal(boss.completed, 0);
-  assert.equal(boss.requested, 3);
-  assert.deepEqual(commandNames(calls), ['boss_getstate']);
+  const boss = await runDailyBoss(agent, role({ bossId: 321 }), 1);
+  assert.equal(boss.readOnly, false);
+  assert.equal(boss.ok, true);
+  assert.equal(boss.completed, 1);
+  assert.equal(boss.requested, 1);
+  assert.deepEqual(commandNames(calls), ['boss_getstate', 'fight_startboss', 'boss_getstate']);
 
   const mainline = readMainlineState(role(), {
     battleData: {
@@ -254,7 +270,7 @@ test('daily boss and mainline remain read-only without verified submit commands'
     },
   });
   assert.equal(mainline.submitAvailable, false);
-  assert.match(mainline.submitReason, /没有可靠的主线战斗提交协议样本/);
+  assert.match(mainline.submitReason, /尚无可靠的主线结算与关卡推进命令样本/);
 });
 
 test('page protocol changes block every later command until protection is cleared', async () => {
@@ -347,6 +363,81 @@ test('push transport falls back to the single reply without resending the comman
   assert.equal(result.responseCommand, 'study_startgameresp');
   assert.equal(result.payload.body.started, true);
   assert.deepEqual(commandNames(calls), ['study_startgame']);
+});
+
+test('daily makeup runs selected unfinished tasks and can be cancelled safely', async () => {
+  const dailyTask = { complete: { 2: 1, 14: 0 } };
+  const fixture = fakeAgent({
+    role_getroleinfo: { code: 0, body: { role: role({ dailyTask }) } },
+  });
+  const report = await runDailyPlan(fixture.agent, role({ dailyTask }), {
+    selectedIds: [2, 14],
+    mode: 'fill',
+    claimRewards: false,
+  });
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.items.map((item) => [item.id, item.ok, item.skipped]), [
+    [2, true, true],
+    [14, true, false],
+  ]);
+  assert.deepEqual(commandNames(fixture.calls), ['bottlehelper_claim', 'role_getroleinfo']);
+
+  const control = new AbortController();
+  const cancelling = fakeAgent({
+    system_mysharecallback: () => {
+      control.abort();
+      return { cmd: 'system_mysharecallback', code: 0, synced: false };
+    },
+  });
+  await assert.rejects(
+    runDailyPlan(cancelling.agent, role({ dailyTask: { complete: { 2: 0, 14: 0 } } }), {
+      selectedIds: [2, 14],
+      mode: 'fill',
+      claimRewards: false,
+      signal: control.signal,
+    }),
+    (error) => error.cancelled === true,
+  );
+  assert.deepEqual(commandNames(cancelling.calls), ['system_mysharecallback']);
+});
+
+test('daily-linked checklist tasks skip completed work and keep unfinished work runnable', () => {
+  const completed = role({
+    dailyTask: {
+      complete: {
+        2: 1,
+        3: -1,
+        4: 2,
+        6: 3,
+        7: 3,
+        12: 1,
+        13: -1,
+      },
+    },
+  });
+  for (const [taskKey, dailyTaskId] of [
+    ['share', 2],
+    ['gift-coins', 3],
+    ['recruit', 4],
+    ['gold-touch', 6],
+    ['open-box', 7],
+    ['blackmarket', 12],
+    ['arena', 13],
+  ]) {
+    assert.equal(getTaskDailyActionId(taskKey), dailyTaskId);
+    assert.match(getTaskDailySkipReason(completed, taskKey), /今日已完成.*自动跳过/);
+  }
+  assert.equal(getTaskDailyActionId('task-rewards'), null);
+  assert.equal(getTaskDailySkipReason(completed, 'task-rewards'), '');
+  const unfinished = role({ dailyTask: { complete: { 12: 0, 13: 2 } } });
+  assert.equal(getTaskDailySkipReason(unfinished, 'blackmarket'), '');
+  assert.equal(getTaskDailySkipReason(unfinished, 'arena'), '');
+
+  const arenaGoalIncomplete = role({ dailyTask: { complete: { 13: -1 } } });
+  assert.match(getTaskDailySkipReason(arenaGoalIncomplete, 'arena'), /自动跳过/);
+  assert.equal(getTaskDailySkipReason(arenaGoalIncomplete, 'arena', { arenaCount: 5 }), '');
+  const arenaGoalFinished = role({ dailyTask: { complete: { 13: 5 } } });
+  assert.match(getTaskDailySkipReason(arenaGoalFinished, 'arena', { arenaCount: 5 }), /自动跳过/);
 });
 
 test('account lease conflicts stop before a game connection is opened', async () => {
