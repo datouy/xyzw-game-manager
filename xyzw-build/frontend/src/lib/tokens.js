@@ -25,6 +25,7 @@ export const BACKUP_SETTINGS_KEYS = Object.freeze([
   'xyzwHangupScheduleV1',
   'xyzwLegacyScheduleV1',
   'xyzwSaltScheduleV1',
+  'xyzwRunHistoryV1',
 ]);
 
 const TOKEN_REFRESH_COOLDOWN_MS = 45_000;
@@ -461,6 +462,11 @@ export async function readCachedAccountBin(account) {
     const row = session.bin(key);
     if (row?.buffer) return { key: row.key, buffer: row.buffer, updatedAt: row.updatedAt || '' };
   }
+  const roleId = roleIdFromAccount(account);
+  if (roleId) {
+    const row = session.bins().find((item) => String(item.roleId || '') === roleId);
+    if (row?.buffer) return { key: row.key, buffer: row.buffer, updatedAt: row.updatedAt || '' };
+  }
   return null;
 }
 
@@ -563,8 +569,7 @@ export async function refreshAccountTokenFromBin(account, dependencies = {}) {
       }
       cached = { key: '', buffer: captured };
     }
-    const source = cached.buffer || cached;
-    const binKey = cached.key || stableBinKey(account) || account?.name || '';
+    let source = cached.buffer || cached;
 
     let converted;
     try {
@@ -581,13 +586,32 @@ export async function refreshAccountTokenFromBin(account, dependencies = {}) {
     }
 
     const expectedRoleId = roleIdFromAccount(account);
-    const actualRoleId = normalizedRoleId(role?.roleId || role?.id);
+    let actualRoleId = normalizedRoleId(role?.roleId || role?.id);
     if (expectedRoleId && actualRoleId && expectedRoleId !== actualRoleId) {
-      throw new Error(
+      const mismatch = new Error(
         `bin 当前续签到“${role?.name || actualRoleId}”，与角色“${account?.name || expectedRoleId}”不一致；`
         + '请在游戏中切换到该角色后重新抓取 bin。',
       );
+      let captured = null;
+      try {
+        captured = dependencies.fetchCaptureBin
+          ? await dependencies.fetchCaptureBin(account)
+          : await fetchCaptureBin(account);
+      } catch (_) {}
+      if (!captured) throw mismatch;
+      try {
+        converted = await (dependencies.convertBin || binToToken)(captured);
+        role = await (dependencies.verifyToken || verifyToken)(converted.token);
+        actualRoleId = normalizedRoleId(role?.roleId || role?.id);
+      } catch (error) {
+        throw new Error(`抓包记录中的 bin 也无法用于续签：${error.message}`);
+      }
+      if (expectedRoleId !== actualRoleId) throw mismatch;
+      source = captured;
+      cached = { key: '', buffer: captured };
     }
+
+    const binKey = cached.key || stableBinKey(account) || account?.name || '';
 
     let binRow = null;
     if (!cached.key && binKey) {
@@ -726,6 +750,39 @@ export async function saveCapturedAccount(account) {
   await commitAccountsAndBins(list, bins);
   if (capturedBin) clearTokenRefreshCooldown(item);
   return { ...item, autoRefreshReady: Boolean(capturedBin || existing?.binKey), credentialStatus: getCredentialStatus() };
+}
+
+export async function renameAccount(account, nextName) {
+  await hydrateCredentials();
+  const name = String(nextName || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  if (!name) throw new Error('角色名称不能为空');
+  const list = mergeTokenRecords(readTokens());
+  const roleId = roleIdFromAccount(account);
+  const uid = uidFromAccount(account);
+  let index = roleId ? list.findIndex((item) => roleIdFromAccount(item) === roleId) : -1;
+  if (index < 0 && account?.id) index = list.findIndex((item) => String(item?.id || '') === String(account.id));
+  if (index < 0 && uid) index = list.findIndex((item) => uidFromAccount(item) === uid && item?.name === account?.name);
+  if (index < 0) index = list.findIndex((item) => item?.name === account?.name);
+  if (index < 0) throw new Error('没有找到要重命名的角色');
+
+  const existing = list[index];
+  if (existing.name === name) return existing;
+  const cachedBin = await readCachedAccountBin(existing);
+  const updated = {
+    ...existing,
+    name,
+    nameSource: 'manual',
+    binKey: existing.binKey || cachedBin?.key || '',
+    updatedAt: new Date().toISOString(),
+  };
+  list[index] = updated;
+  const bins = session.bins().map((row) => (
+    updated.binKey && row.key === updated.binKey
+      ? { ...row, name, roleId: roleId || row.roleId || '' }
+      : row
+  ));
+  await commitAccountsAndBins(list, bins);
+  return updated;
 }
 
 export async function updateAccountIdentity(account, role) {

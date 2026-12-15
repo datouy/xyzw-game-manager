@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { acquireAccountLock, forceReleaseAccountLock, getAccountLockStatus, releaseAccountLock, renewAccountLock } from './account-lock.mjs';
 import { createBackgroundProxy } from './background/proxy.mjs';
 import { startBackgroundWorker } from './background/lifecycle.mjs';
+import { BON, decryptAny } from './xyzw-build/xyzw-proto.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -280,16 +281,16 @@ function startCapture() {
   capture.timeout = setTimeout(() => {
     if (!capture.running) return;
     pushLog('抓号已超过 5 分钟，自动停止并恢复网络代理');
-    stopCapture();
+    void stopCapture();
   }, 5 * 60 * 1000);
   capture.running = true;
   pushLog('抓号模式已开启：去游戏里登录 / 切换账号，这里会自动收');
   return { ok: true };
 }
 
-function stopCapture() {
+async function stopCapture() {
   if (!capture.running) return { ok: true, already: true };
-  syncLiveAccounts();
+  await syncLiveAccounts();
   if (capture.watcher) { clearInterval(capture.watcher); capture.watcher = null; }
   if (capture.timeout) { clearTimeout(capture.timeout); capture.timeout = null; }
   runPs('disable-proxy.ps1');
@@ -397,6 +398,40 @@ async function identifyPendingAccounts() {
 let converting = false;
 let liveAccountsRaw = '';
 const liveIdentityLog = new Map();
+const responseRoleTokenCache = new Map();
+
+async function responseRoleToken(binFile) {
+  const name = String(binFile || '').replace(/-request\.bin$/i, '-response.bin');
+  if (!name || name === binFile) return '';
+  const full = path.join(BINS_DIR, name);
+  let stat;
+  try { stat = fs.statSync(full); } catch (_) { return ''; }
+  const cacheKey = `${stat.size}:${stat.mtimeMs}`;
+  const cached = responseRoleTokenCache.get(name);
+  if (cached?.key === cacheKey) return cached.roleToken;
+  let roleToken = '';
+  try {
+    const packet = BON.decode(await decryptAny(new Uint8Array(await fsp.readFile(full))));
+    const data = packet?.body instanceof Uint8Array && packet.body.length
+      ? BON.decode(packet.body)
+      : packet;
+    roleToken = String(data?.roleToken || data?.token || '').trim();
+  } catch (_) {}
+  responseRoleTokenCache.set(name, { key: cacheKey, roleToken });
+  return roleToken;
+}
+
+async function captureBinForToken(token) {
+  let roleToken = '';
+  try { roleToken = String(JSON.parse(token)?.roleToken || '').trim(); } catch (_) {}
+  if (!roleToken) return '';
+  let files = [];
+  try { files = fs.readdirSync(BINS_DIR); } catch (_) { return ''; }
+  for (const file of files.filter((name) => /^authuser-.*-request\.bin$/i.test(name)).sort().reverse()) {
+    if (await responseRoleToken(file) === roleToken) return file;
+  }
+  return '';
+}
 
 function clearLiveAccountSource() {
   try { fs.unlinkSync(LIVE_ACCOUNTS_FILE); } catch (_) {}
@@ -427,7 +462,7 @@ function clearCaptureArtifacts() {
   }
 }
 
-function syncLiveAccounts() {
+async function syncLiveAccounts() {
   let raw = '';
   try { raw = fs.readFileSync(LIVE_ACCOUNTS_FILE, 'utf8'); } catch (_) { return 0; }
   if (!raw || raw === liveAccountsRaw) return 0;
@@ -451,6 +486,8 @@ function syncLiveAccounts() {
     const name = useIncomingName ? incomingName : existing.name;
     const server = row.server || existing?.server || '';
     const verified = Boolean(existing?.verified || (row.verified && !isPlaceholderAccountName(name)));
+    const matchedBin = await captureBinForToken(token);
+    const binFile = existingBinFile(matchedBin) || existingBinFile(existing?.binFile);
     const rec = {
       id: roleId,
       name: name || `角色 ${roleId}`,
@@ -458,13 +495,13 @@ function syncLiveAccounts() {
       roleId,
       uid,
       token,
-      binFile: existing?.binFile || '',
+      binFile,
       level: row.level || existing?.level || '',
       at: row.at || new Date().toISOString(),
       verified,
       source: 'game-session',
     };
-    if (!existing || existing.token !== rec.token || existing.name !== rec.name || existing.server !== rec.server || existing.verified !== rec.verified) {
+    if (!existing || existing.token !== rec.token || existing.name !== rec.name || existing.server !== rec.server || existing.verified !== rec.verified || existing.binFile !== rec.binFile) {
       changed++;
     }
     if (index >= 0) list[index] = rec;
@@ -480,7 +517,7 @@ function syncLiveAccounts() {
 }
 
 async function scanBins() {
-  syncLiveAccounts();
+  await syncLiveAccounts();
   if (converting) return;
   let files = [];
   try { files = fs.readdirSync(BINS_DIR); } catch (_) { return; }
@@ -620,7 +657,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname.startsWith('/api/background/')) return proxyBackground(req, res);
     if (pathname === '/api/capture/status') {
-      syncLiveAccounts();
+      await syncLiveAccounts();
       return j(res, 200, {
         running: capture.running,
         startedAt: capture.startedAt ? new Date(capture.startedAt).toISOString() : '',
@@ -634,9 +671,9 @@ const server = http.createServer(async (req, res) => {
       });
     }
     if (pathname === '/api/capture/start' && req.method === 'POST') return j(res, 200, startCapture());
-    if (pathname === '/api/capture/stop' && req.method === 'POST') return j(res, 200, stopCapture());
+    if (pathname === '/api/capture/stop' && req.method === 'POST') return j(res, 200, await stopCapture());
     if (pathname === '/api/capture/accounts') {
-      syncLiveAccounts();
+      await syncLiveAccounts();
       return j(res, 200, { accounts: loadAccounts() });
     }
     if (pathname === '/api/capture/bin') {

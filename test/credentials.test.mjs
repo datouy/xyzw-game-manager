@@ -118,10 +118,14 @@ test('credential session commits replace, bin retention and clear in order', asy
   });
   await session.hydrate();
   await session.replaceAll({
-    accounts: [account()],
+    accounts: [
+      account(),
+      account({ roleId: '10002', uid: '90002', name: '角色二', binKey: 'role:10002' }),
+    ],
     bins: [
       { key: 'role:10001', buffer: new Uint8Array([1]).buffer },
       { key: 'role:10002', buffer: new Uint8Array([2]).buffer },
+      { key: 'orphan:99999', buffer: new Uint8Array([3]).buffer },
     ],
   });
   assert.equal(session.bins().length, 2);
@@ -131,7 +135,7 @@ test('credential session commits replace, bin retention and clear in order', asy
   assert.equal(session.accounts().length, 0);
   assert.equal(session.bins().length, 0);
   assert.equal(secure.calls.clear, 1);
-  assert.deepEqual(changes, [0, 1, 1, 0]);
+  assert.deepEqual(changes, [0, 2, 2, 0]);
 });
 
 test('memory-only credential session is explicit and remains usable for one run', async () => {
