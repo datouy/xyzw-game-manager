@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
+import RunHistoryList from '../components/RunHistoryList.vue';
 import { useAccounts } from '../composables/useAccounts.js';
 import { pageHref } from '../../lib/buildMode.js';
 import { refreshAccountTokenFromBin, uidFromAccount } from '../../lib/tokens.js';
@@ -40,6 +41,8 @@ import {
   MONTHLY_ACTIVITY_OPTIONS,
   createDefaultBlackMarketConfig,
   completeStudyAnswerFeedback,
+  getTaskDailyActionId,
+  getTaskDailySkipReason,
   describeBlackMarketRule,
   evaluateBlackMarketRule,
   loadBlackMarketOffers,
@@ -63,6 +66,12 @@ import {
   testAccount,
   withRole,
 } from '../lib/game.js';
+import {
+  RUN_HISTORY_EVENT,
+  clearRunHistory,
+  loadRunHistory,
+  recordRunHistory,
+} from '../../shared/run-history.js';
 
 const route = useRoute();
 const {
@@ -110,12 +119,35 @@ const BACKGROUND_AUTOMATIC_TASKS = new Set(['battle-pass', 'weekly-free-goods'])
 const READ_ONLY_TASKS = new Set(['legion-pearl']);
 const allowedTasks = TASK_TYPES.map((item) => item.key);
 const DEFAULT_TASK_TYPES = TASK_TYPES.filter((item) => item.defaultSelected).map((item) => item.key);
+const TASK_PRESETS = Object.freeze([
+  { key: 'standard', label: '标准日常', description: '奖励、签到、周常与竞技场', tasks: [...DEFAULT_TASK_TYPES], tone: 'ok' },
+  { key: 'weekly', label: '周活动', description: '答题、零价物品与宝珠检查', tasks: ['trivia', 'weekly-free-goods', 'legion-pearl'], tone: 'ok' },
+  { key: 'tower', label: '爬塔专项', description: '普通塔、怪异塔与免费钥匙', tasks: ['normal-tower', 'evo-tower', 'evo-tower-keys'], tone: 'warn' },
+  { key: 'monthly', label: '月度补齐', description: '咸神争霸与普通捕获', tasks: ['monthly-arena', 'monthly-capture'], tone: 'warn' },
+]);
+const TASK_PRESET_BY_KEY = new Map(TASK_PRESETS.map((preset) => [preset.key, preset]));
+const TASK_FILTERS = Object.freeze([
+  { key: 'all', label: '全部' },
+  { key: 'free', label: '免费福利' },
+  { key: 'cost', label: '挑战与消耗' },
+  { key: 'auto', label: '可后台' },
+  { key: 'long', label: '长任务' },
+]);
 const TASK_BY_KEY = new Map(TASK_TYPES.map((item) => [item.key, item]));
 const DAILY_TASK_BY_ID = new Map(DAILY_TASKS.map((item) => [item.id, item]));
 const TASK_GROUPS = TASK_GROUP_DEFS.map((group) => ({
   ...group,
   items: TASK_TYPES.filter((item) => item.group === group.key),
 }));
+const EMPTY_TASK_COMPLETION = Object.freeze({
+  checked: 0,
+  completed: 0,
+  total: 0,
+  anyComplete: false,
+  allComplete: false,
+  partial: false,
+  label: '',
+});
 const WEEKLY_TASK_GROUP = TASK_GROUPS.find((group) => group.key === 'weekly');
 const TASK_PLANS_STORAGE_KEY = 'xyzwTaskPlansV1';
 const ACTIVE_TASK_PLAN_STORAGE_KEY = 'xyzwTaskPlanActiveV1';
@@ -128,7 +160,13 @@ const STANDARD_PLAN_ID = '';
 const MAX_CONNECTION_SESSIONS = 24;
 const requestedTask = String(route.query.task || '').replaceAll('_', '-');
 const requestedTasks = requestedTask === 'towers' ? ['normal-tower', 'evo-tower', 'evo-tower-keys'] : [requestedTask];
-const hasTaskQuery = requestedTasks.every((key) => allowedTasks.includes(key));
+const requestedPreset = String(route.query.preset || '');
+const requestedPresetDefinition = TASK_PRESET_BY_KEY.get(requestedPreset) || null;
+const hasRequestedTask = Boolean(requestedTask) && requestedTasks.every((key) => allowedTasks.includes(key));
+const hasTaskQuery = hasRequestedTask || Boolean(requestedPresetDefinition);
+const requestedTaskSelection = requestedPresetDefinition
+  ? [...requestedPresetDefinition.tasks]
+  : requestedTasks;
 const MOBILE_TABS = [
   { key: 'daily', label: '日常任务', icon: '今' },
   { key: 'club', label: '俱乐部', icon: '俱' },
@@ -142,8 +180,12 @@ const MOBILE_CLUB_TASKS = TASK_TYPES.filter((item) => ['legion-sign-in', 'legion
 const MOBILE_ACTIVITY_TASKS = MOBILE_ACTIVITY_GROUPS.flatMap((group) => group.items);
 const MOBILE_ACTIVITY_TASK_KEYS = new Set(MOBILE_ACTIVITY_TASKS.map((item) => item.key));
 const mobileTaskTab = ref(
-  route.hash === '#automation'
+  route.query.panel === 'history'
     ? 'tools'
+    : route.hash === '#automation'
+    ? 'tools'
+    : ['weekly', 'tower', 'monthly'].includes(requestedPreset)
+      ? 'activity'
     : requestedTask === 'towers' || MOBILE_ACTIVITY_TASK_KEYS.has(requestedTask)
       ? 'activity'
       : ['legion-sign-in', 'legion-boss'].includes(requestedTask)
@@ -159,14 +201,18 @@ const selected = ref(
 const running = ref(false);
 const hasCurrentStandardRevision = localStorage.getItem(STANDARD_PLAN_REVISION_KEY) === STANDARD_PLAN_REVISION;
 const storedTaskSelection = hasTaskQuery || !hasCurrentStandardRevision ? null : loadTaskSelection();
-const selectedTaskTypes = ref(hasTaskQuery ? requestedTasks : (storedTaskSelection ?? [...DEFAULT_TASK_TYPES]));
+const selectedTaskTypes = ref(hasTaskQuery ? requestedTaskSelection : (storedTaskSelection ?? [...DEFAULT_TASK_TYPES]));
 const results = reactive([]);
 const logs = ref([]);
+const taskSearch = ref('');
+const taskFilter = ref('all');
 const dailyMode = ref('fill');
 const dailyCounts = reactive(Object.fromEntries(DAILY_TASKS.map((item) => [item.id, item.defaultQuantity || 1])));
 const arenaCount = ref(loadArenaCount());
 const dailySnapshots = reactive({});
 const dailyLoading = ref(false);
+const dailyMakeupSelections = reactive({});
+const dailyMakeupRunning = ref(false);
 let dailyStatusTimer = null;
 const BLACK_MARKET_STORAGE_KEY = 'xyzwBlackMarketConfigV2';
 const blackMarketConfig = reactive(loadBlackMarketConfig());
@@ -178,6 +224,7 @@ const monthlyProgressMarks = new Map();
 const weeklySnapshots = reactive({});
 const weeklyLoading = ref(false);
 const savedTaskPlans = ref(loadTaskPlans());
+const runHistory = ref(loadRunHistory({ limit: 20 }));
 const rememberedPlanId = localStorage.getItem(ACTIVE_TASK_PLAN_STORAGE_KEY) || '';
 const activePlanId = ref(
   !hasTaskQuery
@@ -235,6 +282,10 @@ const selectedUnknownWechatCount = computed(() => (
   selectedAccounts.value.filter((account) => !uidFromAccount(account)).length
 ));
 
+const enabledBlackMarketRuleCount = computed(() => {
+  return Object.keys(blackMarketConfig.rules).filter((id) => blackMarketRuleConfigured(blackMarketConfig.rules[id])).length;
+});
+
 const selectedDailyTasks = computed(() => TASK_TYPES
   .filter((item) => item.kind === 'daily' && isTaskSelected(item.key))
   .map((item) => ({ ...item, daily: DAILY_TASK_BY_ID.get(item.action) })));
@@ -267,6 +318,45 @@ const dailyStatusAccounts = computed(() => selectedAccounts.value.map((account) 
       : Number.isFinite(numeric)
         ? Math.max(0, Math.min(target, numeric))
         : 0;
+    const executable = Boolean(definition?.executable);
+    const blackMarketBlocked = id === 12 && enabledBlackMarketRuleCount.value <= 0;
+    const fillable = Boolean(snapshot && !snapshot.error && !finished && executable && !blackMarketBlocked);
+    const costly = fillable && (
+      ['3', '7', '12', '13'].includes(String(id))
+      || (id === 4 && current >= 1)
+    );
+    let badgeText = '';
+    let badgeTone = '';
+    if (snapshot && !finished) {
+      if (!definition) {
+        badgeText = '暂不支持';
+      } else if (!executable) {
+        badgeText = '自动完成';
+      } else if (blackMarketBlocked) {
+        badgeText = '需配置规则';
+        badgeTone = 'blocked';
+      } else if (costly) {
+        badgeText = '消耗';
+        badgeTone = 'warn';
+      }
+    }
+    let fillHint = '';
+    if (!snapshot) {
+      fillHint = '尚未读取任务状态';
+    } else if (finished) {
+      fillHint = '已完成，无需补全';
+    } else if (!definition) {
+      fillHint = '未知任务暂不支持自动补全';
+    } else if (!executable) {
+      fillHint = definition.automatic ? '连接角色后由游戏自动完成' : '当前任务暂不支持自动补全';
+    } else if (blackMarketBlocked) {
+      fillHint = '请先在黑市购买区启用至少一条购买规则';
+    } else {
+      const costHint = costly
+        ? (id === 4 ? '本次会消耗招募令' : id === 7 ? '默认开启 10 个宝箱，会消耗宝箱' : `注意：${definition.cost}`)
+        : '不会额外消耗资源';
+      fillHint = `可补全：${definition.description} ${costHint}`;
+    }
     return {
       id,
       label: definition?.label || `每日任务 #${id}`,
@@ -280,6 +370,11 @@ const dailyStatusAccounts = computed(() => selectedAccounts.value.map((account) 
             : raw == null
               ? '未返回进度'
               : `进度 ${raw}`,
+      fillable,
+      costly,
+      badgeText,
+      badgeTone,
+      fillHint,
     };
   });
   return {
@@ -302,6 +397,110 @@ const dailyStatusLatestAt = computed(() => {
   return timestamps.length ? Math.max(...timestamps) : 0;
 });
 
+const taskCompletionStates = computed(() => {
+  const states = {};
+  const total = selectedAccounts.value.length;
+  for (const definition of TASK_TYPES) {
+    const dailyTaskId = getTaskDailyActionId(definition.key);
+    if (!dailyTaskId) continue;
+    let checked = 0;
+    let completed = 0;
+    for (const status of dailyStatusAccounts.value) {
+      if (!status.snapshot || status.error) continue;
+      checked += 1;
+      const skipReason = getTaskDailySkipReason(
+        { dailyTask: { complete: status.snapshot.complete || {} } },
+        definition.key,
+        { arenaCount: arenaCount.value },
+      );
+      if (skipReason) completed += 1;
+    }
+    states[definition.key] = {
+      checked,
+      completed,
+      total,
+      anyComplete: completed > 0,
+      allComplete: total > 0 && checked === total && completed === total,
+      partial: completed > 0 && completed < total,
+      label: total > 0 && checked === total && completed === total
+        ? '今日已完成 · 自动跳过'
+        : completed > 0
+          ? `${completed}/${total} 个角色已完成`
+          : '',
+    };
+  }
+  return states;
+});
+
+function taskCompletionState(definition) {
+  return taskCompletionStates.value[definition?.key] || EMPTY_TASK_COMPLETION;
+}
+
+const selectedDailyMakeupEntries = computed(() => dailyStatusAccounts.value
+  .map((status) => {
+    const tasks = status.tasks.filter((task) => (
+      task.fillable
+      && !task.complete
+      && isDailyMakeupSelected(status.key, task.id)
+    ));
+    return {
+      key: status.key,
+      name: status.name,
+      tasks,
+      taskIds: tasks.map((task) => task.id),
+    };
+  })
+  .filter((entry) => entry.taskIds.length));
+
+const selectedDailyMakeupCount = computed(() => (
+  selectedDailyMakeupEntries.value.reduce((total, entry) => total + entry.taskIds.length, 0)
+));
+
+const selectedDailyMakeupAccountCount = computed(() => selectedDailyMakeupEntries.value.length);
+
+const selectedDailyMakeupUniqueTaskCount = computed(() => (
+  new Set(selectedDailyMakeupEntries.value.flatMap((entry) => entry.taskIds)).size
+));
+
+const selectedDailyMakeupCostCount = computed(() => (
+  selectedDailyMakeupEntries.value.reduce((total, entry) => (
+    total + entry.tasks.filter((task) => task.costly).length
+  ), 0)
+));
+
+const fillableDailyMakeupCount = computed(() => dailyStatusAccounts.value.reduce((total, status) => (
+  total + status.tasks.filter((task) => task.fillable && !task.complete).length
+), 0));
+
+const dailyMakeupSummaryTitle = computed(() => {
+  if (dailyMakeupRunning.value) return '正在补全已勾选的未完成项…';
+  if (selectedDailyMakeupCount.value) {
+    return `已勾选 ${selectedDailyMakeupCount.value} 项 · ${selectedDailyMakeupAccountCount.value} 个角色`;
+  }
+  if (fillableDailyMakeupCount.value) return `检测到 ${fillableDailyMakeupCount.value} 项可补全的未完成任务`;
+  if (dailyStatusLoadedCount.value) return '当前没有可勾选的未完成任务';
+  return '等待检测任务状态';
+});
+
+const dailyMakeupSummaryDetail = computed(() => {
+  if (dailyMakeupRunning.value) {
+    return '只执行已勾选且尚未完成的项目，完成后会自动刷新任务进度。';
+  }
+  if (selectedDailyMakeupCount.value) {
+    if (selectedDailyMakeupCostCount.value) {
+      return `仅执行已勾选项目，其中 ${selectedDailyMakeupCostCount.value} 项会消耗资源，请核对后补全，完成后会检查任务奖励。`;
+    }
+    return '仅执行已勾选且未完成的项目，不会改动其他任务；完成后会刷新进度并检查任务奖励。';
+  }
+  if (fillableDailyMakeupCount.value) {
+    return '只可勾选未完成且支持自动补全的项目；带“消耗”标记的任务会真实扣除对应资源。';
+  }
+  if (dailyStatusLoadedCount.value) {
+    return '自动完成的任务无需勾选；暂不支持的项目会显示对应提示。';
+  }
+  return '点击“立即检测”读取角色当前进度，再勾选未完成任务进行补全。';
+});
+
 const canRun = computed(() => {
   if (!selected.value.length || !selectedTaskTypes.value.length || running.value) return false;
   return true;
@@ -309,6 +508,7 @@ const canRun = computed(() => {
 
 const canPauseLongTask = computed(() => (
   running.value
+  && !dailyMakeupRunning.value
   && selectedTaskTypes.value.some((key) => ['normal-tower', 'evo-tower', 'monthly-arena', 'monthly-capture'].includes(key))
 ));
 
@@ -323,6 +523,59 @@ const blockingReasons = computed(() => {
 const selectedTaskLabels = computed(() => {
   return TASK_TYPES.filter((item) => selectedTaskTypes.value.includes(item.key)).map((item) => item.label);
 });
+
+const selectedTaskSkipStats = computed(() => {
+  let skippedAssignments = 0;
+  const fullyCompleted = [];
+  const partiallyCompleted = [];
+  for (const definition of TASK_TYPES) {
+    if (!isTaskSelected(definition.key)) continue;
+    const state = taskCompletionState(definition);
+    if (!state.anyComplete) continue;
+    skippedAssignments += state.completed;
+    if (state.allComplete) fullyCompleted.push(definition.label);
+    else if (state.partial) partiallyCompleted.push(definition.label);
+  }
+  return {
+    skippedAssignments,
+    fullyCompletedLabels: fullyCompleted,
+    partiallyCompletedLabels: partiallyCompleted,
+    fullyCompletedTaskCount: fullyCompleted.length,
+    effectiveTaskTypeCount: Math.max(0, selectedTaskTypes.value.length - fullyCompleted.length),
+  };
+});
+
+const runButtonLabel = computed(() => {
+  if (dailyMakeupRunning.value) return '正在补全已勾选的每日任务…';
+  if (running.value) return '执行中…';
+  if (!selected.value.length || !selectedTaskTypes.value.length) return '请先选择角色和任务';
+  const skipped = selectedTaskSkipStats.value.skippedAssignments;
+  if (skipped) return `对 ${selected.value.length} 个角色执行待办（预计跳过 ${skipped} 项已完成）`;
+  return `对 ${selected.value.length} 个角色执行 ${selectedTaskTypes.value.length} 项任务`;
+});
+
+const mobileRunSummary = computed(() => {
+  const skipped = selectedTaskSkipStats.value.skippedAssignments;
+  if (skipped) return `${selected.value.length} 个角色 · 跳过 ${skipped} 项已完成`;
+  return `${selected.value.length} 个角色 · ${selectedTaskTypes.value.length} 项任务`;
+});
+
+const activePresetKey = computed(() => {
+  const current = new Set(selectedTaskTypes.value);
+  return TASK_PRESETS.find((preset) => preset.tasks.length === current.size && preset.tasks.every((key) => current.has(key)))?.key || '';
+});
+
+const filteredTaskGroups = computed(() => {
+  const keyword = taskSearch.value.trim().toLowerCase();
+  return TASK_GROUPS
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((definition) => taskMatchesFilter(definition, keyword)),
+    }))
+    .filter((group) => group.items.length);
+});
+
+const filteredTaskCount = computed(() => filteredTaskGroups.value.reduce((total, group) => total + group.items.length, 0));
 
 const automationGroups = computed(() => [
   {
@@ -418,6 +671,60 @@ function setTaskSelected(key, selected) {
   if (!selected && key === 'weekly-free-goods') disableActivityFreeAutomation();
 }
 
+function taskMatchesFilter(definition, keyword) {
+  if (keyword) {
+    const haystack = `${definition.label} ${definition.description} ${definition.cost}`.toLowerCase();
+    if (!haystack.includes(keyword)) return false;
+  }
+  const freeCost = String(definition.cost || '').includes('免费');
+  if (taskFilter.value === 'free') return freeCost && !READ_ONLY_TASKS.has(definition.key);
+  if (taskFilter.value === 'cost') return !freeCost && !READ_ONLY_TASKS.has(definition.key);
+  if (taskFilter.value === 'auto') return BACKGROUND_AUTOMATIC_TASKS.has(definition.key);
+  if (taskFilter.value === 'long') {
+    return ['normal-tower', 'evo-tower', 'monthly-arena', 'monthly-capture', 'blackmarket'].includes(definition.key);
+  }
+  return true;
+}
+
+function applyTaskPreset(presetOrKey, { announce = true } = {}) {
+  const preset = typeof presetOrKey === 'string' ? TASK_PRESET_BY_KEY.get(presetOrKey) : presetOrKey;
+  if (!preset || running.value) return;
+  const selectedSet = new Set(preset.tasks);
+  selectedTaskTypes.value = allowedTasks.filter((key) => selectedSet.has(key));
+  if (!selectedSet.has('weekly-free-goods')) disableActivityFreeAutomation();
+  taskSearch.value = '';
+  taskFilter.value = 'all';
+  if (preset.key === 'standard') mobileTaskTab.value = 'daily';
+  else if (['weekly', 'tower', 'monthly'].includes(preset.key)) mobileTaskTab.value = 'activity';
+  if (announce) log('info', `已切换为“${preset.label}”组合，共 ${preset.tasks.length} 项任务，请核对后执行`);
+}
+
+function resetTaskFilters() {
+  taskSearch.value = '';
+  taskFilter.value = 'all';
+}
+
+function scrollToRequestedSection() {
+  if (route.query.panel !== 'history') return;
+  window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => {
+      const target = [...document.querySelectorAll('.run-history-section')]
+        .find((element) => element.getClientRects().length > 0);
+      target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
+}
+
+function refreshRunHistory() {
+  runHistory.value = loadRunHistory({ limit: 20 });
+}
+
+function clearHistory() {
+  clearRunHistory();
+  refreshRunHistory();
+  log('info', '本机执行记录已清空');
+}
+
 function selectedTaskCount(items) {
   return items.filter((item) => isTaskSelected(item.key)).length;
 }
@@ -443,10 +750,6 @@ function clearTaskSelection() {
   selectedTaskTypes.value = [];
   disableActivityFreeAutomation();
 }
-
-const enabledBlackMarketRuleCount = computed(() => {
-  return Object.keys(blackMarketConfig.rules).filter((id) => blackMarketRuleConfigured(blackMarketConfig.rules[id])).length;
-});
 
 const blackMarketGoods = computed(() => {
   const goodsById = new Map();
@@ -966,6 +1269,9 @@ onMounted(() => {
   connectionTimer = window.setInterval(() => refreshConnectionStatuses(), 10000);
   window.addEventListener('xyzw:credentials-changed', handleAccountStorage);
   window.addEventListener('xyzw:token-refreshed', handleTokenRefreshed);
+  window.addEventListener(RUN_HISTORY_EVENT, refreshRunHistory);
+  refreshRunHistory();
+  scrollToRequestedSection();
 });
 
 onUnmounted(() => {
@@ -973,6 +1279,7 @@ onUnmounted(() => {
   if (dailyStatusTimer) window.clearTimeout(dailyStatusTimer);
   window.removeEventListener('xyzw:credentials-changed', handleAccountStorage);
   window.removeEventListener('xyzw:token-refreshed', handleTokenRefreshed);
+  window.removeEventListener(RUN_HISTORY_EVENT, refreshRunHistory);
   unsubscribeHangupSchedule?.();
   unsubscribeSaltSchedule?.();
   unsubscribeLegacySchedule?.();
@@ -1400,6 +1707,61 @@ function scheduleDailyProgressRefresh(delay = 500) {
   }, delay);
 }
 
+function isDailyMakeupSelected(key, taskId) {
+  const ids = dailyMakeupSelections[key];
+  return Array.isArray(ids) && ids.includes(Number(taskId));
+}
+
+function setDailyMakeupSelected(key, taskId, checked) {
+  if (running.value || dailyLoading.value) return;
+  const next = new Set(Array.isArray(dailyMakeupSelections[key]) ? dailyMakeupSelections[key] : []);
+  const id = Number(taskId);
+  if (checked) next.add(id);
+  else next.delete(id);
+  if (next.size) dailyMakeupSelections[key] = [...next].sort((left, right) => left - right);
+  else delete dailyMakeupSelections[key];
+}
+
+function clearDailyMakeupSelection() {
+  for (const key of Object.keys(dailyMakeupSelections)) delete dailyMakeupSelections[key];
+}
+
+function selectAllFillableDailyTasks() {
+  if (running.value || dailyLoading.value) return;
+  let total = 0;
+  let costly = 0;
+  for (const status of dailyStatusAccounts.value) {
+    const tasks = status.tasks.filter((task) => task.fillable && !task.complete);
+    if (!tasks.length) continue;
+    dailyMakeupSelections[status.key] = tasks.map((task) => task.id);
+    total += tasks.length;
+    costly += tasks.filter((task) => task.costly).length;
+  }
+  if (!total) {
+    log('warn', '当前没有可勾选补全的未完成任务，请先点击“立即检测”刷新进度');
+    return;
+  }
+  log(costly ? 'warn' : 'info', `已勾选 ${total} 项未完成任务${costly ? `，其中 ${costly} 项会消耗资源，请核对后点击“一键补全”` : '，点击“一键补全”开始执行'}`);
+}
+
+function pruneDailyMakeupSelections() {
+  const available = new Map(dailyStatusAccounts.value.map((status) => [
+    status.key,
+    new Set(status.tasks.filter((task) => task.fillable && !task.complete).map((task) => task.id)),
+  ]));
+  for (const key of Object.keys(dailyMakeupSelections)) {
+    const allowed = available.get(key);
+    const next = (Array.isArray(dailyMakeupSelections[key]) ? dailyMakeupSelections[key] : [])
+      .map(Number)
+      .filter((id, index, list) => allowed?.has(id) && list.indexOf(id) === index);
+    if (next.length) dailyMakeupSelections[key] = next;
+    else delete dailyMakeupSelections[key];
+  }
+}
+
+watch(selected, pruneDailyMakeupSelections, { deep: true });
+watch(dailyStatusAccounts, pruneDailyMakeupSelections);
+
 async function loadDailyProgress(options = {}) {
   const automatic = options?.automatic === true;
   if (dailyLoading.value || running.value) return;
@@ -1428,6 +1790,7 @@ async function loadDailyProgress(options = {}) {
     if (loaded) log('ok', `已读取 ${loaded} 个角色的任务进度，仅查询，不会执行任务`);
   } finally {
     dailyLoading.value = false;
+    pruneDailyMakeupSelections();
   }
 }
 
@@ -1467,9 +1830,10 @@ function connectionRecoveryError(message, cause = null) {
   return recovery;
 }
 
-function taskOutcome(completed, failed, total) {
+function taskOutcome(completed, failed, total, skipped = 0) {
+  const attempted = Math.max(0, total - skipped);
   return {
-    status: failed ? (failed === total ? '失败' : '部分完成') : '成功',
+    status: failed ? (attempted > 0 && failed >= attempted ? '失败' : '部分完成') : '成功',
     detail: completed.length ? completed.join('；') : '没有任务被执行',
   };
 }
@@ -1480,9 +1844,10 @@ async function execute(account) {
     return;
   }
   const tasks = TASK_TYPES.filter((item) => selectedTaskTypes.value.includes(item.key));
-  await updateResult(account, { status: '执行中', detail: `准备执行 ${tasks.length} 项任务` });
+  await updateResult(account, { status: '执行中', detail: `正在连接并核对 ${tasks.length} 项任务；今日已完成项目会自动跳过` });
   const completed = [];
   let failed = 0;
+  let skipped = 0;
   let startIndex = 0;
   let connectionSessions = 0;
   let preCallbackFailures = 0;
@@ -1500,6 +1865,14 @@ async function execute(account) {
           }
           const index = startIndex;
           const definition = tasks[index];
+          const skipReason = getTaskDailySkipReason(role, definition.key, { arenaCount: arenaCount.value });
+          if (skipReason) {
+            skipped += 1;
+            completed.push(`${definition.label}：${skipReason}`);
+            log('info', `${account.name} · 跳过 ${definition.label}：${skipReason}`);
+            startIndex = index + 1;
+            continue;
+          }
           await updateResult(account, {
             status: '执行中',
             detail: `第 ${index + 1}/${tasks.length} 项 · ${definition.label}`,
@@ -1567,7 +1940,7 @@ async function execute(account) {
         }
 
         if (role?.dailyTask) syncDailySnapshot(account, role);
-        return taskOutcome(completed, failed, tasks.length);
+        return taskOutcome(completed, failed, tasks.length, skipped);
       }, {
         source: '任务控制台',
         leaseWaitMs: 30_000,
@@ -1618,7 +1991,7 @@ async function execute(account) {
     }
   }
 
-  await updateResult(account, taskOutcome(completed, failed, tasks.length));
+  await updateResult(account, taskOutcome(completed, failed, tasks.length, skipped));
 }
 
 function createTaskRunControl() {
@@ -1677,6 +2050,191 @@ function scrollToFirstMissingConfig() {
   });
 }
 
+async function executeDailyMakeup(account, taskIds) {
+  const initialIds = [...new Set(taskIds.map(Number))].filter(Number.isFinite);
+  if (!initialIds.length) return;
+  await updateResult(account, {
+    status: '执行中',
+    detail: `准备补全 ${initialIds.length} 项未完成任务`,
+  });
+
+  let pendingIds = initialIds;
+  let sessionCount = 0;
+  let lastReport = null;
+  let lastError = null;
+  const finishedItems = new Map();
+  const reports = [];
+
+  while (pendingIds.length && sessionCount < 3) {
+    if (taskRunControl?.signal.aborted) {
+      await updateResult(account, { status: '已停止', detail: '已按用户请求停止，不会继续发送后续命令' });
+      return;
+    }
+    sessionCount += 1;
+    let connectionLost = false;
+    try {
+      const report = await withRole(account, async (agent, role) => {
+        const current = await runDailyPlan(agent, role, {
+          selectedIds: pendingIds,
+          mode: 'fill',
+          counts: { ...dailyCounts },
+          arenaCount: 3,
+          claimRewards: true,
+          blackMarket: blackMarketConfig,
+          signal: taskRunControl?.signal,
+        });
+        connectionLost = isConnectionFailure(null, agent)
+          || current.items.some((item) => !item.ok && isConnectionFailure(item.message));
+        return current;
+      }, {
+        source: '每日未完成项补全',
+        leaseWaitMs: 30_000,
+      });
+      lastReport = report;
+      reports.push(report);
+      syncDailySnapshot(account, report.role);
+      for (const item of report.items) {
+        finishedItems.set(Number(item.id), item);
+        if (!item.ok) log('warn', `${account.name} · ${item.label}：${item.message}`);
+      }
+      const uncertainIds = pendingIds.filter((id) => {
+        const item = finishedItems.get(Number(id));
+        return item && !item.ok;
+      });
+      if (connectionLost && uncertainIds.length && sessionCount < 3) {
+        pendingIds = uncertainIds;
+        log('warn', `${account.name} · 每日补全连接中断，正在换新连接继续未确认项目`);
+        await sleep(600 + sessionCount * 250);
+        continue;
+      }
+      pendingIds = [];
+    } catch (error) {
+      lastError = error;
+      if (error?.cancelled) {
+        await updateResult(account, { status: '已停止', detail: '已按用户请求停止，当前命令之后的项目未执行' });
+        log('warn', `${account.name} · 每日补全已停止`);
+        return;
+      }
+      if (error?.safetyStop || !isConnectionFailure(error) || sessionCount >= 3) {
+        await updateResult(account, { status: '失败', detail: error.message });
+        log('err', `${account.name} · 每日补全：${error.message}`);
+        return;
+      }
+      log('warn', `${account.name} · 每日补全连接中断，正在换新连接继续`);
+      await sleep(600 + sessionCount * 250);
+    }
+  }
+
+  if (!lastReport) {
+    await updateResult(account, { status: '失败', detail: lastError?.message || '未取得补全结果' });
+    return;
+  }
+
+  const finalItems = initialIds.map((id) => finishedItems.get(Number(id))).filter(Boolean);
+  const done = finalItems.filter((item) => item.ok && !item.skipped);
+  const skipped = finalItems.filter((item) => item.ok && item.skipped);
+  const failed = finalItems.filter((item) => !item.ok);
+  const performed = done.reduce((total, item) => total + Number(item.performed || 0), 0);
+  const rewardGain = reports.reduce((total, report) => (
+    total + Number(report?.rewardClaim?.pointGain || 0)
+  ), 0);
+  const detail = [
+    `完成 ${done.length} 项`,
+    skipped.length ? `跳过 ${skipped.length} 项已完成` : '',
+    failed.length ? `失败 ${failed.length} 项` : '',
+    performed ? `执行 ${performed} 次` : '',
+    rewardGain ? `活跃积分 +${rewardGain}` : '',
+    sessionCount > 1 ? `自动重连 ${sessionCount - 1} 次` : '',
+  ].filter(Boolean).join('，');
+  const status = failed.length ? '部分完成' : '成功';
+  await updateResult(account, { status, detail });
+  log(status === '成功' ? 'ok' : 'warn', `${account.name} · 每日补全：${detail}`);
+}
+
+async function runDailyMakeup() {
+  if (running.value || dailyLoading.value) return;
+  pruneDailyMakeupSelections();
+  const entries = selectedDailyMakeupEntries.value.map((entry) => ({
+    key: entry.key,
+    taskIds: [...entry.taskIds],
+    tasks: entry.tasks.map((task) => ({ ...task })),
+  }));
+  if (!entries.length) {
+    log('warn', '请先勾选至少一个未完成且支持补全的任务');
+    return;
+  }
+  if (entries.some((entry) => entry.taskIds.includes(12)) && enabledBlackMarketRuleCount.value <= 0) {
+    log('warn', '已勾选黑市购买，但没有启用购买规则');
+    requestAnimationFrame(() => {
+      document.querySelector('.black-market-picker')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    return;
+  }
+
+  const entryByKey = new Map(entries.map((entry) => [entry.key, entry]));
+  const targets = selectedAccounts.value.filter((account) => entryByKey.has(accountKey(account)));
+  if (!targets.length) {
+    log('warn', '没有可补全的角色，请重新检测后再试');
+    return;
+  }
+  const totalItems = entries.reduce((total, entry) => total + entry.taskIds.length, 0);
+  const uniqueTaskCount = new Set(entries.flatMap((entry) => entry.taskIds)).size;
+  const costCount = entries.reduce((total, entry) => (
+    total + entry.tasks.filter((task) => task.costly).length
+  ), 0);
+  const groups = groupAccountsByWechat(targets);
+  const startedAt = Date.now();
+  results.splice(0);
+  running.value = true;
+  dailyMakeupRunning.value = true;
+  taskPaused.value = false;
+  taskStopRequested.value = false;
+  taskRunControl = createTaskRunControl();
+  try {
+    log('info', `开始每日补全：${targets.length} 个角色，共 ${totalItems} 项已勾选任务；按 ${groups.length} 个微信号并行；同一微信号内串行`);
+    if (costCount) log('warn', `所选任务中有 ${costCount} 项会消耗资源，将按游戏实际规则扣除`);
+    await runWechatPools(targets, async (account) => {
+      if (taskRunControl?.signal.aborted) {
+        await updateResult(account, { status: '已停止', detail: '已按用户请求停止，未执行剩余角色' });
+        return;
+      }
+      try {
+        await executeDailyMakeup(account, entryByKey.get(accountKey(account))?.taskIds || []);
+      } catch (error) {
+        await updateResult(account, { status: '失败', detail: error.message });
+        log('err', `${account.name} · 每日补全：${error.message}`);
+      }
+    });
+  } finally {
+    const finishedAt = Date.now();
+    const snapshot = results.map((row) => ({
+      name: row.name,
+      status: row.status,
+      detail: row.detail,
+    }));
+    recordRunHistory({
+      kind: 'daily-makeup',
+      title: '每日未完成项补全',
+      startedAt,
+      finishedAt,
+      durationMs: finishedAt - startedAt,
+      accountCount: targets.length,
+      taskCount: uniqueTaskCount,
+      successCount: snapshot.filter((row) => row.status === '成功').length,
+      partialCount: snapshot.filter((row) => row.status === '部分完成').length,
+      failedCount: snapshot.filter((row) => ['失败', '已停止'].includes(row.status)).length,
+      items: snapshot,
+    });
+    refreshRunHistory();
+    running.value = false;
+    dailyMakeupRunning.value = false;
+    taskPaused.value = false;
+    taskStopRequested.value = false;
+    taskRunControl = null;
+    pruneDailyMakeupSelections();
+  }
+}
+
 async function run() {
   const validation = validateSelection();
   if (validation) {
@@ -1685,6 +2243,10 @@ async function run() {
     return;
   }
   const targets = selectedAccounts.value;
+  const plannedTaskTypeCount = selectedTaskSkipStats.value.effectiveTaskTypeCount;
+  const detectedSkipCount = selectedTaskSkipStats.value.skippedAssignments;
+  const startedAt = Date.now();
+  results.splice(0);
   running.value = true;
   taskPaused.value = false;
   taskStopRequested.value = false;
@@ -1693,6 +2255,9 @@ async function run() {
     const groups = groupAccountsByWechat(targets);
     const unknownCount = targets.filter((account) => !uidFromAccount(account)).length;
     log('info', `开始执行：${targets.length} 个角色，${groups.length} 个微信号并行；同一微信号内串行`);
+    if (detectedSkipCount) {
+      log('info', `按最近检测结果，预计跳过 ${detectedSkipCount} 项今日已完成任务；连接后会按角色再次核对`);
+    }
     if (unknownCount) {
       log('warn', `${unknownCount} 个角色缺少微信 UID，已合并到同一串行队列；建议先刷新连接补全 UID`);
     }
@@ -1705,6 +2270,26 @@ async function run() {
       }
     });
   } finally {
+    const snapshot = results.map((row) => ({
+      name: row.name,
+      status: row.status,
+      detail: row.detail,
+    }));
+    const preset = TASK_PRESET_BY_KEY.get(activePresetKey.value);
+    recordRunHistory({
+      kind: 'task-batch',
+      title: preset ? `${preset.label}任务` : '自定义任务',
+      startedAt,
+      finishedAt: Date.now(),
+      durationMs: Date.now() - startedAt,
+      accountCount: targets.length,
+      taskCount: plannedTaskTypeCount,
+      successCount: snapshot.filter((row) => row.status === '成功').length,
+      partialCount: snapshot.filter((row) => row.status === '部分完成').length,
+      failedCount: snapshot.filter((row) => ['失败', '已停止'].includes(row.status)).length,
+      items: snapshot,
+    });
+    refreshRunHistory();
     running.value = false;
     taskPaused.value = false;
     taskRunControl = null;
@@ -1727,6 +2312,21 @@ async function run() {
           <strong>{{ item.label }}</strong>
         </button>
       </nav>
+
+      <div class="mobile-preset-strip" aria-label="常用任务组合">
+        <button
+          v-for="preset in TASK_PRESETS"
+          :key="`mobile-preset-${preset.key}`"
+          class="mobile-preset-chip"
+          :class="[{ active: activePresetKey === preset.key }, preset.tone]"
+          type="button"
+          :disabled="running"
+          @click="applyTaskPreset(preset)"
+        >
+          <strong>{{ preset.label }}</strong>
+          <small>{{ preset.tasks.length }} 项</small>
+        </button>
+      </div>
 
       <div class="mobile-task-list">
         <details class="mobile-task-row mobile-role-row">
@@ -1799,7 +2399,7 @@ async function run() {
               <span class="mobile-task-icon">案</span>
               <span class="mobile-task-summary">
                 <strong>任务方案</strong>
-                <small>{{ savedTaskPlans.length }} 个自定义方案 · 当前 {{ selectedTaskTypes.length }} 项任务</small>
+                <small>{{ savedTaskPlans.length }} 个自定义方案 · 当前 {{ selectedTaskTypes.length }} 项任务{{ selectedTaskSkipStats.skippedAssignments ? ` · 跳过 ${selectedTaskSkipStats.skippedAssignments} 项已完成` : '' }}</small>
               </span>
               <span class="mobile-task-badge">{{ selectedTaskTypes.length }} 项</span>
               <span class="mobile-task-chevron">›</span>
@@ -1840,12 +2440,21 @@ async function run() {
                   v-for="definition in group.items"
                   :key="definition.key"
                   class="mobile-check-row"
-                  :class="{ selected: isTaskSelected(definition.key) }"
+                  :class="{
+                    selected: isTaskSelected(definition.key),
+                    'completed-skip': taskCompletionState(definition).allComplete,
+                    'partially-completed': taskCompletionState(definition).partial,
+                  }"
                 >
                   <input :checked="isTaskSelected(definition.key)" type="checkbox" :disabled="running" @change="setTaskSelected(definition.key, $event.target.checked)" />
                   <span>
                     <strong>{{ definition.label }} <span class="pill" :class="taskExecutionClass(definition)">{{ taskExecutionLabel(definition) }}</span></strong>
                     <small>{{ definition.description }}</small>
+                    <em
+                      v-if="taskCompletionState(definition).label"
+                      class="task-completion-note"
+                      :class="{ partial: !taskCompletionState(definition).allComplete }"
+                    >{{ taskCompletionState(definition).label }}</em>
                   </span>
                   <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
                 </label>
@@ -1903,9 +2512,9 @@ async function run() {
               <span class="mobile-task-icon">况</span>
               <span class="mobile-task-summary">
                 <strong>每日任务运行情况</strong>
-                <small>{{ dailyStatusLoadedCount }}/{{ selected.length }} 个角色已检测 · {{ formatDailyStatusTime(dailyStatusLatestAt) }}</small>
+                <small>{{ dailyMakeupRunning ? '正在补全已勾选任务…' : `${dailyStatusLoadedCount}/${selected.length} 个角色已检测 · ${formatDailyStatusTime(dailyStatusLatestAt)}` }}</small>
               </span>
-              <span class="mobile-task-badge" :class="{ on: dailyStatusLoadedCount }">{{ dailyStatusLoadedCount }} 个</span>
+              <span class="mobile-task-badge" :class="{ on: dailyStatusLoadedCount || selectedDailyMakeupCount }">{{ dailyMakeupRunning ? '补全中' : selectedDailyMakeupCount ? `已选 ${selectedDailyMakeupCount}` : `${dailyStatusLoadedCount} 个` }}</span>
               <span class="mobile-task-chevron">›</span>
             </summary>
             <div class="mobile-task-body">
@@ -1914,7 +2523,20 @@ async function run() {
                   {{ dailyLoading ? '检测中…' : '立即检测' }}
                 </button>
               </div>
-              <div class="mobile-inline-note">切换角色后自动检测；执行任务后也会刷新完成状态。</div>
+              <div v-if="selected.length" class="daily-makeup-toolbar">
+                <div class="daily-makeup-toolbar-copy">
+                  <strong>{{ dailyMakeupSummaryTitle }}</strong>
+                  <span>{{ dailyMakeupSummaryDetail }}</span>
+                </div>
+                <div class="button-row">
+                  <button class="btn small" type="button" :disabled="dailyLoading || running || !fillableDailyMakeupCount" @click="selectAllFillableDailyTasks">全选可补全</button>
+                  <button class="btn small" type="button" :disabled="running || !selectedDailyMakeupCount" @click="clearDailyMakeupSelection">清空勾选</button>
+                  <button class="btn small primary daily-makeup-run" type="button" :disabled="dailyLoading || running || !selectedDailyMakeupCount" @click="runDailyMakeup">
+                    {{ dailyMakeupRunning ? '补全中…' : `一键补全（${selectedDailyMakeupCount}）` }}
+                  </button>
+                </div>
+              </div>
+              <div class="mobile-inline-note">勾选未完成任务后点击“一键补全”；仅执行勾选项，已完成任务会自动移出勾选。</div>
               <div v-if="!selected.length" class="empty">请先选择角色</div>
               <div v-else class="daily-status-account-list">
                 <article v-for="accountStatus in dailyStatusAccounts" :key="accountStatus.key" class="daily-status-account">
@@ -1927,15 +2549,39 @@ async function run() {
                   <p v-if="accountStatus.error" class="daily-status-error">{{ accountStatus.error }}</p>
                   <p v-else-if="!accountStatus.snapshot" class="daily-status-empty">等待自动检测</p>
                   <div v-else class="daily-status-task-list">
-                    <div
-                      v-for="task in accountStatus.tasks"
-                      :key="task.id"
-                      class="daily-status-task"
-                      :class="{ complete: task.complete }"
-                    >
-                      <span>{{ task.label }}</span>
-                      <strong>{{ task.statusText }}</strong>
-                    </div>
+                    <template v-for="task in accountStatus.tasks" :key="task.id">
+                      <label
+                        v-if="task.fillable"
+                        class="daily-status-task selectable"
+                        :class="{ selected: isDailyMakeupSelected(accountStatus.key, task.id) }"
+                        :title="task.fillHint"
+                      >
+                        <input
+                          type="checkbox"
+                          :checked="isDailyMakeupSelected(accountStatus.key, task.id)"
+                          :disabled="dailyLoading || running"
+                          @change="setDailyMakeupSelected(accountStatus.key, task.id, $event.target.checked)"
+                        />
+                        <span class="daily-status-task-label">
+                          <span class="daily-status-task-text">{{ task.label }}</span>
+                          <em v-if="task.badgeText" class="daily-status-badge" :class="task.badgeTone">{{ task.badgeText }}</em>
+                        </span>
+                        <strong>{{ task.statusText }}</strong>
+                      </label>
+                      <div
+                        v-else
+                        class="daily-status-task"
+                        :class="{ complete: task.complete, unavailable: !task.complete }"
+                        :title="task.fillHint"
+                      >
+                        <span class="daily-status-state-mark" aria-hidden="true">{{ task.complete ? '✓' : '·' }}</span>
+                        <span class="daily-status-task-label">
+                          <span class="daily-status-task-text">{{ task.label }}</span>
+                          <em v-if="task.badgeText" class="daily-status-badge" :class="task.badgeTone">{{ task.badgeText }}</em>
+                        </span>
+                        <strong>{{ task.statusText }}</strong>
+                      </div>
+                    </template>
                   </div>
                 </article>
               </div>
@@ -2051,11 +2697,25 @@ async function run() {
             </summary>
             <div class="mobile-task-body">
               <div class="mobile-check-list">
-                <label v-for="definition in group.items" :key="definition.key" class="mobile-check-row" :class="{ selected: isTaskSelected(definition.key) }">
+                <label
+                  v-for="definition in group.items"
+                  :key="definition.key"
+                  class="mobile-check-row"
+                  :class="{
+                    selected: isTaskSelected(definition.key),
+                    'completed-skip': taskCompletionState(definition).allComplete,
+                    'partially-completed': taskCompletionState(definition).partial,
+                  }"
+                >
                   <input :checked="isTaskSelected(definition.key)" type="checkbox" :disabled="running" @change="setTaskSelected(definition.key, $event.target.checked)" />
                   <span>
                     <strong>{{ definition.label }} <span class="pill" :class="taskExecutionClass(definition)">{{ taskExecutionLabel(definition) }}</span></strong>
                     <small>{{ definition.description }}</small>
+                    <em
+                      v-if="taskCompletionState(definition).label"
+                      class="task-completion-note"
+                      :class="{ partial: !taskCompletionState(definition).allComplete }"
+                    >{{ taskCompletionState(definition).label }}</em>
                   </span>
                   <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
                 </label>
@@ -2335,6 +2995,24 @@ async function run() {
             </div>
           </details>
 
+          <details class="mobile-task-row run-history-section">
+            <summary>
+              <span class="mobile-task-icon">史</span>
+              <span class="mobile-task-summary">
+                <strong>执行历史</strong>
+                <small>{{ runHistory.length ? `已保存 ${runHistory.length} 次本机记录` : '完成任务后会自动保存' }}</small>
+              </span>
+              <span class="mobile-task-badge">{{ runHistory.length }}</span>
+              <span class="mobile-task-chevron">›</span>
+            </summary>
+            <div class="mobile-task-body">
+              <div class="button-row mobile-task-actions">
+                <button class="btn small" type="button" :disabled="!runHistory.length" @click="clearHistory">清空历史</button>
+              </div>
+              <RunHistoryList :items="runHistory" :limit="10" />
+            </div>
+          </details>
+
           <details class="mobile-task-row">
             <summary>
               <span class="mobile-task-icon">志</span>
@@ -2357,8 +3035,8 @@ async function run() {
 
       <div class="mobile-run-dock">
         <div>
-          <strong>{{ selected.length }} 个角色 · {{ selectedTaskTypes.length }} 项任务</strong>
-          <span>{{ blockingReasons[0] || (running ? (taskPaused ? '长任务已暂停，等待继续' : `按 ${selectedWechatCount} 个微信号并行执行`) : (selectedUnknownWechatCount ? `${selectedUnknownWechatCount} 个角色缺少 UID，已统一串行` : '每个微信号同时只连接 1 个角色')) }}</span>
+          <strong>{{ dailyMakeupRunning ? `每日补全 · ${selected.length} 个角色` : mobileRunSummary }}</strong>
+          <span>{{ blockingReasons[0] || (dailyMakeupRunning ? '只补全已勾选的未完成任务；停止会在当前命令结束后生效' : running ? (taskPaused ? '长任务已暂停，等待继续' : `按 ${selectedWechatCount} 个微信号并行执行`) : selectedTaskSkipStats.skippedAssignments ? `预计跳过 ${selectedTaskSkipStats.skippedAssignments} 项已完成，连接后按角色再次核对` : (selectedUnknownWechatCount ? `${selectedUnknownWechatCount} 个角色缺少 UID，已统一串行` : '每个微信号同时只连接 1 个角色')) }}</span>
         </div>
         <span class="mobile-concurrency-count">
           <span>微信号并发</span>
@@ -2366,7 +3044,7 @@ async function run() {
         </span>
         <div class="mobile-run-buttons">
           <button class="btn primary" type="button" :disabled="!canRun" @click="run">
-            {{ running ? '执行中…' : '执行任务' }}
+            {{ dailyMakeupRunning ? '补全中…' : running ? '执行中…' : '执行任务' }}
           </button>
           <button v-if="running && canPauseLongTask" class="btn small" type="button" @click="taskPaused ? resumeLongTask() : pauseLongTask()">
             {{ taskPaused ? '继续' : '暂停' }}
@@ -2381,7 +3059,7 @@ async function run() {
     <div class="tasks-desktop">
     <div class="page-heading">
       <div>
-        <div class="page-kicker">Automation</div>
+        <div class="page-kicker">任务中心</div>
         <h1 class="page-title">任务管理</h1>
         <p class="page-desc">上方任务会标注“后台可自动”或“仅手动”；下方“自动领取与守护”负责周期执行的挂机、盐罐、功法和免费活动。爬塔与月度补齐运行时可暂停或停止。</p>
       </div>
@@ -2451,7 +3129,7 @@ async function run() {
           <div class="section-head task-picker-head">
             <div>
               <h2 class="section-title">逐项任务</h2>
-              <div class="muted">标有“后台可自动”的任务可在下方设置周期；“仅手动”任务不会进入后台常驻调度；只读任务不会发送写入命令。</div>
+              <div class="muted">标有“后台可自动”的任务可在下方设置周期；“仅手动”任务不会进入后台常驻调度；今日已完成的每日任务会在执行前按角色自动跳过。</div>
             </div>
             <div class="button-row">
               <button class="btn small" type="button" :disabled="running" @click="scrollToAutomation">自动任务</button>
@@ -2460,8 +3138,52 @@ async function run() {
               <button class="btn small" type="button" :disabled="running" @click="clearTaskSelection">全不选</button>
             </div>
           </div>
+          <div class="task-picker-toolbar">
+            <div class="task-preset-row" aria-label="常用任务组合">
+              <div class="task-preset-heading">
+                <strong>常用组合</strong>
+                <span>一键选择整组任务，修改后可另存为方案</span>
+              </div>
+              <div class="task-preset-grid">
+                <button
+                  v-for="preset in TASK_PRESETS"
+                  :key="preset.key"
+                  class="task-preset-card"
+                  :class="[{ active: activePresetKey === preset.key }, preset.tone]"
+                  type="button"
+                  :disabled="running"
+                  @click="applyTaskPreset(preset)"
+                >
+                  <strong>{{ preset.label }} <span>{{ preset.tasks.length }} 项</span></strong>
+                  <small>{{ preset.description }}</small>
+                </button>
+              </div>
+            </div>
+            <div class="task-filter-row">
+              <label class="task-search-field">
+                <span>搜索任务</span>
+                <input v-model.trim="taskSearch" type="search" placeholder="例如：钓鱼、签到、爬塔" autocomplete="off" />
+              </label>
+              <div class="task-filter-chips" role="group" aria-label="任务筛选">
+                <button
+                  v-for="filter in TASK_FILTERS"
+                  :key="filter.key"
+                  type="button"
+                  :class="{ active: taskFilter === filter.key }"
+                  @click="taskFilter = filter.key"
+                >{{ filter.label }}</button>
+              </div>
+              <span class="task-filter-count">显示 {{ filteredTaskCount }} / {{ TASK_TYPES.length }} 项</span>
+              <button
+                v-if="taskSearch || taskFilter !== 'all'"
+                class="btn small task-filter-reset"
+                type="button"
+                @click="resetTaskFilters"
+              >重置筛选</button>
+            </div>
+          </div>
           <div class="task-groups">
-            <section v-for="group in TASK_GROUPS" :key="group.key" class="task-group-card">
+            <section v-for="group in filteredTaskGroups" :key="group.key" class="task-group-card">
               <div class="task-group-head">
                 <div>
                   <strong>{{ group.title }}</strong>
@@ -2473,7 +3195,16 @@ async function run() {
                 </div>
               </div>
               <div class="task-type-list">
-                <label v-for="definition in group.items" :key="definition.key" class="task-type-option" :class="{ selected: isTaskSelected(definition.key) }">
+                <label
+                  v-for="definition in group.items"
+                  :key="definition.key"
+                  class="task-type-option"
+                  :class="{
+                    selected: isTaskSelected(definition.key),
+                    'completed-skip': taskCompletionState(definition).allComplete,
+                    'partially-completed': taskCompletionState(definition).partial,
+                  }"
+                >
                   <input :checked="isTaskSelected(definition.key)" type="checkbox" :disabled="running" @change="setTaskSelected(definition.key, $event.target.checked)" />
                   <span>
                     <strong>
@@ -2482,10 +3213,16 @@ async function run() {
                       <span class="pill" :class="taskExecutionClass(definition)">{{ taskExecutionLabel(definition) }}</span>
                     </strong>
                     <small>{{ definition.description }}</small>
+                    <em
+                      v-if="taskCompletionState(definition).label"
+                      class="task-completion-note"
+                      :class="{ partial: !taskCompletionState(definition).allComplete }"
+                    >{{ taskCompletionState(definition).label }}</em>
                   </span>
                 </label>
               </div>
             </section>
+            <div v-if="!filteredTaskGroups.length" class="empty task-filter-empty">没有匹配的任务，换个关键词或筛选条件试试。</div>
           </div>
         </section>
 
@@ -2493,12 +3230,25 @@ async function run() {
           <div class="section-head daily-status-head">
             <div>
               <h2 class="section-title">每日任务运行情况</h2>
-              <div class="muted">自动读取所选角色的游戏任务进度；已完成任务使用绿色文字标记。</div>
+              <div class="muted">自动读取所选角色的游戏任务进度；勾选未完成项目后可直接补全，绿色表示已完成。</div>
             </div>
             <div class="button-row">
               <span class="daily-status-time">{{ formatDailyStatusTime(dailyStatusLatestAt) }}</span>
               <button class="btn small" type="button" :disabled="dailyLoading || running || !selected.length" @click="loadDailyProgress">
                 {{ dailyLoading ? '检测中…' : '立即检测' }}
+              </button>
+            </div>
+          </div>
+          <div v-if="selected.length" class="daily-makeup-toolbar">
+            <div class="daily-makeup-toolbar-copy">
+              <strong>{{ dailyMakeupSummaryTitle }}</strong>
+              <span>{{ dailyMakeupSummaryDetail }}</span>
+            </div>
+            <div class="button-row">
+              <button class="btn small" type="button" :disabled="dailyLoading || running || !fillableDailyMakeupCount" @click="selectAllFillableDailyTasks">全选可补全</button>
+              <button class="btn small" type="button" :disabled="running || !selectedDailyMakeupCount" @click="clearDailyMakeupSelection">清空勾选</button>
+              <button class="btn small primary daily-makeup-run" type="button" :disabled="dailyLoading || running || !selectedDailyMakeupCount" @click="runDailyMakeup">
+                {{ dailyMakeupRunning ? '补全中…' : `一键补全（${selectedDailyMakeupCount}）` }}
               </button>
             </div>
           </div>
@@ -2517,15 +3267,39 @@ async function run() {
               <p v-if="accountStatus.error" class="daily-status-error">{{ accountStatus.error }}</p>
               <p v-else-if="!accountStatus.snapshot" class="daily-status-empty">等待自动检测</p>
               <div v-else class="daily-status-task-list">
-                <div
-                  v-for="task in accountStatus.tasks"
-                  :key="task.id"
-                  class="daily-status-task"
-                  :class="{ complete: task.complete }"
-                >
-                  <span>{{ task.label }}</span>
-                  <strong>{{ task.statusText }}</strong>
-                </div>
+                <template v-for="task in accountStatus.tasks" :key="task.id">
+                  <label
+                    v-if="task.fillable"
+                    class="daily-status-task selectable"
+                    :class="{ selected: isDailyMakeupSelected(accountStatus.key, task.id) }"
+                    :title="task.fillHint"
+                  >
+                    <input
+                      type="checkbox"
+                      :checked="isDailyMakeupSelected(accountStatus.key, task.id)"
+                      :disabled="dailyLoading || running"
+                      @change="setDailyMakeupSelected(accountStatus.key, task.id, $event.target.checked)"
+                    />
+                    <span class="daily-status-task-label">
+                      <span class="daily-status-task-text">{{ task.label }}</span>
+                      <em v-if="task.badgeText" class="daily-status-badge" :class="task.badgeTone">{{ task.badgeText }}</em>
+                    </span>
+                    <strong>{{ task.statusText }}</strong>
+                  </label>
+                  <div
+                    v-else
+                    class="daily-status-task"
+                    :class="{ complete: task.complete, unavailable: !task.complete }"
+                    :title="task.fillHint"
+                  >
+                    <span class="daily-status-state-mark" aria-hidden="true">{{ task.complete ? '✓' : '·' }}</span>
+                    <span class="daily-status-task-label">
+                      <span class="daily-status-task-text">{{ task.label }}</span>
+                      <em v-if="task.badgeText" class="daily-status-badge" :class="task.badgeTone">{{ task.badgeText }}</em>
+                    </span>
+                    <strong>{{ task.statusText }}</strong>
+                  </div>
+                </template>
               </div>
             </article>
           </div>
@@ -2537,9 +3311,12 @@ async function run() {
           <div class="section-head task-run-head">
             <div>
               <h2 class="section-title">执行任务</h2>
-              <div class="muted">{{ selected.length }} 个角色 · {{ selectedTaskTypes.length }} 项任务</div>
+              <div class="muted">
+                {{ selected.length }} 个角色 · {{ selectedTaskTypes.length }} 项任务
+                <span v-if="selectedTaskSkipStats.skippedAssignments" class="task-skip-inline">· 预计跳过 {{ selectedTaskSkipStats.skippedAssignments }} 项已完成</span>
+              </div>
             </div>
-            <span class="pill" :class="canRun ? 'ok' : 'warn'">{{ canRun ? '可执行' : '待配置' }}</span>
+            <span class="pill" :class="canRun ? 'ok' : 'warn'">{{ dailyMakeupRunning ? '每日补全中' : running ? '执行中' : canRun ? '可执行' : '待配置' }}</span>
           </div>
           <div class="task-plan-panel">
             <div class="task-plan-head">
@@ -2566,6 +3343,12 @@ async function run() {
             <span>本次顺序</span>
             <strong>{{ selectedTaskLabels.join(' → ') }}</strong>
           </div>
+          <div v-if="selectedTaskSkipStats.skippedAssignments" class="task-skip-summary">
+            <strong>自动跳过今日已完成项目</strong>
+            <span v-if="selectedTaskSkipStats.fullyCompletedLabels.length">全部角色已完成：{{ selectedTaskSkipStats.fullyCompletedLabels.join('、') }}</span>
+            <span v-if="selectedTaskSkipStats.partiallyCompletedLabels.length">部分角色已完成：{{ selectedTaskSkipStats.partiallyCompletedLabels.join('、') }}（仅对未完成角色执行）</span>
+            <span>以上按最近检测结果统计，执行前会连接游戏并再次核对每个角色。</span>
+          </div>
           <div v-if="isTaskSelected('arena')" class="task-concurrency-row arena-goal-row">
             <label for="arena-goal-count">竞技场目标</label>
             <input id="arena-goal-count" v-model.number="arenaCount" class="input" type="number" min="1" max="99" :disabled="running" />
@@ -2582,7 +3365,7 @@ async function run() {
             <span>{{ selectedUnknownWechatCount ? `${selectedUnknownWechatCount} 个角色缺少微信 UID，已统一放入同一串行队列；请先刷新连接补全 UID。` : '不同微信号各连接 1 个角色并行；同一微信号下所有角色严格串行。' }}</span>
           </div>
           <button class="btn primary task-run-button" :disabled="!canRun" @click="run">
-            {{ running ? '执行中…' : `对 ${selected.length} 个角色执行 ${selectedTaskTypes.length} 项任务` }}
+            {{ runButtonLabel }}
           </button>
           <div v-if="running" class="task-live-controls">
             <button v-if="canPauseLongTask" class="btn small" type="button" @click="taskPaused ? resumeLongTask() : pauseLongTask()">
@@ -2591,7 +3374,7 @@ async function run() {
             <button class="btn small danger" type="button" :disabled="taskStopRequested" @click="stopRunningTasks">
               {{ taskStopRequested ? '停止中…' : '停止任务' }}
             </button>
-            <span>{{ taskPaused ? '将在下一安全检查点继续' : '停止会在当前命令和回读结束后生效' }}</span>
+            <span>{{ dailyMakeupRunning ? '停止会在当前命令结束后生效，未完成项会保留勾选' : taskPaused ? '将在下一安全检查点继续' : '停止会在当前命令和回读结束后生效' }}</span>
           </div>
         </section>
       </aside>
@@ -2974,6 +3757,17 @@ async function run() {
         </table>
       </div>
       <div v-else class="empty">还没有执行任务</div>
+    </section>
+
+    <section class="surface card run-history-section">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">执行历史</h2>
+          <p class="muted">最近 20 次任务与快捷操作会保存在本机，可展开查看每个角色的结果。</p>
+        </div>
+        <button class="btn small" type="button" :disabled="!runHistory.length" @click="clearHistory">清空历史</button>
+      </div>
+      <RunHistoryList :items="runHistory" :limit="10" />
     </section>
 
     <section class="surface card">

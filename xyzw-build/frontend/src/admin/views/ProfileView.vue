@@ -215,7 +215,7 @@ onUnmounted(() => {
   <div class="page-stack">
     <div class="page-heading">
       <div>
-        <div class="page-kicker">Settings</div>
+        <div class="page-kicker">账号与安全</div>
         <h1 class="page-title">个人设置</h1>
         <p class="page-desc">管理主题、本机数据、安全证书和工具入口。</p>
       </div>
@@ -297,6 +297,59 @@ onUnmounted(() => {
       <h2 class="section-title">重置与清理</h2>
       <p class="hint">清空账号只删除本机保存的角色、Token 和抓号缓存，不会删除微信或游戏内的真实角色。</p>
       <button class="btn danger" style="margin-top: 10px" @click="clearAccounts">清空所有账号</button>
+    </section>
+
+    <section class="surface card help-section">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">常见问题与使用帮助</h2>
+          <p class="muted">遇到角色连不上、Token 过期或不知道选哪个入口时，可以先看这里。</p>
+        </div>
+      </div>
+      <div class="help-list">
+        <details class="help-item">
+          <summary><strong>第一次使用，应该怎样添加角色？</strong></summary>
+          <div class="help-answer">
+            <p>Windows 端推荐在首页点击“微信登录自动抓号”，按向导打开游戏并登录，识别完成后会直接保存角色和续签 bin。已有抓包文件时，可选择“导入 bin / Token”。</p>
+            <p>只粘贴 Token 也能使用，但 Token 过期后无法自动续签；若计划长期自动收菜，建议同时保留对应角色的 bin。</p>
+          </div>
+        </details>
+        <details class="help-item">
+          <summary><strong>多个账号为什么有时没有同时执行？</strong></summary>
+          <div class="help-answer">
+            <p>程序会按微信 UID 分组：同一个微信号下的多个游戏角色会排队串行，不同微信号可以分别连接。这样能减少同一账号被重复挤下线的风险。</p>
+            <p>如果角色没有识别到微信 UID，会统一进入串行队列。可在任务页展开“当前阵容”，先刷新连接补全信息。</p>
+          </div>
+        </details>
+        <details class="help-item">
+          <summary><strong>提示“连接被占用”或“账号重复登录”怎么办？</strong></summary>
+          <div class="help-answer">
+            <p>先确认电脑、手机或另一个网页没有同时运行这个角色。等当前任务结束后刷新连接通常就会恢复。</p>
+            <p>只有确认上次任务异常退出、占用记录已经过期时，才使用“强制释放”。任务执行期间强制释放可能打断正在写入的命令。</p>
+          </div>
+        </details>
+        <details class="help-item">
+          <summary><strong>Token 失效后还能自动恢复吗？</strong></summary>
+          <div class="help-answer">
+            <p>账号绑定了本机续签 bin 时，任务连接遇到过期 Token 会尝试用同角色 bin 换取新 Token，校验角色一致后继续执行。</p>
+            <p>如果提示缺少 bin、角色不一致或 bin 本身失效，请回到首页重新抓号或导入最新 bin。不要把含 Token 或 bin 的备份发给他人。</p>
+          </div>
+        </details>
+        <details class="help-item">
+          <summary><strong>怎样安排每天的自动领取更稳妥？</strong></summary>
+          <div class="help-answer">
+            <p>进入“任务”页的“自动领取与守护”，按需要分别开启挂机奖励、盐罐、功法和免费活动。所有自动项目默认关闭，开启后才交给独立后台服务执行。</p>
+            <p>先在任务页手动执行一次并确认结果正常，再开启周期任务。耗资源项目保持不勾选；黑市和其他消耗项目请先核对规则。</p>
+          </div>
+        </details>
+        <details class="help-item">
+          <summary><strong>执行记录和账号数据保存在哪里？</strong></summary>
+          <div class="help-answer">
+            <p>账号、设置和最近执行历史都保存在当前设备。Windows 使用系统加密存储凭证，Android 使用 Keystore；记录不会上传云端。</p>
+            <p>“导出完整备份”可用于迁移或恢复，但文件包含登录凭证，请妥善保管。导入时可选择合并或覆盖，程序会先保留快照以便撤销。</p>
+          </div>
+        </details>
+      </div>
     </section>
   </div>
 </template>

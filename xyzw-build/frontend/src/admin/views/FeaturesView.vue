@@ -271,7 +271,7 @@ onUnmounted(() => {
   <div class="page-stack feature-center">
     <div class="page-heading">
       <div>
-        <div class="page-kicker">Read-only center</div>
+        <div class="page-kicker">只读状态中心</div>
         <h1 class="page-title">玩法功能中心</h1>
         <p class="page-desc">这里只读取已经验证的协议字段。消费、推图、报名、战斗、加速和结算等未验证写入均保持禁用。</p>
       </div>
@@ -447,7 +447,7 @@ onUnmounted(() => {
           <div><span>当前生命</span><strong>{{ formatNumber(boss.currentHp) }}</strong></div>
           <div><span>最大生命</span><strong>{{ formatNumber(boss.maxHp) }}</strong></div>
         </div>
-        <p class="hint">仅在角色返回有效 BOSS ID 时发起探测；没有可靠的挑战写入样本。</p>
+        <p class="hint">这里只读取状态，不会主动开战。需要挑战时，请到“任务”页勾选“每日咸王考验”；完成后会自动结算并回读状态。</p>
       </section>
 
       <section class="surface card">

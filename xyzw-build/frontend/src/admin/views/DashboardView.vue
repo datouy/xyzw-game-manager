@@ -1,12 +1,14 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
+import RunHistoryList from '../components/RunHistoryList.vue';
 import SetupGuide from '../components/SetupGuide.vue';
 import { useAccounts } from '../composables/useAccounts.js';
 import { clearAccountStorage } from '../lib/resetStorage.js';
 import { STANDALONE_MOBILE, assetHref, pageHref } from '../../lib/buildMode.js';
 import { requestJson, nowTime } from '../../lib/api.js';
-import { roleIdFromAccount, saveCapturedAccount, uidFromAccount, updateAccountIdentity } from '../../lib/tokens.js';
+import { renameAccount, roleIdFromAccount, saveCapturedAccount, uidFromAccount, updateAccountIdentity } from '../../lib/tokens.js';
+import { RUN_HISTORY_EVENT, loadRunHistory, recordRunHistory } from '../../shared/run-history.js';
 import { normalizeToken } from '../../../../xyzw-proto.js';
 import {
   formatDuration,
@@ -50,11 +52,41 @@ const tokenServer = ref('');
 const tokenInput = ref('');
 const tokenBusy = ref(false);
 const tokenMessage = ref('');
+const accountSearch = ref('');
+const renamingKey = ref('');
+const renameValue = ref('');
+const renameBusy = ref('');
+const runHistory = ref(loadRunHistory({ limit: 12 }));
 const capture = ref({ running: false, certTrusted: false, pendingIdentity: 0, accounts: [], startedAt: '' });
 const importHref = pageHref('/bin-login.html');
 const avatarSrc = assetHref('/icons/xiaoyugan.png');
 let captureTimer = null;
 let logId = 0;
+
+const todayLabel = computed(() => new Intl.DateTimeFormat('zh-CN', {
+  month: 'long',
+  day: 'numeric',
+  weekday: 'long',
+}).format(new Date()));
+const greeting = computed(() => {
+  const hour = new Date().getHours();
+  if (hour < 5) return '夜深了';
+  if (hour < 11) return '早上好';
+  if (hour < 14) return '中午好';
+  if (hour < 18) return '下午好';
+  return '晚上好';
+});
+const filteredAccounts = computed(() => {
+  const keyword = accountSearch.value.trim().toLowerCase();
+  if (!keyword) return accounts.value;
+  return accounts.value.filter((account) => [
+    account.name,
+    account.server,
+    roleIdFromAccount(account),
+    uidFromAccount(account),
+  ].some((value) => String(value || '').toLowerCase().includes(keyword)));
+});
+const autoRenewCount = computed(() => accounts.value.filter(isAutoRenewReady).length);
 
 const team = computed(() => {
   const slots = Object.values(role.value?.battleTeam || {}).map((item) => item.heroId).filter(Boolean);
@@ -94,6 +126,32 @@ function formatNumber(value) {
   if (number >= 1e8) return `${(number / 1e8).toFixed(1)}亿`;
   if (number >= 1e4) return `${(number / 1e4).toFixed(1)}万`;
   return String(number);
+}
+
+function isAutoRenewReady(account) {
+  return Boolean(account?.binKey || account?.binFile || account?.autoRefreshReady);
+}
+
+function formatAccountUpdated(account) {
+  const timestamp = Date.parse(account?.updatedAt || account?.lastUsed || account?.at || '');
+  if (!Number.isFinite(timestamp)) return '';
+  const seconds = Math.max(0, Math.round((Date.now() - timestamp) / 1000));
+  if (seconds < 60) return '刚刚更新';
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前更新`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时前更新`;
+  return `${Math.floor(seconds / 86400)} 天前更新`;
+}
+
+function openPreset(preset) {
+  router.push({ path: '/admin/daily-tasks', query: { preset } });
+}
+
+function openAutomation() {
+  router.push({ path: '/admin/daily-tasks', hash: '#automation' });
+}
+
+function refreshRunHistory() {
+  runHistory.value = loadRunHistory({ limit: 12 });
 }
 
 async function loadRole() {
@@ -187,8 +245,39 @@ async function deleteAccount(account) {
   }
 }
 
+function beginRename(account) {
+  renamingKey.value = accountKey(account);
+  renameValue.value = account.name || '';
+}
+
+function cancelRename() {
+  renamingKey.value = '';
+  renameValue.value = '';
+}
+
+async function submitRename(account) {
+  const name = renameValue.value.replace(/\s+/g, ' ').trim();
+  if (!name) {
+    log('warn', '角色名称不能为空');
+    return;
+  }
+  const key = accountKey(account);
+  renameBusy.value = key;
+  try {
+    await renameAccount(account, name);
+    refreshAccounts();
+    if (selected.value === key && role.value) role.value = { ...role.value, name };
+    log('ok', `角色已重命名为“${name}”`);
+    cancelRename();
+  } catch (error) {
+    log('err', `重命名失败：${error.message}`);
+  } finally {
+    renameBusy.value = '';
+  }
+}
+
 function openDailyTaskPicker() {
-  router.push({ path: '/admin/daily-tasks' });
+  openPreset('standard');
 }
 
 async function runQuick(kind) {
@@ -204,25 +293,53 @@ async function runQuick(kind) {
     log('warn', '已有任务正在执行');
     return;
   }
+  const startedAt = Date.now();
+  const labels = {
+    'normal-tower': '快速挑战咸将塔',
+    'evo-tower': '快速挑战怪异塔',
+    arena: '快速完成竞技场',
+  };
+  const title = labels[kind] || '快捷任务';
+  let detail = '';
+  let failed = false;
   action.value = kind;
   try {
     await withRole(selectedAccount.value, async (agent, currentRole) => {
       if (kind === 'normal-tower') {
         const climbed = await runTower(agent, currentRole);
-        log('ok', `咸将塔完成 ${climbed} 次`);
+        detail = `咸将塔完成 ${climbed} 次`;
+        log('ok', detail);
       } else if (kind === 'evo-tower') {
         const result = await runEvotower(agent);
-        log(result.ok ? 'ok' : 'warn', `怪异咸将塔：${result.message}`);
+        detail = `怪异咸将塔：${result.message}`;
+        failed = !result.ok;
+        log(result.ok ? 'ok' : 'warn', detail);
       } else if (kind === 'arena') {
         const count = await runArena(agent, 3);
-        log('ok', `竞技场完成 ${count} 场`);
+        detail = `竞技场完成 ${count} 场`;
+        log('ok', detail);
       }
     });
     await loadRole();
   } catch (error) {
-    log('err', `${kind} 执行失败：${error.message}`);
+    failed = true;
+    detail = error.message || String(error);
+    log('err', `${title}失败：${detail}`);
   } finally {
     action.value = '';
+    recordRunHistory({
+      kind: 'quick-action',
+      title,
+      accountCount: 1,
+      taskCount: 1,
+      startedAt,
+      finishedAt: Date.now(),
+      durationMs: Date.now() - startedAt,
+      successCount: failed ? 0 : 1,
+      failedCount: failed ? 1 : 0,
+      items: [{ name: selectedAccount.value?.name || '当前角色', status: failed ? '失败' : '成功', detail }],
+    });
+    refreshRunHistory();
   }
 }
 
@@ -311,8 +428,10 @@ watch(selected, () => {
 onMounted(() => {
   refreshAccounts();
   loadRole();
+  refreshRunHistory();
   window.addEventListener('xyzw:token-refreshed', handleTokenRefreshed);
   window.addEventListener('xyzw:credentials-changed', refreshAccounts);
+  window.addEventListener(RUN_HISTORY_EVENT, refreshRunHistory);
   if (!STANDALONE_MOBILE) {
     pollCapture();
     captureTimer = window.setInterval(pollCapture, 2000);
@@ -323,6 +442,7 @@ onUnmounted(() => {
   if (captureTimer) window.clearInterval(captureTimer);
   window.removeEventListener('xyzw:token-refreshed', handleTokenRefreshed);
   window.removeEventListener('xyzw:credentials-changed', refreshAccounts);
+  window.removeEventListener(RUN_HISTORY_EVENT, refreshRunHistory);
 });
 </script>
 
@@ -341,6 +461,70 @@ onUnmounted(() => {
       @import="importCapturedAccounts()"
     />
 
+    <section class="today-hero surface" aria-labelledby="today-title">
+      <div class="today-hero-copy">
+        <div class="today-eyebrow">
+          <span>{{ todayLabel }}</span>
+          <span class="today-safe-pill"><i aria-hidden="true"></i> 本地安全运行</span>
+        </div>
+        <h1 id="today-title">{{ greeting }}<template v-if="selectedAccount">，{{ selectedAccount.name }}</template></h1>
+        <p>
+          {{ accounts.length
+            ? `已保存 ${accounts.length} 个角色，其中 ${autoRenewCount} 个可自动续签。选一个常用场景，核对后即可开始。`
+            : '先把微信里的游戏角色添加进来，之后常用任务都可以在这里快捷进入。' }}
+        </p>
+        <div class="today-hero-actions">
+          <button class="btn primary large" type="button" @click="openPreset('standard')">
+            {{ accounts.length ? '开始标准日常' : '先配置角色' }} <span aria-hidden="true">→</span>
+          </button>
+          <button class="btn large" type="button" :disabled="!accounts.length" @click="openPreset('weekly')">周活动助手</button>
+          <button class="btn large" type="button" @click="openAutomation">自动收菜守护</button>
+        </div>
+      </div>
+      <div class="today-hero-side">
+        <div class="today-current">
+          <span>当前角色</span>
+          <strong>{{ selectedAccount?.name || '尚未选择角色' }}</strong>
+          <small>{{ selectedAccount?.server || (accounts.length ? '等待服务器信息' : '添加角色后自动显示') }}</small>
+        </div>
+        <div class="today-hero-numbers">
+          <div><strong>{{ accounts.length }}</strong><span>已保存角色</span></div>
+          <div><strong>{{ autoRenewCount }}</strong><span>可自动续签</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="scene-section" aria-label="常用场景">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">常用场景</h2>
+          <p class="muted">把高频操作收成四张卡片，点开即可进入对应任务组合。</p>
+        </div>
+      </div>
+      <div class="scene-grid">
+        <button class="scene-card" type="button" @click="openPreset('standard')">
+          <span class="scene-icon ok">日</span>
+          <span class="scene-copy"><strong>标准日常</strong><small>领奖、签到、免费挑战和活跃任务</small></span>
+          <span class="scene-arrow">开始 →</span>
+        </button>
+        <button class="scene-card" type="button" @click="openPreset('weekly')">
+          <span class="scene-icon">周</span>
+          <span class="scene-copy"><strong>周活动助手</strong><small>咸鱼大冲关、零价物品与俱乐部宝珠</small></span>
+          <span class="scene-arrow">查看 →</span>
+        </button>
+        <button class="scene-card" type="button" @click="openPreset('tower')">
+          <span class="scene-icon warn">塔</span>
+          <span class="scene-copy"><strong>爬塔挑战</strong><small>普通塔、怪异塔和免费钥匙整理</small></span>
+          <span class="scene-arrow">挑战 →</span>
+        </button>
+        <button class="scene-card" type="button" @click="openAutomation">
+          <span class="scene-icon">守</span>
+          <span class="scene-copy"><strong>自动收菜守护</strong><small>挂机加钟、盐罐、功法和免费活动</small></span>
+          <span class="scene-arrow">设置 →</span>
+        </button>
+      </div>
+    </section>
+
     <section id="account-manager" class="surface card account-manager">
       <div class="section-head">
         <div>
@@ -354,6 +538,17 @@ onUnmounted(() => {
           <button class="btn small primary" type="button" @click="showTokenForm = !showTokenForm">
             {{ showTokenForm ? '收起' : '添加或更新' }}
           </button>
+        </div>
+      </div>
+
+      <div v-if="accounts.length" class="account-toolbar">
+        <label class="account-search">
+          <span>查找角色</span>
+          <input v-model.trim="accountSearch" type="search" placeholder="输入角色名、服务器或编号" autocomplete="off" />
+        </label>
+        <div class="account-toolbar-meta">
+          <span class="muted">显示 {{ filteredAccounts.length }} / {{ accounts.length }} 个角色，点选即可切换当前角色</span>
+          <button v-if="accountSearch" class="btn small" type="button" @click="accountSearch = ''">清除搜索</button>
         </div>
       </div>
 
@@ -373,23 +568,47 @@ onUnmounted(() => {
       </div>
 
       <div v-if="accounts.length" class="account-list account-list-managed">
+        <div v-if="!filteredAccounts.length" class="empty account-search-empty">
+          没有找到匹配“{{ accountSearch }}”的角色，换个角色名、服务器或编号试试。
+        </div>
         <div
-          v-for="account in accounts"
+          v-for="account in filteredAccounts"
           :key="accountKey(account)"
           class="account-item account-item-managed"
           :class="{ active: selected === accountKey(account) }"
           @click="selectAccount(account)"
         >
           <div class="account-row-main">
-            <span class="account-dot" :class="{ on: account === selectedAccount && role }"></span>
-            <strong>{{ account.name || '未命名角色' }}</strong>
-            <span class="account-meta">
-              {{ account.server || '未知服务器' }} · roleId {{ displayRoleId(account) }}<template v-if="displayUid(account)"> · UID {{ displayUid(account) }}</template>
+            <span class="account-dot" :class="{ on: selectedAccount && accountKey(account) === accountKey(selectedAccount) }"></span>
+            <span class="account-title-block">
+              <strong>{{ account.name || '未命名角色' }}</strong>
+              <span class="account-meta">
+                {{ account.server || '未知服务器' }} · 编号 {{ displayRoleId(account) }}<template v-if="displayUid(account)"> · 微信 {{ displayUid(account) }}</template>
+              </span>
             </span>
           </div>
-          <span class="pill">{{ selected === accountKey(account) ? '当前角色' : '已保存' }}</span>
+          <div class="account-flags">
+            <span v-if="selected === accountKey(account)" class="pill ok">当前角色</span>
+            <span class="pill" :class="isAutoRenewReady(account) ? 'ok' : 'warn'">{{ isAutoRenewReady(account) ? '自动续签' : '仅当前凭证' }}</span>
+            <span v-if="formatAccountUpdated(account)" class="account-updated">{{ formatAccountUpdated(account) }}</span>
+          </div>
           <div class="button-row account-row-actions">
+            <button class="btn small" type="button" @click.stop="beginRename(account)">重命名</button>
             <button class="btn small danger" type="button" @click.stop="deleteAccount(account)">删除</button>
+          </div>
+          <div v-if="renamingKey === accountKey(account)" class="account-rename-editor" @click.stop>
+            <input
+              v-model="renameValue"
+              class="input"
+              maxlength="40"
+              placeholder="输入新的角色名称"
+              @keyup.enter="submitRename(account)"
+              @keyup.esc="cancelRename"
+            />
+            <button class="btn small primary" type="button" :disabled="renameBusy === accountKey(account)" @click="submitRename(account)">
+              {{ renameBusy === accountKey(account) ? '保存中…' : '保存' }}
+            </button>
+            <button class="btn small" type="button" :disabled="renameBusy === accountKey(account)" @click="cancelRename">取消</button>
           </div>
         </div>
       </div>
@@ -455,6 +674,17 @@ onUnmounted(() => {
         <div class="metric-big">{{ role?.dailyTask?.dailyPoint != null ? `${role.dailyTask.dailyPoint} 分` : '—' }}</div>
         <div class="metric-foot"><span>进度</span><span>{{ dailySummary }}</span></div>
       </div>
+    </section>
+
+    <section class="surface card recent-runs-card">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">最近执行</h2>
+          <p class="muted">自动记录手动任务和快捷操作的结果，只保存在本机。</p>
+        </div>
+        <button class="btn small" type="button" @click="router.push({ path: '/admin/daily-tasks', query: { panel: 'history' } })">查看全部</button>
+      </div>
+      <RunHistoryList :items="runHistory" :limit="4" compact />
     </section>
 
     <section class="surface card">
