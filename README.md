@@ -2,14 +2,14 @@
 
 ![Latest Release](https://img.shields.io/github/v/release/datouy/xyzw-game-manager)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Android-0078D4)
-![Version](https://img.shields.io/badge/version-v1.5.0-3f6657)
+![Version](https://img.shields.io/badge/version-v1.6.0-3f6657)
 ![License](https://img.shields.io/badge/license-MIT-3f6657)
 
 XYZW 游戏管理系统是一款面向《咸鱼之王》的 Windows / Android 多账号自动化助手，集中支持咸鱼之王多账号管理、日常任务自动化、咸鱼大冲关自动答题、盐罐守护、挂机奖励、功法探索、咸将塔、俱乐部和月度活动，也适合微信小游戏中的多角色日常维护。
 
 Windows 端提供网页控制台与单文件 EXE，Android 端提供 APK；所有账号数据与任务配置默认保存在本机，不需要部署服务器，也不会上传到云端。
 
-> **当前版本：v1.5.0**  ·  [下载最新版](https://github.com/datouy/xyzw-game-manager/releases/latest)  ·  [提交问题](https://github.com/datouy/xyzw-game-manager/issues)
+> **当前版本：v1.6.0**  ·  [下载最新版](https://github.com/datouy/xyzw-game-manager/releases/latest)  ·  [提交问题](https://github.com/datouy/xyzw-game-manager/issues)
 
 ## 为什么选择 XYZW
 
@@ -40,7 +40,7 @@ Windows 端提供网页控制台与单文件 EXE，Android 端提供 APK；所�
 
 ### Android bin 导入
 
-APK 的移动页面来自仓库内的 uni-app 工程，并由 Android 本地 WebView 封装层承载。没有 bin 时，先在电脑网页端或 EXE 自动抓号并下载 bin，再传到手机导入；APK 会转换 Token、连接验证、识别角色并保存在手机本地。
+APK 的移动页面来自仓库内的 `mobile/uni-app` Vue 3 工程，由 `npm run package:android` 将编译后的离线控制台与 `mobile/android-shell` 原生桥接层打包为 Android 安装包。没有 bin 时，先在电脑网页端或 EXE 自动抓号并下载 bin，再传到手机导入；APK 会转换 Token、连接验证、识别角色并保存在手机本地。
 
 ![咸鱼之王 Android 客户端导入 bin](docs/screenshots/mobile-bin-import.png)
 
@@ -50,6 +50,22 @@ APK 的移动页面来自仓库内的 uni-app 工程，并由 Android 本地 Web
 ![咸鱼之王移动端多账号控制台](docs/screenshots/dashboard-mobile.png)
 
 </details>
+
+## v1.6.0 更新
+
+- 修复 Android Keystore 加密仓库的 AES-GCM IV 不一致问题；新写入的账号和 bin 可以正常回读，检测到旧版不可解密密文时会先隔离保存，再允许重新导入凭证。
+- Token 续签可按角色编号回退查找 bin；缓存 bin 对应到其他角色时，会继续查找抓包记录中与目标角色一致的 bin，并按实际使用的凭证保存续签关联。抓号过程也会主动把抓到的角色 Token 与对应请求 bin 关联起来。
+- 修复 Android 手动后台任务未启动服务、自动任务开启失败后状态未回退、取消周活动后免费活动仍留在后台调度，以及连接重试缺少等待函数的问题。
+- 每日任务补全支持逐个角色勾选未完成项目，也可全选可补全、清空勾选或一键补全；会明确标记资源消耗和缺少黑市规则的项目，完成后自动刷新进度、领取奖励并写入本机执行历史。
+- 关联每日任务进度的任务会在连接后按角色复核真实进度，已经完成的分享、赠币、招募、点金、开箱、黑市和竞技场任务会自动跳过；竞技场设置高于每日默认目标时仍会继续补齐缺口。
+- 每日补全的逐项执行和奖励领取支持安全取消，停止后不会继续发送后续命令；连接中断时只重试尚未确认的项目，并自动恢复进度。
+- 首页新增中文日期与问候、当前角色和可自动续签数量摘要，以及“标准日常”“周活动助手”“爬塔挑战”“自动收菜守护”四个高频场景入口。
+- 账号列表支持按名称、服务器、角色编号或 UID 搜索；每个角色会标明自动续签或仅当前凭证状态，可直接在列表中重命名。
+- 任务页新增“标准日常”“周活动”“爬塔专项”“月度补齐”四个常用组合，并支持关键词搜索和“全部 / 免费福利 / 挑战与消耗 / 可后台 / 长任务”筛选；搜索和筛选不会改动已勾选任务。
+- 新增本机“最近执行”记录，保留最近 50 次任务批量执行和首页快捷动作的时间、耗时、成功 / 部分完成 / 失败统计与角色明细，可从首页直接查看任务页历史。
+- 个人设置新增六条“常见问题与使用帮助”，覆盖多微信并行、连接占用、Token 续签、自动收菜与本机备份。
+- 移动端底栏调整为五栏，任务预设条与分类栏独立排布，放大正文、任务行和按钮触控区域，并修复窄屏遮挡与横向滚动问题。
+- 重新构建 Windows ZIP、单文件 EXE 与 Android APK；Android 版本升级到 `1.6.0`（versionCode `160`）。
 
 ## v1.5.0 更新
 
@@ -157,11 +173,11 @@ APK 的移动页面来自仓库内的 uni-app 工程，并由 Android 本地 Web
 
 | 下载文件 | 适用场景 |
 | --- | --- |
-| `xyzw-game-manager-v1.5.0-android.apk` | Android 6.0 及以上（最低 API 23）。导入 bin 或 Token，在本机管理账号并执行任务。 |
-| `xyzw-game-manager-v1.5.0-windows.exe` | Windows 推荐。双击即可运行，携带全部程序和 Node.js 运行环境。 |
-| `xyzw-game-manager-v1.5.0-windows.zip` | 需要查看或移动完整目录时使用，解压后运行 `启动服务.bat`。 |
+| `xyzw-game-manager-v1.6.0-android.apk` | Android 6.0 及以上（最低 API 23）。导入 bin 或 Token，在本机管理账号并执行任务。 |
+| `xyzw-game-manager-v1.6.0-windows.exe` | Windows 推荐。双击即可运行，携带全部程序和 Node.js 运行环境。 |
+| `xyzw-game-manager-v1.6.0-windows.zip` | 需要查看或移动完整目录时使用，解压后运行 `启动服务.bat`。 |
 
-> **Android 升级提示：** v1.5.0 与此前版本使用同一 release 签名证书，可直接覆盖安装。若覆盖安装时提示签名冲突，请先在应用中导出账号备份，再卸载旧版并安装 v1.5.0，最后在“个人设置 → 导入并恢复”中选择备份恢复。
+> **Android 升级提示：** v1.6.0 与 v1.5.0 使用同一 release 签名证书，可以直接覆盖安装。v1.5.0 的加密仓库可能存在 IV 不一致问题，其旧密文无法恢复；安装 v1.6.0 后若账号列表为空，请重新登录、导入 bin，或从之前已经确认可读的备份恢复。若覆盖安装提示签名冲突，请先在旧版本中导出可读备份，再卸载旧版并安装 v1.6.0。
 
 > Android 6.0 的安装包最低版本已按 API 23 构建并通过静态检查，但当前没有 Android 6.0
 > 真机或模拟器，因此该系统尚未完成实际运行验证。
@@ -176,7 +192,7 @@ Android 系统不允许普通应用像电脑端一样修改全局代理和安装
 4. 把 bin 发到手机，在 APK 的“bin 登录”中导入；也可以直接粘贴 Token。
 5. APK 会在本机把 bin 转换为 Token、验证角色并保存，不需要连接电脑服务。
 
-项目主体是 `mobile/uni-app` Vue 3 uni-app 工程。当前 Release 的 APK 使用 `mobile/android-shell` 将同一套 uni-app H5 页面封装为 Android WebView 应用，并使用本仓库单独生成的 release 证书签名；该原生壳只负责当前本地构建和后台服务承载，不替代 uni-app 源码。后续仍可通过 HBuilderX 云打包或 DCloud 离线 SDK 发行其他 uni-app 目标平台，云打包要求本机登录 DCloud 账号。
+项目主体是 `mobile/uni-app` Vue 3 uni-app 工程，主页通过本地 `web-view` 承载同一套离线控制台。当前正式 Android APK 使用仓库自带的 `npm run package:android` 构建：脚本会编译移动端资源并同步到 `mobile/uni-app/hybrid/html`，再由 `mobile/android-shell` 提供 Android Keystore 凭证仓库、前台后台服务、开机恢复和本地资源服务，最后使用 release 证书签名。该流程不需要 HBuilderX 登录；若改用 HBuilderX 云打包，需先把这些原生桥接能力移植为 uni-app 原生插件，否则会缺失凭证持久化和后台任务能力。
 
 如果知道 bin 是什么，也可以从自己已有的抓包结果导入。bin 是游戏登录接口的原始请求体；它包含账号登录凭证，请像 Token 一样妥善保管，不要公开上传。
 
@@ -184,7 +200,7 @@ Android 系统不允许普通应用像电脑端一样修改全局代理和安装
 
 ### 使用单文件 EXE
 
-1. 下载 `xyzw-game-manager-v1.4.6-windows.exe`。
+1. 下载 `xyzw-game-manager-v1.6.0-windows.exe`。
 2. 双击运行，等待本地服务启动。
 3. 浏览器打开 `http://127.0.0.1:8123/`；通常会自动打开。
 4. 使用结束后关闭程序窗口，本地服务会随之停止。
@@ -193,7 +209,7 @@ Android 系统不允许普通应用像电脑端一样修改全局代理和安装
 
 ### 使用便携 ZIP
 
-1. 下载并完整解压 `xyzw-game-manager-v1.4.6-windows.zip`，不要直接在压缩包内运行。
+1. 下载并完整解压 `xyzw-game-manager-v1.6.0-windows.zip`，不要直接在压缩包内运行。
 2. 双击 `启动服务.bat`。
 3. 浏览器打开 `http://127.0.0.1:8123/`。
 4. 关闭启动窗口即可停止服务。
@@ -213,7 +229,7 @@ EXE 和 ZIP 都已内置运行环境，不需要另外安装 Node.js。
 - **微信登录自动抓号**：自动准备本机证书和代理、拉起微信、捕获登录请求、识别角色并保存账号。成功后可下载自动生成的 bin。
 - **导入 bin**：导入已有抓包文件并转换为 Token。
 - **添加 Token**：粘贴 JSON、base64 或纯字符串 Token，程序会尝试连接验证并补充角色信息。
-- **管理角色**：切换当前角色、重命名、刷新连接或删除本地记录。
+- **管理角色**：按名称、服务器、角色编号或 UID 搜索，切换当前角色、直接重命名、刷新连接或删除本地记录。
 
 抓号证书只安装在当前 Windows 用户下。停止抓号时程序会尝试恢复系统代理；如果网络异常，请检查 Windows 代理设置。
 
@@ -227,9 +243,11 @@ EXE 和 ZIP 都已内置运行环境，不需要另外安装 Node.js。
 4. **普通爬塔与怪异塔**：分别成组；普通塔最多 300 次、怪异塔最多 100 次，没有体力或达到安全上限后停止。
 5. **黑市购买**：按价格或折扣规则购买，会真实消耗资源。
 
+任务页顶部提供“标准日常”“周活动”“爬塔专项”“月度补齐”四个常用组合，也可用关键词或“全部 / 免费福利 / 挑战与消耗 / 可后台 / 长任务”筛选任务。搜索和筛选只影响当前可见列表，不会改动已勾选任务；应用预设会重新选择对应项目，执行前请按需核对。
+
 每日任务区提供全局和分组“全选 / 全不选”。每日任务运行情况会读取每个所选角色的真实任务状态，已完成项目以绿色文字显示。
 
-确认角色和项目后点击执行。任务会按微信 UID 自动分组：同一微信同时只连接 1 个角色，不同微信可以各连接 1 个角色。例如两个微信最多并发 2 个，三个微信最多并发 3 个；同一角色也不会被两个任务同时连接。常用组合可以保存为自定义方案，下次直接选择。盐罐、挂机和功法不在任务清单中。
+确认角色和项目后点击执行。任务会按微信 UID 自动分组：同一微信同时只连接 1 个角色，不同微信可以各连接 1 个角色。例如两个微信最多并发 2 个，三个微信最多并发 3 个；同一角色也不会被两个任务同时连接。常用组合可以保存为自定义方案，下次直接选择。盐罐、挂机和功法不在任务清单中。每次批量任务或首页快捷动作结束后，首页和任务页的“最近执行”会写入本机历史（最多保留 50 条），包含耗时、成功 / 部分完成 / 失败统计和角色明细，便于回看结果。
 
 ### 3. 设置自动领取与守护
 
@@ -300,10 +318,10 @@ npm start
 # 重新构建前端
 npm run build
 
-# 构建 uni-app 内置的离线移动端网页
+# 单独构建 uni-app 内置的离线移动端网页
 npm run build:mobile-web
 
-# 构建并签名 Android APK（需要 Android SDK 35、Build Tools 35.0.0、Gradle 8.10.2）
+# 构建并签名 Android APK（包含 uni-app 离线页面与 Android 原生桥接；需要 Android SDK 35、Build Tools 35.0.0、Gradle 8.10.2）
 npm run package:android
 
 # 生成 Windows ZIP 和单文件 EXE
@@ -313,7 +331,7 @@ npm run package:exe
 单独启动盐罐守护：
 
 ```powershell
-.\xyzw-game-manager-v1.4.6-windows.exe --salt-daemon
+.\xyzw-game-manager-v1.6.0-windows.exe --salt-daemon
 ```
 
 可继续附加 `--interval`、`--once` 或 `--dry` 等参数。
@@ -367,6 +385,15 @@ Android 后台任务由原生前台服务和独立调度页面执行，不依赖
 进入个人设置卸载本机安全证书。若停止抓号后网络仍异常，请检查 Windows 的代理设置。
 
 ## 版本记录
+
+### v1.6.0
+
+- 修复 Android Keystore AES-GCM IV 写入与回读不一致，并隔离旧版不可恢复的加密仓库。
+- 强化抓包 bin 与 Token 的精确关联、自动续签回退查找和角色重命名后的 bin 保留。
+- 修复 Android 后台服务启动、自动任务失败回退、周活动取消联动及断线重试等待。
+- 新增按角色勾选的一键每日补全、真实进度复核与每日任务自动跳过，并完善取消和断线恢复。
+- 优化首页场景入口、账号搜索与重命名、任务组合与筛选、本机执行历史、帮助说明和移动端触控布局。
+- 发布 Windows ZIP、单文件 EXE 与 Android APK，Android versionCode 升级到 `160`。
 
 ### v1.5.0
 
