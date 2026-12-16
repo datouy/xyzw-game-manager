@@ -21,6 +21,9 @@ import {
   discoverClubGoods,
   discoverActivities,
   freeBattlePasses,
+  isActiveBattlePass,
+  isBattlePassNoRewardError,
+  isBattlePassSoftNoRewardError,
   readDailyBossState,
   scanFreeGoods,
   verifyBattlePassClaims,
@@ -326,7 +329,17 @@ test('battle passes and club goods are discovered without fixed ids', () => {
       },
     },
   };
+  assert.equal(isActiveBattlePass(payload.activity.warOrderActivityInfo[7]), false);
+  assert.deepEqual(freeBattlePasses(payload), []);
+  payload.activity.warOrderActivityInfo[7].complete[1] = 1;
   assert.deepEqual(freeBattlePasses(payload).map((row) => row.actId), [7]);
+
+  assert.equal(isBattlePassNoRewardError(Object.assign(new Error('x'), { code: 3500020 })), true);
+  assert.equal(isBattlePassNoRewardError(new Error('没有可领取的奖励')), true);
+  assert.equal(isBattlePassSoftNoRewardError(Object.assign(new Error('x'), { code: 200020 })), false);
+  assert.equal(isBattlePassSoftNoRewardError(new Error('出了点小问题')), true);
+  assert.equal(isBattlePassSoftNoRewardError(new Error('code=200020')), true);
+  assert.equal(isBattlePassSoftNoRewardError(new Error('网络异常')), false);
 
   const countsOnly = discoverClubGoods({ buyGoods: { 6: 0, 9: 2 } });
   assert.equal(countsOnly.catalogAvailable, false);

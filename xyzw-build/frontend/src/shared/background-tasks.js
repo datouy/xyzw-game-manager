@@ -1,6 +1,10 @@
 import { CLIENT_VERSION } from '../../../xyzw-proto.js';
 import {
-  detectActivityCapabilities,
+  BATTLE_PASS_CLAIM_LIMIT,
+  discoverActivities,
+  isActiveBattlePass,
+  isBattlePassNoRewardError,
+  isBattlePassSoftNoRewardError,
   scanFreeGoods,
   verifyBattlePassClaims,
   verifyFreeClaims,
@@ -101,9 +105,9 @@ export async function runSaltTask(session, settings = {}) {
 }
 
 function freeTrackPasses(payload) {
-  return detectActivityCapabilities(payload).battlePasses
-    .filter((pass) => !pass.purchased && !pass.purchased2 && !pass.purchased3)
-    .map((pass) => ({ actId: pass.actId, rewardCount: 0 }));
+  return discoverActivities(payload).battlePasses
+    .filter((pass) => !pass.purchased && !pass.purchased2 && !pass.purchased3 && isActiveBattlePass(pass))
+    .map((pass) => ({ actId: pass.actId }));
 }
 
 export async function runActivityFreeTask(session) {
@@ -130,13 +134,30 @@ export async function runActivityFreeTask(session) {
     }
   }
   const passClaims = [];
+  const passSkipped = [];
   for (const pass of passes) {
-    try {
-      const response = await session.write('activity_recyclewarorderrewardclaim', { actId: pass.actId });
-      passClaims.push({ ...pass, rewardCount: Array.isArray(response?.reward) ? response.reward.length : 0 });
-    } catch (error) {
-      if (!/没有可领取/.test(String(error.message || ''))) failures.push(`通行证 ${pass.actId}：${error.message}`);
+    let claimCount = 0;
+    let rewardCount = 0;
+    let hardFailed = false;
+    let reachedLimit = true;
+    for (let index = 0; index < BATTLE_PASS_CLAIM_LIMIT; index += 1) {
+      try {
+        const response = await session.write('activity_recyclewarorderrewardclaim', { actId: pass.actId });
+        claimCount += 1;
+        rewardCount += Array.isArray(response?.reward) ? response.reward.length : 0;
+        await sleep(120);
+      } catch (error) {
+        if (error?.safetyStop) throw error;
+        reachedLimit = false;
+        if (isBattlePassNoRewardError(error) || isBattlePassSoftNoRewardError(error)) break;
+        failures.push(`通行证 ${pass.actId}：${error.message}`);
+        hardFailed = true;
+        break;
+      }
     }
+    if (reachedLimit) failures.push(`通行证 ${pass.actId}：连续领取达到上限 ${BATTLE_PASS_CLAIM_LIMIT} 次，已停止`);
+    if (claimCount > 0) passClaims.push({ actId: pass.actId, rewardCount, claimCount });
+    else if (!hardFailed) passSkipped.push(pass.actId);
   }
   const after = await session.read('activity_get', {});
   const goodsVerification = verifyFreeClaims(before, after, claimed);
@@ -146,7 +167,7 @@ export async function runActivityFreeTask(session) {
   if (failures.length) throw new Error(failures.join('；'));
   return {
     claimed: claimed.length + passClaims.length > 0,
-    message: `免费活动领取完成：商品 ${claimed.length} 项，通行证 ${passClaims.length} 个`,
+    message: `免费活动领取完成：商品 ${claimed.length} 项，通行证 ${passClaims.length} 个${passSkipped.length ? `（${passSkipped.length} 个暂无可领取）` : ''}`,
     pending: scan.pending.length,
   };
 }

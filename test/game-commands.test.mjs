@@ -5,6 +5,7 @@ import {
   claimBattlePassRewards,
   getTaskDailyActionId,
   getTaskDailySkipReason,
+  runChallengeActions,
   runEvotower,
   runDailyBoss,
   runDailyPlan,
@@ -147,32 +148,152 @@ function storedCheckpoint(storage) {
 test('dynamic free battle passes are claimed and verified by a read-back', async () => {
   const before = activityPayload({
     warOrderActivityInfo: {
-      7: { actId: 7, purchased: false, purchased2: false, purchased3: false, rewardClaimed: {}, taskClaimed: {}, complete: {} },
+      7: { actId: 7, purchased: false, purchased2: false, purchased3: false, rewardClaimed: {}, taskClaimed: {}, complete: { 1: 1 } },
       1003: { actId: 1003, purchased: true, purchased2: false, purchased3: false, rewardClaimed: {}, taskClaimed: {}, complete: {} },
     },
   });
   const after = structuredClone(before);
   after.activity.warOrderActivityInfo[7].rewardClaimed[1] = 1;
   let reads = 0;
+  let claims = 0;
   const { agent, calls } = fakeAgent({
     activity_get: () => ({ code: 0, body: reads++ ? after : before }),
-    activity_recyclewarorderrewardclaim: ({ body }) => ({
-      code: 0,
-      body: { reward: [{ id: body.actId }] },
-    }),
+    activity_recyclewarorderrewardclaim: ({ body }) => claims++
+      ? { code: 3500020, error: '没有可领取的奖励' }
+      : { code: 0, body: { reward: [{ id: body.actId }] } },
   });
 
   const result = await claimBattlePassRewards(agent);
 
   assert.deepEqual(result.actIds, [7]);
   assert.equal(result.rewardCount, 1);
+  assert.equal(result.claimCount, 1);
+  assert.equal(result.ok, true);
   assert.deepEqual(result.failures, []);
   assert.deepEqual(commandNames(calls), [
     'activity_get',
     'activity_recyclewarorderrewardclaim',
+    'activity_recyclewarorderrewardclaim',
     'activity_get',
   ]);
   assert.deepEqual(calls[1].body, { actId: 7 });
+});
+
+test('dynamic free battle passes claim every unlocked reward until the server reports an empty pass', async () => {
+  const before = activityPayload({
+    warOrderActivityInfo: {
+      7: { actId: 7, purchased: false, rewardClaimed: {}, taskClaimed: {}, complete: { 1: 1 } },
+    },
+  });
+  const after = structuredClone(before);
+  after.activity.warOrderActivityInfo[7].rewardClaimed = { 1: 1, 2: 1 };
+  let reads = 0;
+  let claims = 0;
+  const { agent, calls } = fakeAgent({
+    activity_get: () => ({ code: 0, body: reads++ ? after : before }),
+    activity_recyclewarorderrewardclaim: () => {
+      claims += 1;
+      if (claims <= 2) return { code: 0, body: { reward: [{ id: 1016, value: 100 }, { id: 1017 }] } };
+      return { code: 3500020, error: '没有可领取的奖励' };
+    },
+  });
+
+  const result = await claimBattlePassRewards(agent);
+
+  assert.equal(result.ok, true);
+  assert.equal(result.rewardCount, 4);
+  assert.equal(result.claimCount, 2);
+  assert.equal(result.claims[0].verified, true);
+  assert.equal(result.claims[0].stopReason, '没有可领取的奖励');
+  assert.equal(claims, 3);
+  assert.equal(commandNames(calls).filter((name) => name === 'activity_recyclewarorderrewardclaim').length, 3);
+  assert.match(result.message, /领取 4 项奖励（2 次领取）/);
+});
+
+test('empty historical battle-pass placeholders do not trigger claim failures', async () => {
+  const payload = activityPayload({
+    warOrderActivityInfo: {
+      1003: { actId: 1003, purchased: false, rewardClaimed: {}, taskClaimed: {}, complete: {} },
+    },
+  });
+  const { agent, calls } = fakeAgent({ activity_get: () => ({ code: 0, body: payload }) });
+
+  const result = await claimBattlePassRewards(agent);
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.actIds, []);
+  assert.deepEqual(result.failures, []);
+  assert.match(result.message, /当前没有可领取的免费通行证奖励/);
+  assert.deepEqual(commandNames(calls), ['activity_get']);
+});
+
+test('generic server rejection for an active pass with no available reward is reported as skipped', async () => {
+  const payload = activityPayload({
+    warOrderActivityInfo: {
+      2612111: { actId: 2612111, purchased: false, rewardClaimed: {}, taskClaimed: {}, complete: { 261211101: 38 } },
+    },
+  });
+  const { agent, calls } = fakeAgent({
+    activity_get: () => ({ code: 0, body: payload }),
+    activity_recyclewarorderrewardclaim: { code: 200020, error: '出了点小问题' },
+  });
+
+  const result = await claimBattlePassRewards(agent);
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.failures, []);
+  assert.deepEqual(result.skipped, [{ actId: 2612111, reason: '暂无可领取' }]);
+  assert.equal(result.claimCount, 0);
+  assert.match(result.message, /已检查 1 个免费通行证，暂无新奖励可领取/);
+  assert.equal(calls.filter((row) => row.command === 'activity_recyclewarorderrewardclaim').length, 1);
+});
+
+test('real battle-pass command failures remain visible with their error detail', async () => {
+  const payload = activityPayload({
+    warOrderActivityInfo: {
+      7: { actId: 7, purchased: false, rewardClaimed: {}, taskClaimed: {}, complete: { 1: 1 } },
+    },
+  });
+  const { agent } = fakeAgent({
+    activity_get: () => ({ code: 0, body: payload }),
+    activity_recyclewarorderrewardclaim: { code: 500, error: '网络异常' },
+  });
+
+  const result = await claimBattlePassRewards(agent);
+
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.failures, ['通行证 7：网络异常']);
+  assert.match(result.message, /通行证领取失败 1 项：通行证 7：网络异常/);
+});
+
+test('a single battle-pass task surfaces its detailed result in the task summary', async () => {
+  const payload = activityPayload({
+    warOrderActivityInfo: {
+      1003: { actId: 1003, purchased: false, rewardClaimed: {}, taskClaimed: {}, complete: {} },
+      2612111: { actId: 2612111, purchased: false, rewardClaimed: {}, taskClaimed: { 101: false }, complete: { 101: 38 } },
+    },
+  });
+  const { agent } = fakeAgent({
+    activity_get: () => ({ code: 0, body: payload }),
+    activity_recyclewarorderrewardclaim: { code: 200020, error: '出了点小问题' },
+    role_getroleinfo: { code: 0, body: { role: role() } },
+  });
+
+  const result = await runChallengeActions(agent, role(), {
+    normalTower: false,
+    evoTower: false,
+    evoTowerKeys: false,
+    dailyBoss: false,
+    arena: false,
+    battlePass: true,
+    genieSweep: false,
+    genieTickets: false,
+    legionBossFree: false,
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.status, '成功');
+  assert.equal(result.detail, '已检查 1 个免费通行证，暂无新奖励可领取');
 });
 
 test('weekly activity claims only explicit zero-price goods and verifies them', async () => {

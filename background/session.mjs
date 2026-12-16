@@ -103,7 +103,11 @@ export function createBackgroundSession({
       throw stop;
     }
     const code = Number(response?.code || 0);
-    if (!response || response.error || code !== 0) throw new Error(response?.error || `code=${code}`);
+    if (!response || response.error || code !== 0) {
+      const error = new Error(response?.error || `code=${code}`);
+      if (Number.isFinite(code) && code !== 0) error.code = code;
+      throw error;
+    }
     pacer.onSuccess();
     return response;
   }

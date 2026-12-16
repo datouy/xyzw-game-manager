@@ -93,7 +93,7 @@ const TASK_TYPES = [
   { key: 'sign-in', label: '福利活动签到', description: '领取福利活动的每日签到奖励。', group: 'daily', kind: 'benefit', actions: ['signIn'], cost: '免费', defaultSelected: true },
   { key: 'daily-special', label: '每日特惠免费礼包', description: '领取每日特惠页面中的免费礼包。', group: 'daily', kind: 'benefit', actions: ['dailySpecial'], cost: '免费', defaultSelected: true },
   { key: 'privilege-card', label: '尊享特权福利卡', description: '领取尊享特权福利卡的每日奖励。', group: 'daily', kind: 'benefit', actions: ['privilegeCard'], cost: '免费', defaultSelected: true },
-  { key: 'battle-pass', label: '动态通行证奖励', description: '从活动状态动态识别全部免费通行证，不使用固定 actId。', group: 'daily', kind: 'challenge', actions: ['battlePass'], cost: '免费', defaultSelected: true },
+  { key: 'battle-pass', label: '动态通行证奖励', description: '从活动状态动态识别全部免费通行证，连续领取全部已解锁奖励，自动跳过占位与暂无可领项。', group: 'daily', kind: 'challenge', actions: ['battlePass'], cost: '免费', defaultSelected: true },
   { key: 'free-fishing', label: '每日 3 次免费钓鱼', description: '使用当天 3 次普通免费捕获。', group: 'daily', kind: 'benefit', actions: ['freeFishing'], cost: '免费', defaultSelected: true },
   { key: 'genie-daily', label: '灯神扫荡与领券', description: '领取当天最多 3 次免费扫荡券，并完成四阵营免费扫荡。', group: 'daily', kind: 'challenge', actions: ['genieTickets', 'genieSweep'], cost: '免费', defaultSelected: true },
   { key: 'mail', label: '邮件附件', description: '领取全部可领取邮件附件。', group: 'daily', kind: 'benefit', actions: ['mail'], cost: '免费', defaultSelected: true },
@@ -1635,8 +1635,8 @@ async function executeBenefitAction(account, agent, role, task) {
     ...singleActionOptions(BENEFIT_CLAIM_OPTIONS, task.actions),
     arenaCount: arenaCount.value,
   });
-  for (const item of report.items.filter((entry) => !entry.ok)) {
-    log('warn', `${account.name} · ${item.label}：${item.message}`);
+  for (const item of report.items) {
+    log(item.ok ? 'ok' : 'warn', `${account.name} · ${item.label}：${item.message}`);
   }
   return { status: report.status, detail: report.detail, role: report.role };
 }
@@ -1650,8 +1650,8 @@ async function executeChallengeAction(account, agent, role, task) {
     onPaused: taskRunControl?.onPaused,
     onResumed: taskRunControl?.onResumed,
   });
-  for (const item of report.items.filter((entry) => !entry.ok)) {
-    log('warn', `${account.name} · ${item.label}：${item.message}`);
+  for (const item of report.items) {
+    log(item.ok ? 'ok' : 'warn', `${account.name} · ${item.label}：${item.message}`);
   }
   return { status: report.status, detail: report.detail, role: report.role };
 }

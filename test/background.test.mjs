@@ -111,7 +111,7 @@ test('background activity task claims explicit free goods and dynamic free passe
       activityShop: {},
       myStoreInfo: { 8: { complete: {} } },
       warOrderActivityInfo: {
-        1: { actId: 1, purchased: false, purchased2: false, purchased3: false, rewardClaimed: {}, taskClaimed: {}, complete: {} },
+        1: { actId: 1, purchased: false, purchased2: false, purchased3: false, rewardClaimed: {}, taskClaimed: {}, complete: { 1: 1 } },
         1003: { actId: 1003, purchased: true, purchased2: false, purchased3: false, rewardClaimed: {}, taskClaimed: {}, complete: {} },
       },
     },
@@ -120,13 +120,22 @@ test('background activity task claims explicit free goods and dynamic free passe
   after.activity.myStoreInfo[8].complete[0] = 1;
   after.activity.warOrderActivityInfo[1].rewardClaimed[1] = 1;
   let activityReads = 0;
+  let passClaims = 0;
   const session = fakeSession({
     activity_get: () => (activityReads++ ? after : before),
-    activity_recyclewarorderrewardclaim: { reward: [{ id: 1 }] },
+    activity_recyclewarorderrewardclaim: () => {
+      passClaims += 1;
+      if (passClaims === 1) return { reward: [{ id: 1 }] };
+      throw Object.assign(new Error('没有可领取的奖励'), { code: 3500020 });
+    },
   });
   const result = await runActivityFreeTask(session);
   assert.equal(result.claimed, true);
-  assert.deepEqual(session.calls.filter((row) => row[0] === 'write').map((row) => row[1]), ['activity_buystoregoods', 'activity_recyclewarorderrewardclaim']);
+  assert.deepEqual(session.calls.filter((row) => row[0] === 'write').map((row) => row[1]), [
+    'activity_buystoregoods',
+    'activity_recyclewarorderrewardclaim',
+    'activity_recyclewarorderrewardclaim',
+  ]);
   assert.deepEqual(session.calls.find((row) => row[1] === 'activity_recyclewarorderrewardclaim')[2], { actId: 1 });
 });
 
@@ -143,6 +152,35 @@ test('background activity task stays read-only when prices are unknown', async (
   const result = await runActivityFreeTask(session);
   assert.equal(result.claimed, false);
   assert.equal(session.calls.some((row) => row[0] === 'write'), false);
+});
+
+test('background activity task skips empty battle-pass placeholders and generic no-reward replies', async () => {
+  const payload = {
+    activity: {
+      activity: [],
+      activityShop: {},
+      myStoreInfo: {},
+      warOrderActivityInfo: {
+        1003: { actId: 1003, purchased: false, rewardClaimed: {}, taskClaimed: {}, complete: {} },
+        2612111: { actId: 2612111, purchased: false, rewardClaimed: {}, taskClaimed: { 101: false }, complete: { 101: 38 } },
+      },
+    },
+  };
+  const session = fakeSession({
+    activity_get: payload,
+    activity_recyclewarorderrewardclaim: () => {
+      throw Object.assign(new Error('出了点小问题'), { code: 200020 });
+    },
+  });
+
+  const result = await runActivityFreeTask(session);
+
+  assert.equal(result.claimed, false);
+  assert.match(result.message, /通行证 0 个（1 个暂无可领取）/);
+  const writes = session.calls.filter((row) => row[0] === 'write');
+  assert.deepEqual(writes.map((row) => [row[1], row[2]]), [
+    ['activity_recyclewarorderrewardclaim', { actId: 2612111 }],
+  ]);
 });
 
 test('protocol monitor blocks missing fields and type changes until explicitly cleared', () => {

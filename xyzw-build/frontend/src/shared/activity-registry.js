@@ -2,6 +2,39 @@ import { validateResponse } from './schema.js';
 
 export const ACTIVITY_REGISTRY_VERSION = 2;
 
+// 单次任务内同一通行证最多连续领取的轮数，防止服务端异常时无限循环。
+export const BATTLE_PASS_CLAIM_LIMIT = 120;
+
+function hasRecordEntries(value) {
+  return Boolean(value && typeof value === 'object' && Object.keys(value).length > 0);
+}
+
+// 真正的战令/通行证记录至少会带有购买标记、奖励/任务进度或活动时间；
+// 客户端偶尔会在 warOrderActivityInfo 里保留全空的历史占位（例如 1003）。
+export function isActiveBattlePass(pass) {
+  if (!pass || typeof pass !== 'object') return false;
+  if (pass.purchased || pass.purchased2 || pass.purchased3) return true;
+  if (hasRecordEntries(pass.rewardClaimed) || hasRecordEntries(pass.taskClaimed)
+    || hasRecordEntries(pass.complete) || hasRecordEntries(pass.newRewardClaimed)) return true;
+  return [pass.dailyTime, pass.weekTime, pass.sevenTime, pass.phaseEndTime, pass.itemNum, pass.phaseTh]
+    .some((value) => Number(value) > 0);
+}
+
+// 服务端明确告知“没有可领取的奖励”（常见业务码 3500020）。
+export function isBattlePassNoRewardError(error) {
+  const message = String(error?.message || error || '');
+  return Number(error?.code) === 3500020 || /没有可领取/.test(message);
+}
+
+// 部分战令在没有可领奖励时不返回 3500020，而是返回带有泛化文案
+// “出了点小问题”的 200020。读取前后状态一致时按“暂无可领取”处理，
+// 避免把正常无可领状态显示成任务失败。
+export function isBattlePassSoftNoRewardError(error) {
+  const message = String(error?.message || error || '');
+  if (/出了点小问题/.test(message) || /没有可领取/.test(message)) return true;
+  return /^(?:code=)?200020$/.test(message.trim());
+}
+
 export const DEFAULT_ACTIVITY_REGISTRY = Object.freeze({
   version: ACTIVITY_REGISTRY_VERSION,
   freeStoreGoods: {
@@ -133,11 +166,15 @@ function battlePasses(root) {
     purchased2: Boolean(row?.purchased2),
     purchased3: Boolean(row?.purchased3),
     rewardClaimed: row?.rewardClaimed && typeof row.rewardClaimed === 'object' ? row.rewardClaimed : {},
+    newRewardClaimed: row?.newRewardClaimed && typeof row.newRewardClaimed === 'object' ? row.newRewardClaimed : {},
     taskClaimed: row?.taskClaimed && typeof row.taskClaimed === 'object' ? row.taskClaimed : {},
     complete: row?.complete && typeof row.complete === 'object' ? row.complete : {},
     phaseEndTime: Number(row?.phaseEndTime || 0),
     dailyTime: Number(row?.dailyTime || 0),
     weekTime: Number(row?.weekTime || 0),
+    sevenTime: Number(row?.sevenTime || 0),
+    itemNum: Number(row?.itemNum || 0),
+    phaseTh: Number(row?.phaseTh || 0),
     raw: row,
   })).filter((row) => Number.isFinite(row.actId));
 }
@@ -226,11 +263,13 @@ export function detectActivityCapabilities(payload, registry = DEFAULT_ACTIVITY_
     });
   }
   for (const pass of discovered.battlePasses) {
+    const active = isActiveBattlePass(pass);
     capabilities.push({
       activityId: pass.actId,
       name: `通行证 ${pass.actId}`,
       freePending: 0,
-      claimable: true,
+      claimable: active,
+      active,
       command: registry.battlePass.claimCommand,
       verified: Boolean(registry.battlePass.verified),
       freeTrackOnly: registry.battlePass.freeTrackOnly !== false,
@@ -258,11 +297,13 @@ export function verifyBattlePassClaims(before, after, claimed) {
 
 export function freeBattlePasses(payload) {
   return discoverActivities(payload).battlePasses
-    .filter((pass) => !pass.purchased && !pass.purchased2 && !pass.purchased3)
+    .filter((pass) => !pass.purchased && !pass.purchased2 && !pass.purchased3 && isActiveBattlePass(pass))
     .map((pass) => ({
       actId: pass.actId,
       purchased: false,
       rewardClaimedCount: Object.keys(pass.rewardClaimed || {}).length,
+      taskClaimedCount: Object.keys(pass.taskClaimed || {}).length,
+      completeCount: Object.keys(pass.complete || {}).length,
       phaseEndTime: pass.phaseEndTime,
     }));
 }

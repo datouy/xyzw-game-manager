@@ -4,11 +4,15 @@ import { accountIdentity } from '../../../../../account-identity.js';
 import { STANDALONE_MOBILE } from '../../lib/buildMode.js';
 import { refreshAccountTokenFromBin } from '../../lib/tokens.js';
 import {
+  BATTLE_PASS_CLAIM_LIMIT,
   DEFAULT_ACTIVITY_REGISTRY,
   clubPurchaseAllowed,
   discoverClubGoods,
   discoverActivities,
   freeBattlePasses,
+  isActiveBattlePass,
+  isBattlePassNoRewardError,
+  isBattlePassSoftNoRewardError,
   readDailyBossState,
   scanFreeGoods,
   verifyBattlePassClaims,
@@ -1469,35 +1473,95 @@ export async function loadBattlePassState(agent) {
 
 export async function claimBattlePassRewards(agent, actIds = null) {
   const before = await sendCommand(agent, 'activity_get', {}, 10000);
+  const discovered = discoverActivities(before);
+  if (!discovered.ok) throw new Error(discovered.validation?.message || '活动数据结构已变化');
   const requested = Array.isArray(actIds) ? new Set(actIds.map(Number)) : null;
-  const passes = freeBattlePasses(before).filter((pass) => !requested || requested.has(pass.actId));
-  if (!passes.length) return { actIds: [], rewardCount: 0, claims: [], failures: [], message: '当前没有免费通行证奖励' };
+  const passes = discovered.battlePasses.filter((pass) => (
+    isActiveBattlePass(pass)
+    && !pass.purchased && !pass.purchased2 && !pass.purchased3
+    && (!requested || requested.has(pass.actId))
+  ));
+  if (!passes.length) {
+    return {
+      ok: true,
+      actIds: [],
+      rewardCount: 0,
+      claimCount: 0,
+      claims: [],
+      skipped: [],
+      failures: [],
+      message: '当前没有可领取的免费通行证奖励',
+    };
+  }
 
   const claims = [];
+  const skipped = [];
   const failures = [];
   for (const pass of passes) {
-    try {
-      const response = await sendCommand(agent, 'activity_recyclewarorderrewardclaim', { actId: pass.actId }, 10000);
-      claims.push({ actId: pass.actId, rewardCount: Array.isArray(response.reward) ? response.reward.length : 0 });
-    } catch (error) {
-      if (error?.safetyStop) throw error;
-      if (!String(error.message).includes('没有可领取')) failures.push(`通行证 ${pass.actId}：${error.message}`);
+    let claimCount = 0;
+    let rewardCount = 0;
+    let stopReason = '';
+    let hardFailed = false;
+    let reachedLimit = true;
+    for (let index = 0; index < BATTLE_PASS_CLAIM_LIMIT; index += 1) {
+      try {
+        const response = await sendCommand(agent, 'activity_recyclewarorderrewardclaim', { actId: pass.actId }, 10000);
+        claimCount += 1;
+        rewardCount += Array.isArray(response.reward) ? response.reward.length : 0;
+        await sleep(120);
+      } catch (error) {
+        if (error?.safetyStop) throw error;
+        reachedLimit = false;
+        if (isBattlePassNoRewardError(error)) {
+          stopReason = '没有可领取的奖励';
+          break;
+        }
+        if (isBattlePassSoftNoRewardError(error)) {
+          stopReason = claimCount ? '后续暂无可领取' : '暂无可领取';
+          break;
+        }
+        failures.push(`通行证 ${pass.actId}：${error?.message || '领取失败'}`);
+        hardFailed = true;
+        break;
+      }
+    }
+    if (reachedLimit) {
+      failures.push(`通行证 ${pass.actId}：连续领取达到上限 ${BATTLE_PASS_CLAIM_LIMIT} 次，已停止`);
+    }
+    if (claimCount > 0) {
+      claims.push({ actId: pass.actId, rewardCount, claimCount, stopReason });
+    } else if (!hardFailed) {
+      skipped.push({ actId: pass.actId, reason: stopReason || '暂无可领取' });
     }
   }
 
   const after = await sendCommand(agent, 'activity_get', {}, 10000);
-  for (const row of verifyBattlePassClaims(before, after, claims)) {
+  const verifiedClaims = verifyBattlePassClaims(before, after, claims);
+  for (const row of verifiedClaims) {
     if (!row.verified) failures.push(`通行证 ${row.actId} 领取后状态未更新`);
   }
-  const rewardCount = claims.reduce((total, row) => total + row.rewardCount, 0);
+  const confirmed = verifiedClaims.filter((row) => row.verified);
+  const rewardCount = confirmed.reduce((total, row) => total + row.rewardCount, 0);
+  const claimCount = confirmed.reduce((total, row) => total + (row.claimCount || 0), 0);
+  let message;
+  if (confirmed.length) {
+    message = `已检查 ${passes.length} 个免费通行证，领取 ${rewardCount} 项奖励（${claimCount} 次领取）`;
+    if (skipped.length) message += `，${skipped.length} 个暂无可领取`;
+  } else if (failures.length) {
+    message = `通行证领取失败 ${failures.length} 项：${failures.join('；')}`;
+  } else {
+    message = `已检查 ${passes.length} 个免费通行证，暂无新奖励可领取`;
+  }
+  if (confirmed.length && failures.length) message += `；领取失败 ${failures.length} 项：${failures.join('；')}`;
   return {
+    ok: failures.length === 0,
     actIds: passes.map((pass) => pass.actId),
     rewardCount,
-    claims,
+    claimCount,
+    claims: verifiedClaims,
+    skipped,
     failures,
-    message: failures.length
-      ? `通行证领取失败 ${failures.length} 项`
-      : `已检查 ${passes.length} 个免费通行证，领取 ${rewardCount} 项奖励`,
+    message,
   };
 }
 
@@ -2242,10 +2306,15 @@ export async function runChallengeActions(agent, role, options = {}) {
     // 保留执行前的角色快照。
   }
   const failed = items.filter((item) => !item.ok);
+  const detail = items.length === 1
+    ? items[0].message
+    : failed.length
+      ? `完成 ${items.length - failed.length} 项，失败 ${failed.length} 项`
+      : `完成 ${items.length} 项活动挑战`;
   return {
     ok: failed.length === 0,
-    status: failed.length ? '部分完成' : '成功',
-    detail: failed.length ? `完成 ${items.length - failed.length} 项，失败 ${failed.length} 项` : `完成 ${items.length} 项活动挑战`,
+    status: failed.length ? (failed.length === items.length ? '失败' : '部分完成') : '成功',
+    detail,
     items,
     role: latestRole,
   };

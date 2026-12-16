@@ -274,7 +274,11 @@ export function createPageTransport({
     const limited = responseRateLimit(response);
     if (limited) throw limited;
     const code = response && response.code != null ? Number(response.code) : 0;
-    if (!response || response.error || code !== 0) throw new Error((response && (response.error || `code=${code}`)) || '请求失败');
+    if (!response || response.error || code !== 0) {
+      const error = new Error((response && (response.error || `code=${code}`)) || '请求失败');
+      if (Number.isFinite(code) && code !== 0) error.code = code;
+      throw error;
+    }
   }
 
   function inspectProtocol(command, body) {
