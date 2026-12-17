@@ -21,7 +21,7 @@ export function normalizeSchedulerSettings(value = {}) {
     hangupEnabled: value.hangupEnabled === true,
     hangupIntervalHours: integer(value.hangupIntervalHours, 8, 1, 72),
     saltEnabled: value.saltEnabled === true,
-    saltCheckIntervalMinutes: integer(value.saltCheckIntervalMinutes, SALT_DEFAULT_INTERVAL_MINUTES, 5, 360),
+    saltCheckIntervalMinutes: integer(value.saltCheckIntervalMinutes, SALT_DEFAULT_INTERVAL_MINUTES, 5, 720),
     saltMode: ['restart', 'restart_and_claim', 'claim_only', 'observe'].includes(value.saltMode)
       ? value.saltMode
       : 'restart',

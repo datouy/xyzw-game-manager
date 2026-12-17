@@ -2924,7 +2924,7 @@ async function run() {
               <div v-else-if="group.kind === 'salt'" class="automation-controls">
                 <label class="automation-inline-field">
                   每隔
-                  <input v-model.number="automationSettings.saltCheckIntervalMinutes" class="input" type="number" min="5" max="360" :disabled="!group.enabled" />
+                  <input v-model.number="automationSettings.saltCheckIntervalMinutes" class="input" type="number" min="5" max="720" :disabled="!group.enabled" />
                   分钟重启一次，重置为 8 小时
                 </label>
                 <label class="automation-subswitch">
@@ -3432,7 +3432,7 @@ async function run() {
           <div v-else-if="group.kind === 'salt'" class="automation-controls">
             <label class="automation-inline-field">
               每隔
-              <input v-model.number="automationSettings.saltCheckIntervalMinutes" class="input" type="number" min="5" max="360" :disabled="!group.enabled" />
+              <input v-model.number="automationSettings.saltCheckIntervalMinutes" class="input" type="number" min="5" max="720" :disabled="!group.enabled" />
               分钟重启一次，重置为 8 小时
             </label>
             <label class="automation-subswitch">

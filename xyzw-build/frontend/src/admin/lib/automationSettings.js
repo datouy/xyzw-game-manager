@@ -31,7 +31,7 @@ export function normalizeAutomationSettings(value = {}) {
     hangupEnabled: value.hangupEnabled === true,
     hangupIntervalHours: integer(value.hangupIntervalHours, 8, 1, 72),
     saltEnabled: value.saltEnabled === true,
-    saltCheckIntervalMinutes: integer(value.saltCheckIntervalMinutes, SALT_DEFAULT_INTERVAL_MINUTES, 5, 360),
+    saltCheckIntervalMinutes: integer(value.saltCheckIntervalMinutes, SALT_DEFAULT_INTERVAL_MINUTES, 5, 720),
     saltOnlyRenew: value.saltOnlyRenew !== false,
     legacyEnabled: value.legacyEnabled === true,
     legacyIntervalHours: integer(value.legacyIntervalHours, 6, 1, 72),

@@ -93,6 +93,11 @@ test('account deduplication prefers role, uid, id then name', () => {
   assert.equal(rows[0].token, 'new-token-1234567890');
 });
 
+test('scheduler accepts a seven-hour salt restart interval', () => {
+  const settings = normalizeSchedulerSettings({ saltEnabled: true, saltCheckIntervalMinutes: 420 });
+  assert.equal(settings.saltCheckIntervalMinutes, 420);
+});
+
 test('scheduler persists due work, retries and recovers interrupted jobs', () => {
   const settings = normalizeSchedulerSettings({
     hangupEnabled: true,
