@@ -1,11 +1,9 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue';
 import { RouterLink, RouterView, useRoute } from 'vue-router';
-import { pageHref } from '../lib/buildMode.js';
 import { startBackgroundScheduler } from './lib/backgroundScheduler.js';
 
 const brandIcon = new URL('../../../icons/datou.svg', import.meta.url).href;
-const importHref = pageHref('/bin-login.html');
 const route = useRoute();
 const theme = ref('light');
 const username = ref('我的游戏账号');
@@ -13,22 +11,22 @@ const username = ref('我的游戏账号');
 const navItems = [
   { to: '/admin/dashboard', icon: '⌂', label: '首页', active: ['dashboard', 'home'] },
   { to: '/admin/daily-tasks', icon: '✓', label: '任务', active: ['tasks'] },
-  { to: '/admin/features', icon: '◈', label: '玩法', active: ['features'] },
+  { to: '/admin/features', icon: '◈', label: '状态', active: ['features'] },
   { to: '/admin/profile', icon: '⚙', label: '个人设置', active: ['profile'] },
 ];
 const mobileNavItems = [
   { to: '/admin/dashboard', icon: 'home', label: '首页' },
   { to: '/admin/daily-tasks', icon: 'tasks', label: '任务' },
-  { to: '/admin/features', icon: 'features', label: '玩法' },
+  { to: '/admin/features', icon: 'features', label: '状态' },
   { to: '/admin/profile', icon: 'profile', label: '我的' },
 ];
 
 const themeLabel = computed(() => (theme.value === 'dark' ? '切换浅色主题' : '切换深色主题'));
 const mobilePageTitle = computed(() => {
-  if (route.name === 'tasks') return '任务管理';
-  if (route.name === 'features') return '玩法功能中心';
-  if (route.name === 'profile') return '个人设置';
-  return 'XYZW 控制台';
+  if (route.name === 'tasks') return '任务';
+  if (route.name === 'features') return '状态';
+  if (route.name === 'profile') return '我的';
+  return 'XYZW';
 });
 
 function applyTheme(next) {
@@ -77,7 +75,13 @@ onMounted(() => {
             :title="themeLabel"
             @click="applyTheme(theme === 'dark' ? 'light' : 'dark')"
           >
-            {{ theme === 'dark' ? '☀' : '🌙' }}
+            <svg class="theme-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <template v-if="theme === 'dark'">
+                <circle cx="12" cy="12" r="3.8" />
+                <path d="M12 2.8v2.1M12 19.1v2.1M2.8 12h2.1M19.1 12h2.1M5.5 5.5l1.5 1.5M17 17l1.5 1.5M18.5 5.5 17 7M7 17l-1.5 1.5" />
+              </template>
+              <path v-else d="M20.2 15.4A8.4 8.4 0 0 1 8.6 3.8 8.5 8.5 0 1 0 20.2 15.4Z" />
+            </svg>
           </button>
           <div class="user-info" title="当前本地用户">
             <span class="user-avatar" aria-hidden="true">{{ username.slice(0, 1) }}</span>
@@ -97,7 +101,13 @@ onMounted(() => {
           :title="themeLabel"
           @click="applyTheme(theme === 'dark' ? 'light' : 'dark')"
         >
-          {{ theme === 'dark' ? '☀' : '🌙' }}
+          <svg class="theme-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <template v-if="theme === 'dark'">
+              <circle cx="12" cy="12" r="3.8" />
+              <path d="M12 2.8v2.1M12 19.1v2.1M2.8 12h2.1M19.1 12h2.1M5.5 5.5l1.5 1.5M17 17l1.5 1.5M18.5 5.5 17 7M7 17l-1.5 1.5" />
+            </template>
+            <path v-else d="M20.2 15.4A8.4 8.4 0 0 1 8.6 3.8 8.5 8.5 0 1 0 20.2 15.4Z" />
+          </svg>
         </button>
       </div>
     </header>
@@ -131,14 +141,6 @@ onMounted(() => {
         </span>
         <span>{{ item.label }}</span>
       </RouterLink>
-      <a class="mobile-tab mobile-import-tab" :href="importHref">
-        <span class="mobile-tab-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24">
-            <path d="M12 15.5V3.8M7.7 8.1 12 3.8l4.3 4.3M5 13.8v5.4a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5.4" />
-          </svg>
-        </span>
-        <span>导入</span>
-      </a>
     </nav>
   </div>
 </template>

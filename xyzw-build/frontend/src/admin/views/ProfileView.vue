@@ -22,6 +22,7 @@ const message = ref('');
 const backupBusy = ref(false);
 const importMode = ref('merge');
 const pendingSnapshot = ref(null);
+const helpOpen = ref(false);
 const backupInput = ref(null);
 const android = isAndroidBackgroundAvailable();
 const backgroundService = ref(backgroundScheduler.service);
@@ -212,7 +213,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="page-stack">
+  <div class="page-stack profile-page">
     <div class="page-heading">
       <div>
         <div class="page-kicker">账号与安全</div>
@@ -272,12 +273,12 @@ onUnmounted(() => {
     <section class="surface card">
       <h2 class="section-title">工具与数据</h2>
       <div class="feature-grid">
-        <a v-if="!STANDALONE_MOBILE" class="feature-card" href="/capture.html"><span class="feature-icon">⌁</span><span class="feature-title">抓取角色</span><span class="feature-desc">打开抓号向导，为当前游戏角色获取登录 Token。</span><span class="feature-arrow">打开 →</span></a>
-        <a class="feature-card" :href="pageHref('/bin-login.html')"><span class="feature-icon">◇</span><span class="feature-title">bin 登录</span><span class="feature-desc">上传 bin 文件，转换 Token 并验证连接。</span><span class="feature-arrow">打开 →</span></a>
-        <a v-if="!STANDALONE_MOBILE" class="feature-card" href="/clean-tokens.html"><span class="feature-icon">✓</span><span class="feature-title">清理 Token</span><span class="feature-desc">删除错误包、空 Token 和重复角色。</span><span class="feature-arrow">打开 →</span></a>
-        <a v-if="!STANDALONE_MOBILE" class="feature-card" href="/xyzw-batch.html"><span class="feature-icon">↻</span><span class="feature-title">批量续期</span><span class="feature-desc">批量检查并续期盐罐机器人。</span><span class="feature-arrow">打开 →</span></a>
-        <button class="feature-card" type="button" :disabled="backupBusy" @click="exportData"><span class="feature-icon">⇩</span><span class="feature-title">导出完整备份</span><span class="feature-desc">导出角色、Token、续签 bin 和设置。文件包含登录凭证。</span><span class="feature-arrow">导出 →</span></button>
-        <button class="feature-card" type="button" :disabled="backupBusy" @click="chooseBackup"><span class="feature-icon">⇧</span><span class="feature-title">导入并恢复</span><span class="feature-desc">校验 JSON 备份，按角色去重；导入前自动生成可回滚快照。</span><span class="feature-arrow">选择文件 →</span></button>
+        <a v-if="!STANDALONE_MOBILE" class="feature-card" href="/capture.html"><span class="feature-icon">⌁</span><span class="feature-title">微信登录抓号</span><span class="feature-desc">打开抓号向导，为当前游戏角色获取登录 Token。</span><span class="feature-arrow">打开 →</span></a>
+        <a class="feature-card" :href="pageHref('/bin-login.html')"><span class="feature-icon">◇</span><span class="feature-title">导入账号</span><span class="feature-desc">上传 bin 文件，转换 Token 并验证连接。</span><span class="feature-arrow">打开 →</span></a>
+        <a v-if="!STANDALONE_MOBILE" class="feature-card" href="/clean-tokens.html"><span class="feature-icon">✓</span><span class="feature-title">清理无效账号</span><span class="feature-desc">删除错误包、空 Token 和重复角色。</span><span class="feature-arrow">打开 →</span></a>
+        <a v-if="!STANDALONE_MOBILE" class="feature-card" href="/xyzw-batch.html"><span class="feature-icon">↻</span><span class="feature-title">批量续签</span><span class="feature-desc">批量检查并续期盐罐机器人。</span><span class="feature-arrow">打开 →</span></a>
+        <button class="feature-card" type="button" :disabled="backupBusy" @click="exportData"><span class="feature-icon">⇩</span><span class="feature-title">导出备份</span><span class="feature-desc">导出角色、Token、续签 bin 和设置。文件包含登录凭证。</span><span class="feature-arrow">导出 →</span></button>
+        <button class="feature-card" type="button" :disabled="backupBusy" @click="chooseBackup"><span class="feature-icon">⇧</span><span class="feature-title">恢复备份</span><span class="feature-desc">校验 JSON 备份，按角色去重；导入前自动生成可回滚快照。</span><span class="feature-arrow">选择文件 →</span></button>
       </div>
       <input ref="backupInput" class="invisible-input" type="file" accept="application/json,.json" @change="importData" />
       <div class="profile-row" style="margin-top: 12px">
@@ -299,18 +300,21 @@ onUnmounted(() => {
       <button class="btn danger" style="margin-top: 10px" @click="clearAccounts">清空所有账号</button>
     </section>
 
-    <section class="surface card help-section">
+    <section class="surface card help-section" :class="{ 'mobile-open': helpOpen }">
       <div class="section-head">
         <div>
           <h2 class="section-title">常见问题与使用帮助</h2>
           <p class="muted">遇到角色连不上、Token 过期或不知道选哪个入口时，可以先看这里。</p>
         </div>
+        <button class="btn small mobile-help-toggle" type="button" aria-controls="profile-help-list" :aria-expanded="helpOpen" @click="helpOpen = !helpOpen">
+          {{ helpOpen ? '收起' : '查看' }}
+        </button>
       </div>
-      <div class="help-list">
+      <div id="profile-help-list" class="help-list">
         <details class="help-item">
           <summary><strong>第一次使用，应该怎样添加角色？</strong></summary>
           <div class="help-answer">
-            <p>Windows 端推荐在首页点击“微信登录自动抓号”，按向导打开游戏并登录，识别完成后会直接保存角色和续签 bin。已有抓包文件时，可选择“导入 bin / Token”。</p>
+            <p>Windows 端推荐在首页点击“添加第一个角色”，再选择“微信登录抓号”，按向导打开游戏并登录，识别完成后会直接保存角色和续签 bin。已有抓包文件时，可选择“导入账号”。</p>
             <p>只粘贴 Token 也能使用，但 Token 过期后无法自动续签；若计划长期自动收菜，建议同时保留对应角色的 bin。</p>
           </div>
         </details>
@@ -346,7 +350,7 @@ onUnmounted(() => {
           <summary><strong>执行记录和账号数据保存在哪里？</strong></summary>
           <div class="help-answer">
             <p>账号、设置和最近执行历史都保存在当前设备。Windows 使用系统加密存储凭证，Android 使用 Keystore；记录不会上传云端。</p>
-            <p>“导出完整备份”可用于迁移或恢复，但文件包含登录凭证，请妥善保管。导入时可选择合并或覆盖，程序会先保留快照以便撤销。</p>
+            <p>“导出备份”可用于迁移或恢复，但文件包含登录凭证，请妥善保管。“恢复备份”时可选择合并或覆盖，程序会先保留快照以便撤销。</p>
           </div>
         </details>
       </div>

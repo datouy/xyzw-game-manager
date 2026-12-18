@@ -442,10 +442,10 @@ onMounted(() => {
 </script>
 
 <template>
-  <main class="page">
+  <main class="page tool-page bin-login-page">
     <PageHeader
-      title="bin → Token → 登录账号"
-      subtitle="把 bin 文件换成 Token，验证连接成功并写入主程序账号列表"
+      title="导入账号"
+      subtitle="使用 bin 文件或 Token 添加游戏角色"
       :links="links"
       :badge="envBadge"
       :badge-tone="envTone"
@@ -460,7 +460,7 @@ onMounted(() => {
           :aria-selected="activeTab === 'bin'"
           @click="activeTab = 'bin'"
         >
-          ① 我有 bin 文件
+          导入 bin 文件
         </button>
         <button
           class="tab-button"
@@ -469,7 +469,7 @@ onMounted(() => {
           :aria-selected="activeTab === 'token'"
           @click="activeTab = 'token'"
         >
-          ② 我只有 Token
+          粘贴 Token
         </button>
       </div>
 
@@ -494,34 +494,30 @@ onMounted(() => {
           @dragleave.prevent="onDragLeave"
           @drop.prevent="onDrop"
         >
-          <span class="dropzone-title">{{ batchBusy ? batchProgress : '把 bin 文件拖到这里，或点击多选' }}</span>
-          {{ STANDALONE_MOBILE ? 'Android 文件选择器支持多选，可一次导入多个 bin；' : '支持一次选择多个 bin；' }}文件名格式
-          <span class="dropzone-code">bin-&lt;服名&gt;服-&lt;0|1|2&gt;-&lt;roleId&gt;-&lt;角色名&gt;.bin</span><br />
-          文件名不规范也能用，稍后可手动改角色名
+          <span class="dropzone-title">{{ batchBusy ? batchProgress : '选择 bin 文件' }}</span>
+          <span class="dropzone-hint">支持一次选择多个文件</span>
         </button>
         <div v-if="STANDALONE_MOBILE" class="hint mt8">
-          没有 bin？请先在电脑上打开 GitHub 网页端或 EXE，使用“微信登录自动抓号”生成并下载 bin，
-          再传回手机导入；也可以直接在“我只有 Token”里粘贴 Token。
+          没有 bin 时，可在电脑端自动抓号后传回手机，或直接粘贴 Token。
         </div>
         <div v-else class="hint mt8">
-          没有 bin？bin 就是游戏客户端登录时发给 <code>POST /login/authuser</code> 的原始请求体。
-          推荐直接使用“微信登录自动抓号”，工具会自动生成并保存在本机。
+          没有 bin 时，使用“微信登录自动抓号”即可自动生成并保存在本机。
         </div>
       </div>
 
       <div v-else role="tabpanel">
         <label class="field mb12">
-          <span class="field-label">粘贴 Token（JSON / base64 / 纯字符串都行）</span>
-          <textarea v-model="tokenInput" placeholder='例如 {&quot;token&quot;:&quot;...&quot;} 或直接粘贴一长串 token'></textarea>
+          <span class="field-label">Token</span>
+          <textarea v-model="tokenInput" placeholder="粘贴 JSON、base64 或普通 Token"></textarea>
         </label>
         <div class="form-grid">
           <label class="field">
-            <span class="field-label">角色名（可留空自动生成）</span>
-            <input v-model="tokenName" type="text" placeholder="例如 主号" />
+            <span class="field-label">角色名（可选）</span>
+            <input v-model="tokenName" type="text" placeholder="例如：主号" />
           </label>
           <label class="field">
-            <span class="field-label">服务器（可留空）</span>
-            <input v-model="tokenServer" type="text" placeholder="例如 101服" />
+            <span class="field-label">服务器（可选）</span>
+            <input v-model="tokenServer" type="text" placeholder="例如：101服" />
           </label>
           <button class="primary" @click="handleToken">验证并保存</button>
         </div>
@@ -536,17 +532,17 @@ onMounted(() => {
           <thead><tr><th>角色</th><th>服务器</th><th>状态</th><th>详情</th><th>Token</th></tr></thead>
           <tbody>
             <tr v-for="row in rows" :key="row.key">
-              <td>{{ row.name }}</td>
-              <td>{{ row.server || '-' }}</td>
-              <td><span class="pill" :class="pillClass(row.status)">{{ row.status }}</span></td>
-              <td class="hint" style="max-width: 320px">{{ row.detail || '' }}</td>
-              <td><button class="small" :disabled="!row.token" @click="copyToken(row)">复制</button></td>
+              <td data-label="角色">{{ row.name }}</td>
+              <td data-label="服务器">{{ row.server || '-' }}</td>
+              <td data-label="状态"><span class="pill" :class="pillClass(row.status)">{{ row.status }}</span></td>
+              <td class="hint" data-label="详情" style="max-width: 320px">{{ row.detail || '' }}</td>
+              <td data-label="Token"><button class="small" :disabled="!row.token" @click="copyToken(row)">复制</button></td>
             </tr>
           </tbody>
         </table>
       </div>
       <div class="button-row mt12 no-margin">
-        <button :disabled="regeneratingAll || !rows.length" @click="regenerateAllTokens">
+        <button class="primary" :disabled="regeneratingAll || !rows.length" @click="regenerateAllTokens">
           {{ regeneratingAll ? '正在全部重新生成…' : '全部一键重新生成 Token' }}
         </button>
         <a class="nav-link" :href="`${pageHref('/console.html')}#/admin/dashboard`">打开 Token 管理 →</a>
@@ -554,9 +550,9 @@ onMounted(() => {
       </div>
     </section>
 
-    <section class="card">
-      <h2 class="card-heading"><span class="dot"></span>日志</h2>
+    <details class="card tool-log-details">
+      <summary class="card-heading"><span class="dot"></span>运行日志</summary>
       <LogPanel :entries="logs" :show-time="true" />
-    </section>
+    </details>
   </main>
 </template>

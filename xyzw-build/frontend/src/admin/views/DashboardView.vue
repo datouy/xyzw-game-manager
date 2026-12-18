@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import RunHistoryList from '../components/RunHistoryList.vue';
 import SetupGuide from '../components/SetupGuide.vue';
@@ -58,6 +58,8 @@ const renameValue = ref('');
 const renameBusy = ref('');
 const runHistory = ref(loadRunHistory({ limit: 12 }));
 const capture = ref({ running: false, certTrusted: false, pendingIdentity: 0, accounts: [], startedAt: '' });
+const accountPanelOpen = ref(false);
+const mobileLogsOpen = ref(false);
 const importHref = pageHref('/bin-login.html');
 const avatarSrc = assetHref('/icons/xiaoyugan.png');
 let captureTimer = null;
@@ -68,14 +70,6 @@ const todayLabel = computed(() => new Intl.DateTimeFormat('zh-CN', {
   day: 'numeric',
   weekday: 'long',
 }).format(new Date()));
-const greeting = computed(() => {
-  const hour = new Date().getHours();
-  if (hour < 5) return '夜深了';
-  if (hour < 11) return '早上好';
-  if (hour < 14) return '中午好';
-  if (hour < 18) return '下午好';
-  return '晚上好';
-});
 const filteredAccounts = computed(() => {
   const keyword = accountSearch.value.trim().toLowerCase();
   if (!keyword) return accounts.value;
@@ -144,6 +138,18 @@ function formatAccountUpdated(account) {
 
 function openPreset(preset) {
   router.push({ path: '/admin/daily-tasks', query: { preset } });
+}
+
+async function focusAccountSetup() {
+  accountPanelOpen.value = true;
+  await nextTick();
+  const behavior = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+  document.getElementById('account-manager')?.scrollIntoView({ behavior, block: 'start' });
+}
+
+function runPrimaryAction() {
+  if (accounts.value.length) openPreset('standard');
+  else focusAccountSetup();
 }
 
 function openAutomation() {
@@ -467,18 +473,21 @@ onUnmounted(() => {
           <span>{{ todayLabel }}</span>
           <span class="today-safe-pill"><i aria-hidden="true"></i> 本地安全运行</span>
         </div>
-        <h1 id="today-title">{{ greeting }}<template v-if="selectedAccount">，{{ selectedAccount.name }}</template></h1>
+        <h1 id="today-title">{{ selectedAccount?.name || (accounts.length ? '选择角色' : '还没有游戏角色') }}</h1>
         <p>
           {{ accounts.length
-            ? `已保存 ${accounts.length} 个角色，其中 ${autoRenewCount} 个可自动续签。选一个常用场景，核对后即可开始。`
-            : '先把微信里的游戏角色添加进来，之后常用任务都可以在这里快捷进入。' }}
+            ? `已保存 ${accounts.length} 个角色，${autoRenewCount} 个可自动续签`
+            : '添加角色后即可开始日常、周常和自动守护' }}
         </p>
         <div class="today-hero-actions">
-          <button class="btn primary large" type="button" @click="openPreset('standard')">
-            {{ accounts.length ? '开始标准日常' : '先配置角色' }} <span aria-hidden="true">→</span>
+          <button class="btn primary large" type="button" @click="runPrimaryAction">
+            {{ accounts.length ? '开始标准日常' : '添加第一个角色' }} <span aria-hidden="true">→</span>
           </button>
-          <button class="btn large" type="button" :disabled="!accounts.length" @click="openPreset('weekly')">周活动助手</button>
-          <button class="btn large" type="button" @click="openAutomation">自动收菜守护</button>
+          <template v-if="accounts.length">
+            <button class="btn large" type="button" @click="openPreset('weekly')">周活动助手</button>
+            <button class="btn large" type="button" @click="openPreset('tower')">爬塔挑战</button>
+            <button class="btn large" type="button" @click="openAutomation">自动收菜守护</button>
+          </template>
         </div>
       </div>
       <div class="today-hero-side">
@@ -525,21 +534,31 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <section id="account-manager" class="surface card account-manager">
+    <section id="account-manager" class="surface card account-manager" :class="{ 'mobile-open': accountPanelOpen, 'empty-accounts': !accounts.length }">
       <div class="section-head">
         <div>
-          <h2 class="section-title">账号与 Token</h2>
-          <div class="muted">选择角色、验证连接和添加登录凭证都在这里完成。</div>
+          <h2 class="section-title">游戏角色</h2>
+          <div class="muted">选择角色、验证连接和添加账号都在这里完成。</div>
         </div>
         <div class="button-row">
-          <button class="btn small" type="button" @click="refreshAccounts">刷新</button>
-          <a v-if="!STANDALONE_MOBILE" class="btn small primary" href="/capture.html">微信登录自动抓号</a>
-          <a class="btn small" :class="{ primary: STANDALONE_MOBILE }" :href="importHref">导入 bin / Token</a>
-          <button class="btn small primary" type="button" @click="showTokenForm = !showTokenForm">
-            {{ showTokenForm ? '收起' : '添加或更新' }}
+          <button v-if="accounts.length" class="btn small" type="button" @click="refreshAccounts">刷新</button>
+          <a v-if="!STANDALONE_MOBILE" class="btn small primary" href="/capture.html">微信登录抓号</a>
+          <a class="btn small" :class="{ primary: STANDALONE_MOBILE }" :href="importHref">导入账号</a>
+          <button class="btn small" type="button" @click="showTokenForm = !showTokenForm">
+            {{ showTokenForm ? '收起' : '粘贴 Token' }}
           </button>
         </div>
       </div>
+
+      <button class="mobile-account-toggle" type="button" aria-controls="account-manager-body" :aria-expanded="accountPanelOpen" @click="accountPanelOpen = !accountPanelOpen">
+        <span class="mobile-account-toggle-copy">
+          <strong>游戏角色</strong>
+          <small>{{ accounts.length }} 个角色{{ selectedAccount?.server ? ` · ${selectedAccount.server}` : '' }}</small>
+        </span>
+        <span class="mobile-account-toggle-action">{{ accountPanelOpen ? '收起' : '管理' }}</span>
+      </button>
+
+      <div id="account-manager-body" class="account-manager-body">
 
       <div v-if="accounts.length" class="account-toolbar">
         <label class="account-search">
@@ -612,10 +631,11 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
-      <div v-else class="empty">还没有角色。{{ STANDALONE_MOBILE ? '请先导入 bin 或 Token。' : '可以抓取角色、导入 bin，或直接添加 Token。' }}</div>
+      <div v-else class="empty">添加后，角色会自动出现在这里。</div>
+      </div>
     </section>
 
-    <section class="surface id-card">
+    <section v-if="selectedAccount" class="surface id-card">
       <img class="id-avatar" :src="avatarSrc" alt="" />
       <div class="id-main">
         <div class="id-name-line">
@@ -631,17 +651,17 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <section class="quick-grid" aria-label="游戏快捷操作">
-      <button class="quick-action" :disabled="!!action" @click="runQuick('normal-tower')">⌁ 咸将塔</button>
-      <button class="quick-action" :disabled="!!action" @click="runQuick('evo-tower')">⌁ 怪异塔</button>
-      <button class="quick-action" :disabled="!!action" @click="runQuick('salt')">◇ 重启盐罐</button>
-      <button class="quick-action" :disabled="!!action" @click="runQuick('arena')">⚔ 竞技场</button>
-      <button class="quick-action" :disabled="!!action" @click="runQuick('hangup')">◷ 领挂机奖励</button>
-      <button class="quick-action" :disabled="!!action" @click="runQuick('legacy')">功 领功法奖励</button>
-      <button class="quick-action primary" :disabled="!!action" @click="openDailyTaskPicker">✓ 选择日常任务</button>
+    <section v-if="selectedAccount" class="quick-grid" aria-label="游戏快捷操作">
+      <button class="quick-action" :disabled="!!action" @click="runQuick('normal-tower')">咸将塔</button>
+      <button class="quick-action" :disabled="!!action" @click="runQuick('evo-tower')">怪异塔</button>
+      <button class="quick-action" :disabled="!!action" @click="runQuick('salt')">重启盐罐</button>
+      <button class="quick-action" :disabled="!!action" @click="runQuick('arena')">竞技场</button>
+      <button class="quick-action" :disabled="!!action" @click="runQuick('hangup')">领挂机奖励</button>
+      <button class="quick-action" :disabled="!!action" @click="runQuick('legacy')">领功法奖励</button>
+      <button class="quick-action primary" :disabled="!!action" @click="openDailyTaskPicker">选择日常任务</button>
     </section>
 
-    <section class="metric-grid">
+    <section v-if="selectedAccount" class="metric-grid">
       <div class="surface metric-card">
         <h3>阵容</h3>
         <div v-if="team.length" class="team-grid">
@@ -676,7 +696,7 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <section class="surface card recent-runs-card">
+    <section v-if="accounts.length" class="surface card recent-runs-card">
       <div class="section-head">
         <div>
           <h2 class="section-title">最近执行</h2>
@@ -687,11 +707,23 @@ onUnmounted(() => {
       <RunHistoryList :items="runHistory" :limit="4" compact />
     </section>
 
-    <section class="surface card">
-      <div class="section-head"><h2 class="section-title">日志</h2><span class="muted">{{ loading ? '正在读取角色…' : '' }}</span></div>
-      <div class="log" role="log" aria-live="polite">
-        <div v-if="!logs.length" class="log-line muted">等待操作…</div>
-        <div v-for="item in logs" :key="item.id" class="log-line" :class="item.level">{{ item.message }}</div>
+    <section v-if="accounts.length" class="surface card dashboard-log-card" :class="{ 'mobile-open': mobileLogsOpen }">
+      <div class="section-head">
+        <h2 class="section-title">日志</h2>
+        <span class="muted">{{ loading ? '正在读取角色…' : '' }}</span>
+        <button class="btn small desktop-log-clear" type="button" @click="logs = []">清空</button>
+        <button class="btn small mobile-log-toggle" type="button" aria-controls="dashboard-log-body" :aria-expanded="mobileLogsOpen" @click="mobileLogsOpen = !mobileLogsOpen">
+          {{ mobileLogsOpen ? '收起' : `${logs.length} 条` }}
+        </button>
+      </div>
+      <div id="dashboard-log-body" class="dashboard-log-body">
+        <div class="button-row mobile-log-actions">
+          <button class="btn small" type="button" @click="logs = []">清空日志</button>
+        </div>
+        <div class="log" role="log" aria-live="polite">
+          <div v-if="!logs.length" class="log-line muted">等待操作…</div>
+          <div v-for="item in logs" :key="item.id" class="log-line" :class="item.level">{{ item.message }}</div>
+        </div>
       </div>
     </section>
   </div>

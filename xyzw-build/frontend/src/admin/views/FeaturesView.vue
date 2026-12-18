@@ -15,6 +15,7 @@ const worker = ref(null);
 const health = ref(null);
 const protocol = ref(null);
 const workerError = ref('');
+const safetyOpen = ref(false);
 const service = ref(backgroundScheduler.service);
 const serviceBusy = ref(false);
 const pendingCommands = ref([]);
@@ -272,8 +273,8 @@ onUnmounted(() => {
     <div class="page-heading">
       <div>
         <div class="page-kicker">只读状态中心</div>
-        <h1 class="page-title">玩法功能中心</h1>
-        <p class="page-desc">这里只读取已经验证的协议字段。消费、推图、报名、战斗、加速和结算等未验证写入均保持禁用。</p>
+        <h1 class="page-title">状态中心</h1>
+        <p class="page-desc">查看账号安全、活动、资源和运行状态。本页只读取信息，不会消费资源或发起战斗。</p>
       </div>
       <div class="button-row">
         <select class="select" :value="selectedKey" @change="select(accounts.find((row) => accountKey(row) === $event.target.value))">
@@ -298,7 +299,10 @@ onUnmounted(() => {
         <div><strong>系统通知</strong><span>{{ service?.notificationsGranted ? '已授权' : '未授权' }}</span><small>失败和每日汇总通知需要此权限</small></div>
         <div><strong>命令队列</strong><span>{{ pendingCommands.length ? `${pendingCommands.length} 个已提交` : '空闲' }}</span><small>{{ pendingCommands.length ? '已提交不代表已经执行完成' : '完成结果会由后台回传' }}</small></div>
       </div>
-      <div class="button-row" style="margin-top: 12px">
+      <button class="btn small mobile-only safety-toggle" type="button" aria-controls="feature-safety-actions" :aria-expanded="safetyOpen" @click="safetyOpen = !safetyOpen">
+        {{ safetyOpen ? '收起高级操作' : '高级安全操作' }}
+      </button>
+      <div id="feature-safety-actions" class="button-row safety-actions" :class="{ open: safetyOpen }" style="margin-top: 12px">
         <button v-if="android" class="btn" :disabled="serviceBusy || servicePhase === 'starting' || servicePhase === 'ready'" @click="startWorker">启动后台服务</button>
         <button v-if="android" class="btn" :disabled="serviceBusy || !service?.running" @click="stopWorker">停止后台服务</button>
         <button v-if="android && servicePhase === 'ready' && !service?.notificationsGranted" class="btn" @click="requestNotifications">授权系统通知</button>
@@ -307,7 +311,7 @@ onUnmounted(() => {
         <button class="btn" :disabled="pageProtocolBusy || !pageProtocol?.blocked" @click="clearPageProtocolBlock">解除页面协议保护</button>
         <button class="btn" :disabled="servicePhase !== 'ready'" @click="downloadDiagnostics">下载脱敏诊断包</button>
       </div>
-      <p v-if="workerError && servicePhase !== 'ready'" class="hint">{{ workerError }}</p>
+      <p v-if="workerError && servicePhase !== 'ready'" class="hint worker-error-note">{{ workerError }}</p>
     </section>
 
     <template v-if="snapshot">
@@ -461,7 +465,7 @@ onUnmounted(() => {
       </section>
     </template>
 
-    <section v-else class="surface card empty">选择角色后读取真实状态。</section>
+    <section v-else class="surface card empty">读取真实状态后显示结果。</section>
 
     <section class="surface card">
       <div class="section-head"><h2 class="section-title">账号健康与运行历史</h2><span class="pill" :class="health && servicePhase === 'ready' ? 'ok' : 'warn'">{{ health && servicePhase === 'ready' ? '后台数据' : '未连接' }}</span></div>
