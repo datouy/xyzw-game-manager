@@ -485,6 +485,28 @@ export async function resetSaltTimer(agent, role, { onlyRenew = true } = {}) {
   };
 }
 
+export async function runSaltClaim(agent) {
+  try {
+    await sendCommand(agent, 'bottlehelper_claim', {}, 12000);
+    await sleep(350);
+    return {
+      ok: true,
+      claimed: true,
+      message: '已领取当前可领取的盐罐奖励',
+    };
+  } catch (error) {
+    if (/未|没有|不存在|暂无可领取|not/i.test(String(error.message || ''))) {
+      return {
+        ok: true,
+        skipped: true,
+        claimed: false,
+        message: '当前没有可领取的盐罐奖励',
+      };
+    }
+    throw error;
+  }
+}
+
 export async function runDailyMaintenance(agent, role) {
   const items = [];
   let currentRole = role;

@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import RunHistoryList from '../components/RunHistoryList.vue';
 import { useAccounts } from '../composables/useAccounts.js';
 import { pageHref } from '../../lib/buildMode.js';
@@ -74,6 +74,7 @@ import {
 } from '../../shared/run-history.js';
 
 const route = useRoute();
+const router = useRouter();
 const {
   accounts,
   add: addAccount,
@@ -139,6 +140,11 @@ const TASK_GROUPS = TASK_GROUP_DEFS.map((group) => ({
   ...group,
   items: TASK_TYPES.filter((item) => item.group === group.key),
 }));
+const QUICK_ACTIVITY_GROUPS = Object.freeze([
+  { key: 'daily', label: '日常活动', icon: '日', hint: '奖励、签到、免费福利与日常挑战' },
+  { key: 'weekly', label: '周常活动', icon: '周', hint: '咸鱼大冲关、零价物品与俱乐部项目' },
+  { key: 'monthly', label: '月度活动', icon: '月', hint: '咸神争霸与普通捕获' },
+]);
 const EMPTY_TASK_COMPLETION = Object.freeze({
   checked: 0,
   completed: 0,
@@ -161,6 +167,9 @@ const MAX_CONNECTION_SESSIONS = 24;
 const requestedTask = String(route.query.task || '').replaceAll('_', '-');
 const requestedTasks = requestedTask === 'towers' ? ['normal-tower', 'evo-tower', 'evo-tower-keys'] : [requestedTask];
 const requestedPreset = String(route.query.preset || '');
+const requestedRunGroup = String(route.query.group || '');
+const shouldAutoRunRequestedGroup = route.query.execute === '1'
+  && QUICK_ACTIVITY_GROUPS.some((group) => group.key === requestedRunGroup);
 const requestedPresetDefinition = TASK_PRESET_BY_KEY.get(requestedPreset) || null;
 const hasRequestedTask = Boolean(requestedTask) && requestedTasks.every((key) => allowedTasks.includes(key));
 const hasTaskQuery = hasRequestedTask || Boolean(requestedPresetDefinition);
@@ -263,6 +272,8 @@ const studyAnswerFeedback = ref([]);
 const studyFeedbackAnswers = reactive({});
 const studyFeedbackMessage = ref('');
 let taskRunControl = null;
+const activeRunTaskKeys = ref([]);
+const activeRunGroup = ref('');
 let unsubscribeHangupSchedule = null;
 let unsubscribeSaltSchedule = null;
 let unsubscribeLegacySchedule = null;
@@ -509,7 +520,8 @@ const canRun = computed(() => {
 const canPauseLongTask = computed(() => (
   running.value
   && !dailyMakeupRunning.value
-  && selectedTaskTypes.value.some((key) => ['normal-tower', 'evo-tower', 'monthly-arena', 'monthly-capture'].includes(key))
+  && (activeRunTaskKeys.value.length ? activeRunTaskKeys.value : selectedTaskTypes.value)
+    .some((key) => ['normal-tower', 'evo-tower', 'monthly-arena', 'monthly-capture'].includes(key))
 ));
 
 const blockingReasons = computed(() => {
@@ -524,12 +536,25 @@ const selectedTaskLabels = computed(() => {
   return TASK_TYPES.filter((item) => selectedTaskTypes.value.includes(item.key)).map((item) => item.label);
 });
 
-const selectedTaskSkipStats = computed(() => {
+const quickActivityCards = computed(() => QUICK_ACTIVITY_GROUPS.map((group) => {
+  const items = TASK_TYPES.filter((item) => item.group === group.key);
+  const selectedKeys = items
+    .filter((item) => selectedTaskTypes.value.includes(item.key))
+    .map((item) => item.key);
+  return {
+    ...group,
+    selectedKeys,
+    totalCount: items.length,
+  };
+}));
+
+function taskSkipStatsFor(taskKeys) {
+  const selectedKeys = new Set(taskKeys);
   let skippedAssignments = 0;
   const fullyCompleted = [];
   const partiallyCompleted = [];
   for (const definition of TASK_TYPES) {
-    if (!isTaskSelected(definition.key)) continue;
+    if (!selectedKeys.has(definition.key)) continue;
     const state = taskCompletionState(definition);
     if (!state.anyComplete) continue;
     skippedAssignments += state.completed;
@@ -541,17 +566,19 @@ const selectedTaskSkipStats = computed(() => {
     fullyCompletedLabels: fullyCompleted,
     partiallyCompletedLabels: partiallyCompleted,
     fullyCompletedTaskCount: fullyCompleted.length,
-    effectiveTaskTypeCount: Math.max(0, selectedTaskTypes.value.length - fullyCompleted.length),
+    effectiveTaskTypeCount: Math.max(0, selectedKeys.size - fullyCompleted.length),
   };
-});
+}
+
+const selectedTaskSkipStats = computed(() => taskSkipStatsFor(selectedTaskTypes.value));
 
 const runButtonLabel = computed(() => {
   if (dailyMakeupRunning.value) return '正在补全已勾选的每日任务…';
   if (running.value) return '执行中…';
   if (!selected.value.length || !selectedTaskTypes.value.length) return '请先选择角色和任务';
   const skipped = selectedTaskSkipStats.value.skippedAssignments;
-  if (skipped) return `对 ${selected.value.length} 个角色执行待办（预计跳过 ${skipped} 项已完成）`;
-  return `对 ${selected.value.length} 个角色执行 ${selectedTaskTypes.value.length} 项任务`;
+  if (skipped) return `执行全部已勾选（${selectedTaskTypes.value.length} 项 · 预计跳过 ${skipped}）`;
+  return `执行全部已勾选（${selectedTaskTypes.value.length} 项）`;
 });
 
 const mobileRunSummary = computed(() => {
@@ -1272,6 +1299,7 @@ onMounted(() => {
   window.addEventListener(RUN_HISTORY_EVENT, refreshRunHistory);
   refreshRunHistory();
   scrollToRequestedSection();
+  if (shouldAutoRunRequestedGroup) void consumeRequestedGroupRun();
 });
 
 onUnmounted(() => {
@@ -1838,12 +1866,11 @@ function taskOutcome(completed, failed, total, skipped = 0) {
   };
 }
 
-async function execute(account) {
+async function execute(account, tasks) {
   if (taskRunControl?.signal.aborted) {
     await updateResult(account, { status: '已停止', detail: '用户在开始前停止了任务' });
     return;
   }
-  const tasks = TASK_TYPES.filter((item) => selectedTaskTypes.value.includes(item.key));
   await updateResult(account, { status: '执行中', detail: `正在连接并核对 ${tasks.length} 项任务；今日已完成项目会自动跳过` });
   const completed = [];
   let failed = 0;
@@ -2036,9 +2063,9 @@ async function runWechatPools(items, worker) {
   }));
 }
 
-function validateSelection() {
-  if (!selectedTaskTypes.value.length) return '请至少勾选一个具体任务';
-  if (isTaskSelected('blackmarket') && !enabledBlackMarketRuleCount.value) return '已选黑市购买，但没有启用购买规则';
+function validateSelection(taskKeys = selectedTaskTypes.value) {
+  if (!taskKeys.length) return '请至少勾选一个具体任务';
+  if (taskKeys.includes('blackmarket') && !enabledBlackMarketRuleCount.value) return '已选黑市购买，但没有启用购买规则';
   if (!selectedAccounts.value.length) return '请至少选择一个角色';
   return '';
 }
@@ -2235,26 +2262,36 @@ async function runDailyMakeup() {
   }
 }
 
-async function run() {
-  const validation = validateSelection();
+async function run(options = {}) {
+  if (running.value) {
+    log('warn', '已有任务正在执行，请等待本轮完成');
+    return;
+  }
+  const requestedKeys = Array.isArray(options.taskKeys) ? options.taskKeys : selectedTaskTypes.value;
+  const taskKeys = allowedTasks.filter((key) => requestedKeys.includes(key));
+  const tasks = TASK_TYPES.filter((item) => taskKeys.includes(item.key));
+  const validation = validateSelection(taskKeys);
   if (validation) {
     scrollToFirstMissingConfig();
     log('warn', validation);
     return;
   }
   const targets = selectedAccounts.value;
-  const plannedTaskTypeCount = selectedTaskSkipStats.value.effectiveTaskTypeCount;
-  const detectedSkipCount = selectedTaskSkipStats.value.skippedAssignments;
+  const runStats = taskSkipStatsFor(taskKeys);
+  const plannedTaskTypeCount = runStats.effectiveTaskTypeCount;
+  const detectedSkipCount = runStats.skippedAssignments;
   const startedAt = Date.now();
   results.splice(0);
   running.value = true;
+  activeRunTaskKeys.value = [...taskKeys];
+  activeRunGroup.value = options.groupKey || '';
   taskPaused.value = false;
   taskStopRequested.value = false;
   taskRunControl = createTaskRunControl();
   try {
     const groups = groupAccountsByWechat(targets);
     const unknownCount = targets.filter((account) => !uidFromAccount(account)).length;
-    log('info', `开始执行：${targets.length} 个角色，${groups.length} 个微信号并行；同一微信号内串行`);
+    log('info', `开始执行${options.title ? `“${options.title}”` : ''}：${tasks.length} 项已勾选任务，${targets.length} 个角色，${groups.length} 个微信号并行；同一微信号内串行`);
     if (detectedSkipCount) {
       log('info', `按最近检测结果，预计跳过 ${detectedSkipCount} 项今日已完成任务；连接后会按角色再次核对`);
     }
@@ -2263,7 +2300,7 @@ async function run() {
     }
     await runWechatPools(targets, async (account) => {
       try {
-        await execute(account);
+        await execute(account, tasks);
       } catch (error) {
         await updateResult(account, { status: '失败', detail: error.message });
         log('err', `${account.name}：${error.message}`);
@@ -2278,7 +2315,7 @@ async function run() {
     const preset = TASK_PRESET_BY_KEY.get(activePresetKey.value);
     recordRunHistory({
       kind: 'task-batch',
-      title: preset ? `${preset.label}任务` : '自定义任务',
+      title: options.title || (preset ? `${preset.label}任务` : '自定义任务'),
       startedAt,
       finishedAt: Date.now(),
       durationMs: Date.now() - startedAt,
@@ -2291,14 +2328,92 @@ async function run() {
     });
     refreshRunHistory();
     running.value = false;
+    activeRunTaskKeys.value = [];
+    activeRunGroup.value = '';
     taskPaused.value = false;
     taskRunControl = null;
   }
+}
+
+function scrollToTaskGroup(groupKey) {
+  const target = document.querySelector(`[data-task-group="${groupKey}"]`);
+  const behavior = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+  target?.scrollIntoView({ behavior, block: 'start' });
+}
+
+async function runSelectedGroup(groupKey) {
+  const group = QUICK_ACTIVITY_GROUPS.find((item) => item.key === groupKey);
+  if (!group || running.value) return false;
+  const taskKeys = TASK_TYPES
+    .filter((item) => item.group === groupKey && selectedTaskTypes.value.includes(item.key))
+    .map((item) => item.key);
+  if (!taskKeys.length) {
+    log('warn', `${group.label}还没有勾选任务，请先在下方任务清单中勾选要执行的项目`);
+    mobileTaskTab.value = groupKey === 'daily' ? 'daily' : 'activity';
+    window.requestAnimationFrame(() => scrollToTaskGroup(groupKey));
+    return false;
+  }
+  await run({
+    taskKeys,
+    title: `${group.label} · 我勾选的任务`,
+    groupKey,
+  });
+  return true;
+}
+
+async function consumeRequestedGroupRun() {
+  if (!shouldAutoRunRequestedGroup) return;
+  const group = requestedRunGroup;
+  await router.replace({ path: route.path });
+  await runSelectedGroup(group);
 }
 </script>
 
 <template>
   <div class="page-stack tasks-page">
+    <section class="surface card task-quick-launcher" aria-labelledby="task-quick-launch-title">
+      <div class="task-quick-launch-head">
+        <div>
+          <span class="task-quick-launch-kicker">DIY 任务</span>
+          <h2 id="task-quick-launch-title">我勾选的活动，点一下就开始</h2>
+          <p>在下方按自己的需要勾选任务。点对应活动后，只执行这个分组里已经勾选的项目；取消勾选的任务不会执行。</p>
+        </div>
+        <div class="task-quick-launch-account">
+          <span>本次执行账号</span>
+          <strong>{{ selected.length }} / {{ accounts.length }} 个角色</strong>
+          <small>可在下方“当前阵容”修改</small>
+        </div>
+      </div>
+      <div class="task-quick-launch-grid">
+        <article
+          v-for="group in quickActivityCards"
+          :key="`quick-${group.key}`"
+          class="task-quick-launch-card"
+          :class="`tone-${group.key}`"
+        >
+          <div class="task-quick-launch-card-copy">
+            <span class="task-quick-launch-icon" aria-hidden="true">{{ group.icon }}</span>
+            <div>
+              <strong>{{ group.label }}</strong>
+              <small>{{ group.hint }}</small>
+              <em>
+                已勾选 {{ group.selectedKeys.length }} / {{ group.totalCount }} 项
+                <template v-if="!group.selectedKeys.length"> · 还没有选择</template>
+              </em>
+            </div>
+          </div>
+          <button
+            class="btn primary task-quick-launch-button"
+            type="button"
+            :disabled="running"
+            @click="runSelectedGroup(group.key)"
+          >
+            {{ running && activeRunGroup === group.key ? '正在执行…' : group.selectedKeys.length ? group.label : `先勾选${group.label.slice(0, 2)}任务` }}
+          </button>
+        </article>
+      </div>
+    </section>
+
     <div class="tasks-mobile">
       <nav class="mobile-task-tabs" aria-label="任务分类">
         <button
@@ -3044,7 +3159,7 @@ async function run() {
         </span>
         <div class="mobile-run-buttons">
           <button class="btn primary" type="button" :disabled="!canRun" @click="run">
-            {{ dailyMakeupRunning ? '补全中…' : running ? '执行中…' : '执行任务' }}
+            {{ dailyMakeupRunning ? '补全中…' : running ? '执行中…' : '执行全部' }}
           </button>
           <button v-if="running && canPauseLongTask" class="btn small" type="button" @click="taskPaused ? resumeLongTask() : pauseLongTask()">
             {{ taskPaused ? '继续' : '暂停' }}
@@ -3061,7 +3176,7 @@ async function run() {
       <div>
         <div class="page-kicker">任务中心</div>
         <h1 class="page-title">任务管理</h1>
-        <p class="page-desc">上方任务会标注“后台可自动”或“仅手动”；下方“自动领取与守护”负责周期执行的挂机、盐罐、功法和免费活动。爬塔与月度补齐运行时可暂停或停止。</p>
+        <p class="page-desc">在这里自己勾选想做的任务。点上方“日常活动 / 周常活动 / 月度活动”只执行对应分组里的已勾选项；右侧按钮会一次执行全部已勾选任务。</p>
       </div>
       <RouterLink class="btn" to="/admin/dashboard">返回控制台</RouterLink>
     </div>
@@ -3183,7 +3298,7 @@ async function run() {
             </div>
           </div>
           <div class="task-groups">
-            <section v-for="group in filteredTaskGroups" :key="group.key" class="task-group-card">
+            <section v-for="group in filteredTaskGroups" :key="group.key" class="task-group-card" :data-task-group="group.key">
               <div class="task-group-head">
                 <div>
                   <strong>{{ group.title }}</strong>

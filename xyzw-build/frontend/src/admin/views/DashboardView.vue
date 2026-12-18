@@ -9,7 +9,19 @@ import { STANDALONE_MOBILE, assetHref, pageHref } from '../../lib/buildMode.js';
 import { requestJson, nowTime } from '../../lib/api.js';
 import { renameAccount, roleIdFromAccount, saveCapturedAccount, uidFromAccount, updateAccountIdentity } from '../../lib/tokens.js';
 import { RUN_HISTORY_EVENT, loadRunHistory, recordRunHistory } from '../../shared/run-history.js';
+import {
+  CATCHUP_ACCOUNT_SELECTION_KEY,
+  CATCHUP_PRESETS,
+  CATCHUP_SALT_MODES,
+  catchupRecipeConfig,
+  catchupStepDefinitions,
+  loadCatchupRecipes,
+  matchCatchupPreset,
+  normalizeCatchupRecipe,
+  saveCatchupRecipes,
+} from '../../shared/catchup-recipes.js';
 import { normalizeToken } from '../../../../xyzw-proto.js';
+import { runCatchupBatch } from '../lib/catchup.js';
 import {
   formatDuration,
   getEvotowerState,
@@ -60,6 +72,16 @@ const runHistory = ref(loadRunHistory({ limit: 12 }));
 const capture = ref({ running: false, certTrusted: false, pendingIdentity: 0, accounts: [], startedAt: '' });
 const accountPanelOpen = ref(false);
 const mobileLogsOpen = ref(false);
+const catchupRecipe = ref(normalizeCatchupRecipe({ ...CATCHUP_PRESETS[0].recipe, name: CATCHUP_PRESETS[0].label }));
+const savedCatchupRecipes = ref(loadCatchupRecipes());
+const catchupSelectedKeys = ref(loadCatchupAccountSelection() || []);
+const catchupSelectionTouched = ref(loadCatchupAccountSelection() !== null);
+const catchupSaveOpen = ref(false);
+const catchupRecipeName = ref('');
+const catchupRunning = ref(false);
+const catchupRun = ref(null);
+const catchupLogs = ref([]);
+let catchupLogId = 0;
 const importHref = pageHref('/bin-login.html');
 const avatarSrc = assetHref('/icons/xiaoyugan.png');
 let captureTimer = null;
@@ -81,6 +103,47 @@ const filteredAccounts = computed(() => {
   ].some((value) => String(value || '').toLowerCase().includes(keyword)));
 });
 const autoRenewCount = computed(() => accounts.value.filter(isAutoRenewReady).length);
+const catchupSteps = computed(() => catchupStepDefinitions(catchupRecipe.value));
+const catchupSaltModeOptions = computed(() => Object.entries(CATCHUP_SALT_MODES).map(([value, label]) => ({ value, label })));
+const catchupSelectedAccounts = computed(() => {
+  const selectedKeys = new Set(catchupSelectedKeys.value);
+  return accounts.value.filter((account) => selectedKeys.has(accountKey(account)));
+});
+const catchupAllSelected = computed(() => (
+  accounts.value.length > 0
+  && accounts.value.every((account) => catchupSelectedKeys.value.includes(accountKey(account)))
+));
+const catchupPreset = computed(() => matchCatchupPreset(catchupRecipe.value));
+const catchupActiveSavedRecipe = computed(() => {
+  const current = JSON.stringify(catchupRecipeConfig(catchupRecipe.value));
+  return savedCatchupRecipes.value.find((recipe) => (
+    JSON.stringify(catchupRecipeConfig(recipe)) === current
+  )) || null;
+});
+const catchupRecipeLabel = computed(() => (
+  catchupPreset.value?.label
+  || catchupActiveSavedRecipe.value?.name
+  || '自定义收菜'
+));
+const catchupFailedSteps = computed(() => {
+  const failed = [];
+  for (const row of catchupRun.value?.rows || []) {
+    for (const step of row.steps || []) {
+      if (step.status === 'error') failed.push({ accountKey: row.key, stepId: step.id });
+    }
+  }
+  return failed;
+});
+const catchupRunCounts = computed(() => {
+  const rows = catchupRun.value?.rows || [];
+  return {
+    total: rows.length,
+    success: rows.filter((row) => row.status === 'success').length,
+    partial: rows.filter((row) => row.status === 'partial').length,
+    failed: rows.filter((row) => row.status === 'error').length,
+    running: rows.filter((row) => ['pending', 'running'].includes(row.status)).length,
+  };
+});
 
 const team = computed(() => {
   const slots = Object.values(role.value?.battleTeam || {}).map((item) => item.heroId).filter(Boolean);
@@ -136,8 +199,8 @@ function formatAccountUpdated(account) {
   return `${Math.floor(seconds / 86400)} 天前更新`;
 }
 
-function openPreset(preset) {
-  router.push({ path: '/admin/daily-tasks', query: { preset } });
+function openTaskActivity(group) {
+  router.push({ path: '/admin/daily-tasks', query: { group, execute: '1' } });
 }
 
 async function focusAccountSetup() {
@@ -148,12 +211,12 @@ async function focusAccountSetup() {
 }
 
 function runPrimaryAction() {
-  if (accounts.value.length) openPreset('standard');
-  else focusAccountSetup();
-}
-
-function openAutomation() {
-  router.push({ path: '/admin/daily-tasks', hash: '#automation' });
+  if (!accounts.value.length) {
+    focusAccountSetup();
+    return;
+  }
+  const behavior = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+  document.getElementById('catchup-center')?.scrollIntoView({ behavior, block: 'start' });
 }
 
 function refreshRunHistory() {
@@ -283,14 +346,15 @@ async function submitRename(account) {
 }
 
 function openDailyTaskPicker() {
-  openPreset('standard');
+  router.push({ path: '/admin/daily-tasks' });
+}
+
+function scrollToCatchup() {
+  const behavior = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+  document.getElementById('catchup-center')?.scrollIntoView({ behavior, block: 'start' });
 }
 
 async function runQuick(kind) {
-  if (['salt', 'hangup', 'legacy'].includes(kind)) {
-    await router.push({ path: '/admin/daily-tasks', hash: '#automation' });
-    return;
-  }
   if (!selectedAccount.value) {
     log('warn', '没有可用角色，请先添加账号');
     return;
@@ -347,6 +411,343 @@ async function runQuick(kind) {
     });
     refreshRunHistory();
   }
+}
+
+function loadCatchupAccountSelection() {
+  try {
+    const raw = localStorage.getItem(CATCHUP_ACCOUNT_SELECTION_KEY);
+    if (raw == null) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? [...new Set(parsed.map(String))] : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function persistCatchupSelection() {
+  catchupSelectionTouched.value = true;
+  try {
+    localStorage.setItem(CATCHUP_ACCOUNT_SELECTION_KEY, JSON.stringify([...new Set(catchupSelectedKeys.value)]));
+  } catch (_) {}
+}
+
+function selectAllCatchupAccounts() {
+  catchupSelectedKeys.value = accounts.value.map((account) => accountKey(account));
+  persistCatchupSelection();
+}
+
+function selectCurrentCatchupAccount() {
+  catchupSelectedKeys.value = selectedAccount.value ? [accountKey(selectedAccount.value)] : [];
+  persistCatchupSelection();
+}
+
+function applyCatchupPreset(preset) {
+  catchupRecipe.value = normalizeCatchupRecipe({
+    ...preset.recipe,
+    name: preset.label,
+  });
+  catchupSaveOpen.value = false;
+}
+
+function applySavedCatchupRecipe(recipe) {
+  catchupRecipe.value = normalizeCatchupRecipe(recipe);
+  catchupSaveOpen.value = false;
+}
+
+function openCatchupSave() {
+  if (!catchupSteps.value.length) {
+    catchupLog('warn', '请先至少选择一项收菜任务');
+    return;
+  }
+  catchupRecipeName.value = catchupRecipe.value.name || catchupPreset.value?.label || '我的收菜配方';
+  catchupSaveOpen.value = true;
+}
+
+function saveCurrentCatchupRecipe() {
+  const name = catchupRecipeName.value.replace(/\s+/g, ' ').trim();
+  if (!name) {
+    catchupLog('warn', '请填写配方名称');
+    return;
+  }
+  if (!catchupSteps.value.length) {
+    catchupLog('warn', '请先至少选择一项收菜任务');
+    return;
+  }
+  const existing = savedCatchupRecipes.value.find((recipe) => recipe.name === name);
+  const recipe = normalizeCatchupRecipe({
+    ...catchupRecipeConfig(catchupRecipe.value),
+    id: existing?.id || `recipe_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    name,
+  });
+  const next = existing
+    ? savedCatchupRecipes.value.map((item) => (item.id === existing.id ? recipe : item))
+    : [recipe, ...savedCatchupRecipes.value];
+  savedCatchupRecipes.value = saveCatchupRecipes(next);
+  catchupRecipe.value = recipe;
+  catchupSaveOpen.value = false;
+  catchupLog('ok', `已保存收菜配方“${name}”`);
+}
+
+function deleteSavedCatchupRecipe(recipe) {
+  if (!window.confirm(`删除收菜配方“${recipe.name}”？`)) return;
+  savedCatchupRecipes.value = saveCatchupRecipes(
+    savedCatchupRecipes.value.filter((item) => item.id !== recipe.id),
+  );
+  if (catchupRecipe.value.id === recipe.id) {
+    catchupRecipe.value = normalizeCatchupRecipe({ ...catchupRecipe.value, id: '', name: '自定义收菜' });
+  }
+  catchupLog('info', `已删除收菜配方“${recipe.name}”`);
+}
+
+function catchupStatusLabel(status) {
+  return {
+    pending: '等待中',
+    running: '执行中',
+    success: '已完成',
+    skipped: '无需操作',
+    partial: '部分完成',
+    error: '执行失败',
+  }[status] || '等待中';
+}
+
+function catchupLog(level, message) {
+  catchupLogs.value.push({ id: ++catchupLogId, level, message: `${nowTime()}  ${message}` });
+  if (catchupLogs.value.length > 200) catchupLogs.value.splice(0, catchupLogs.value.length - 200);
+  log(level, message);
+}
+
+function catchupRow(accountKeyValue) {
+  return catchupRun.value?.rows?.find((row) => row.key === accountKeyValue) || null;
+}
+
+function resetCatchupRowForRun(row) {
+  row.status = 'pending';
+  row.detail = '等待执行';
+  row.startedAt = 0;
+  row.finishedAt = 0;
+}
+
+function prepareCatchupRun({ retry, targets, recipe, stepIdsByAccount }) {
+  const definitions = catchupStepDefinitions(recipe);
+  if (!retry) {
+    catchupRun.value = {
+      id: `catchup_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      startedAt: Date.now(),
+      finishedAt: 0,
+      recipe: normalizeCatchupRecipe(recipe),
+      rows: targets.map((account) => ({
+        key: accountKey(account),
+        name: account.name || '未命名角色',
+        status: 'pending',
+        detail: '等待执行',
+        startedAt: 0,
+        finishedAt: 0,
+        steps: definitions.map((step) => ({
+          id: step.id,
+          label: step.label,
+          status: 'pending',
+          message: step.detail,
+          durationMs: 0,
+        })),
+      })),
+    };
+    return;
+  }
+  for (const account of targets) {
+    const row = catchupRow(accountKey(account));
+    if (!row) continue;
+    resetCatchupRowForRun(row);
+    const requested = new Set(stepIdsByAccount.get(row.key) || []);
+    for (const step of row.steps) {
+      if (!requested.has(step.id)) continue;
+      const definition = definitions.find((item) => item.id === step.id);
+      step.status = 'pending';
+      step.message = definition?.detail || '等待重试';
+      step.durationMs = 0;
+    }
+  }
+  catchupRun.value.startedAt = Date.now();
+  catchupRun.value.finishedAt = 0;
+}
+
+function markCatchupStep(accountKeyValue, update) {
+  const row = catchupRow(accountKeyValue);
+  const step = row?.steps?.find((item) => item.id === update.id);
+  if (!row || !step) return;
+  step.status = update.status;
+  step.message = update.message || step.message;
+  step.durationMs = Number(update.durationMs || 0);
+  if (update.status === 'running') {
+    catchupLog('info', `${row.name} · ${step.label}：${step.message}`);
+  } else if (update.status === 'success') {
+    catchupLog('ok', `${row.name} · ${step.label}：${step.message}`);
+  } else if (update.status === 'error') {
+    catchupLog('err', `${row.name} · ${step.label}：${step.message}`);
+  } else if (update.status === 'skipped') {
+    catchupLog('info', `${row.name} · ${step.label}：${step.message}`);
+  }
+}
+
+function finishCatchupAccount(accountKeyValue, verificationError = '') {
+  const row = catchupRow(accountKeyValue);
+  if (!row) return;
+  row.finishedAt = Date.now();
+  const failed = row.steps.filter((step) => step.status === 'error');
+  const completed = row.steps.filter((step) => ['success', 'skipped'].includes(step.status));
+  if (!failed.length) {
+    row.status = 'success';
+    row.detail = summary.steps.length === 1
+      ? summary.steps[0].message
+      : `${completed.length} 项已完成`;
+    catchupLog('ok', `${row.name} 收菜完成`);
+  } else if (completed.length) {
+    row.status = 'partial';
+    row.detail = `完成 ${completed.length} 项，失败 ${failed.length} 项：${failed.map((step) => step.label).join('、')}`;
+    catchupLog('warn', `${row.name} 部分完成，${failed.length} 项可单独重试`);
+  } else {
+    row.status = 'error';
+    row.detail = failed.map((step) => `${step.label}：${step.message}`).join('；');
+    catchupLog('err', `${row.name} 收菜失败`);
+  }
+  if (verificationError) {
+    if (row.status === 'success') {
+      row.status = 'partial';
+      row.detail = `步骤已执行，但连接安全复核提示：${verificationError}`;
+    } else {
+      row.detail = `${row.detail}；连接安全复核提示：${verificationError}`;
+    }
+    catchupLog('warn', `${row.name} 连接安全复核需要关注`);
+  }
+}
+
+function summarizeCatchupRun() {
+  const rows = catchupRun.value?.rows || [];
+  return {
+    total: rows.length,
+    success: rows.filter((row) => row.status === 'success').length,
+    partial: rows.filter((row) => row.status === 'partial').length,
+    failed: rows.filter((row) => row.status === 'error').length,
+  };
+}
+
+async function executeCatchup({ retry = false } = {}) {
+  if (catchupRunning.value) {
+    catchupLog('warn', '收菜任务正在执行，请等待本轮完成');
+    return;
+  }
+  let recipe;
+  let targets;
+  let stepIdsByAccount = null;
+  if (retry) {
+    recipe = catchupRun.value?.recipe;
+    stepIdsByAccount = new Map();
+    for (const row of catchupRun.value?.rows || []) {
+      const ids = row.steps.filter((step) => step.status === 'error').map((step) => step.id);
+      if (ids.length) stepIdsByAccount.set(row.key, ids);
+    }
+    targets = accounts.value.filter((account) => stepIdsByAccount.has(accountKey(account)));
+    if (!targets.length) {
+      catchupLog('info', '当前没有需要重试的失败项');
+      return;
+    }
+  } else {
+    recipe = normalizeCatchupRecipe(catchupRecipe.value);
+    targets = [...catchupSelectedAccounts.value];
+    if (!catchupStepDefinitions(recipe).length) {
+      catchupLog('warn', '请至少选择一项收菜任务');
+      return;
+    }
+    if (!targets.length) {
+      catchupLog('warn', '请至少选择一个执行角色');
+      return;
+    }
+  }
+
+  prepareCatchupRun({ retry, targets, recipe, stepIdsByAccount });
+  const batchRows = targets.map((account) => catchupRow(accountKey(account))).filter(Boolean);
+  const batchStartedAt = Date.now();
+  const taskCount = retry
+    ? [...stepIdsByAccount.values()].reduce((total, ids) => total + ids.length, 0)
+    : catchupStepDefinitions(recipe).length;
+  catchupRunning.value = true;
+  catchupLog('info', retry
+    ? `开始重试 ${targets.length} 个角色的 ${taskCount} 个失败项`
+    : `开始一键收菜：${targets.length} 个角色，${taskCount} 个步骤`);
+  try {
+    await runCatchupBatch({
+      accounts: targets,
+      recipe,
+      stepIdsByAccount,
+      onAccountStart({ accountKey: key }) {
+        const row = catchupRow(key);
+        if (!row) return;
+        row.status = 'running';
+        row.detail = '正在连接并读取角色状态';
+        row.startedAt = Date.now();
+        catchupLog('info', `${row.name} 开始执行`);
+      },
+      onStep({ accountKey: key, ...update }) {
+        markCatchupStep(key, update);
+      },
+      onAccountComplete({ accountKey: key, verificationError }) {
+        finishCatchupAccount(key, verificationError);
+      },
+    });
+  } catch (error) {
+    const message = error?.message || String(error);
+    catchupLog('err', `收菜流程中断：${message}`);
+    for (const row of batchRows) {
+      if (!['pending', 'running'].includes(row.status)) continue;
+      row.status = 'error';
+      row.detail = message;
+      for (const step of row.steps) {
+        if (step.status === 'pending' || step.status === 'running') {
+          step.status = 'error';
+          step.message = message;
+        }
+      }
+    }
+  } finally {
+    const finishedAt = Date.now();
+    if (catchupRun.value) {
+      catchupRun.value.finishedAt = finishedAt;
+      catchupRun.value.summary = summarizeCatchupRun();
+    }
+    catchupRunning.value = false;
+    recordRunHistory({
+      kind: 'catchup-workflow',
+      title: retry ? '收菜失败项重试' : `一键收菜 · ${catchupRecipeLabel.value}`,
+      startedAt: batchStartedAt,
+      finishedAt,
+      durationMs: finishedAt - batchStartedAt,
+      accountCount: batchRows.length,
+      taskCount,
+      successCount: batchRows.filter((row) => row.status === 'success').length,
+      partialCount: batchRows.filter((row) => row.status === 'partial').length,
+      failedCount: batchRows.filter((row) => row.status === 'error').length,
+      items: batchRows.map((row) => ({
+        name: row.name,
+        status: row.status === 'success'
+          ? '成功'
+          : row.status === 'partial'
+            ? '部分完成'
+            : '失败',
+        detail: row.detail,
+      })),
+    });
+    refreshRunHistory();
+    if (selectedAccount.value && batchRows.some((row) => row.key === accountKey(selectedAccount.value))) {
+      loadRole();
+    }
+  }
+}
+
+function runCatchupNow() {
+  return executeCatchup({ retry: false });
+}
+
+function retryFailedCatchup() {
+  return executeCatchup({ retry: true });
 }
 
 async function pollCapture() {
@@ -427,6 +828,15 @@ async function importCapturedAccounts(list = null) {
   return source.length;
 }
 
+watch(accounts, (list) => {
+  const available = new Set(list.map((account) => accountKey(account)));
+  if (!catchupSelectionTouched.value) {
+    catchupSelectedKeys.value = [...available];
+    return;
+  }
+  catchupSelectedKeys.value = catchupSelectedKeys.value.filter((key) => available.has(key));
+}, { immediate: true });
+
 watch(selected, () => {
   loadRole();
 });
@@ -481,12 +891,10 @@ onUnmounted(() => {
         </p>
         <div class="today-hero-actions">
           <button class="btn primary large" type="button" @click="runPrimaryAction">
-            {{ accounts.length ? '开始标准日常' : '添加第一个角色' }} <span aria-hidden="true">→</span>
+            {{ accounts.length ? '一键收菜' : '添加第一个角色' }} <span aria-hidden="true">→</span>
           </button>
           <template v-if="accounts.length">
-            <button class="btn large" type="button" @click="openPreset('weekly')">周活动助手</button>
-            <button class="btn large" type="button" @click="openPreset('tower')">爬塔挑战</button>
-            <button class="btn large" type="button" @click="openAutomation">自动收菜守护</button>
+            <button class="btn large" type="button" @click="openDailyTaskPicker">进入任务管理</button>
           </template>
         </div>
       </div>
@@ -503,34 +911,244 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <section class="scene-section" aria-label="常用场景">
+    <section class="scene-section" aria-label="活动与任务入口">
       <div class="section-head">
         <div>
-          <h2 class="section-title">常用场景</h2>
-          <p class="muted">把高频操作收成四张卡片，点开即可进入对应任务组合。</p>
+          <h2 class="section-title">活动任务</h2>
+          <p class="muted">先在任务页勾选想做的项目，再回到这里点对应活动，立即执行你在该分组勾选的任务。</p>
         </div>
       </div>
-      <div class="scene-grid">
-        <button class="scene-card" type="button" @click="openPreset('standard')">
+      <div class="scene-grid activity-scene-grid">
+        <button class="scene-card" type="button" @click="openTaskActivity('daily')">
           <span class="scene-icon ok">日</span>
-          <span class="scene-copy"><strong>标准日常</strong><small>领奖、签到、免费挑战和活跃任务</small></span>
-          <span class="scene-arrow">开始 →</span>
+          <span class="scene-copy"><strong>日常活动</strong><small>执行我在任务页勾选的日常任务</small></span>
+          <span class="scene-arrow">执行 →</span>
         </button>
-        <button class="scene-card" type="button" @click="openPreset('weekly')">
+        <button class="scene-card" type="button" @click="openTaskActivity('weekly')">
           <span class="scene-icon">周</span>
-          <span class="scene-copy"><strong>周活动助手</strong><small>咸鱼大冲关、零价物品与俱乐部宝珠</small></span>
-          <span class="scene-arrow">查看 →</span>
+          <span class="scene-copy"><strong>周常活动</strong><small>执行我在任务页勾选的周常任务</small></span>
+          <span class="scene-arrow">执行 →</span>
         </button>
-        <button class="scene-card" type="button" @click="openPreset('tower')">
-          <span class="scene-icon warn">塔</span>
-          <span class="scene-copy"><strong>爬塔挑战</strong><small>普通塔、怪异塔和免费钥匙整理</small></span>
-          <span class="scene-arrow">挑战 →</span>
+        <button class="scene-card" type="button" @click="openTaskActivity('monthly')">
+          <span class="scene-icon warn">月</span>
+          <span class="scene-copy"><strong>月度活动</strong><small>执行我在任务页勾选的月度任务</small></span>
+          <span class="scene-arrow">执行 →</span>
         </button>
-        <button class="scene-card" type="button" @click="openAutomation">
-          <span class="scene-icon">守</span>
-          <span class="scene-copy"><strong>自动收菜守护</strong><small>挂机加钟、盐罐、功法和免费活动</small></span>
-          <span class="scene-arrow">设置 →</span>
+        <button class="scene-card" type="button" @click="scrollToCatchup">
+          <span class="scene-icon ok">收</span>
+          <span class="scene-copy"><strong>一键收菜</strong><small>勾选可执行角色和收菜规则，查看执行日志</small></span>
+          <span class="scene-arrow">执行 →</span>
         </button>
+      </div>
+    </section>
+
+    <section id="catchup-center" class="catchup-center surface" aria-labelledby="catchup-title">
+      <div class="catchup-heading">
+        <div class="catchup-heading-copy">
+          <span class="catchup-kicker">首页收菜台</span>
+          <h2 id="catchup-title">一键收菜</h2>
+          <p>挂机加钟与领奖、盐罐、功法合在一个流程里。系统按真实状态执行，每个角色、每个步骤和失败原因都会写进日志。</p>
+        </div>
+        <div class="catchup-reading">
+          <span>当前配方</span>
+          <strong>{{ catchupRecipeLabel }}</strong>
+          <small>{{ catchupSelectedAccounts.length }} 个角色 · {{ catchupSteps.length }} 项步骤</small>
+        </div>
+      </div>
+
+      <div class="catchup-recipe-bar">
+        <div class="catchup-recipe-options" aria-label="常用配方">
+          <button
+            v-for="preset in CATCHUP_PRESETS"
+            :key="preset.key"
+            class="catchup-recipe-chip"
+            :class="{ active: catchupPreset?.key === preset.key }"
+            type="button"
+            :title="preset.description"
+            @click="applyCatchupPreset(preset)"
+          >
+            {{ preset.label }}
+          </button>
+        </div>
+        <div v-if="savedCatchupRecipes.length" class="catchup-saved-options" aria-label="我的配方">
+          <span>我的配方</span>
+          <div
+            v-for="recipe in savedCatchupRecipes"
+            :key="recipe.id"
+            class="catchup-saved-chip"
+            :class="{ active: catchupActiveSavedRecipe?.id === recipe.id }"
+          >
+            <button type="button" class="catchup-saved-main" @click="applySavedCatchupRecipe(recipe)">{{ recipe.name }}</button>
+            <button type="button" class="catchup-saved-delete" :aria-label="`删除配方${recipe.name}`" @click.stop="deleteSavedCatchupRecipe(recipe)">×</button>
+          </div>
+        </div>
+        <button class="btn small catchup-save-toggle" type="button" @click="catchupSaveOpen = !catchupSaveOpen">
+          {{ catchupSaveOpen ? '收起' : '保存为配方' }}
+        </button>
+      </div>
+
+      <div v-if="catchupSaveOpen" class="catchup-save-row">
+        <label for="catchup-recipe-name">配方名称</label>
+        <input id="catchup-recipe-name" v-model="catchupRecipeName" class="input" maxlength="32" placeholder="例如：晚间收菜" @keyup.enter="saveCurrentCatchupRecipe" />
+        <button class="btn small primary" type="button" @click="saveCurrentCatchupRecipe">保存配方</button>
+        <button class="btn small" type="button" @click="catchupSaveOpen = false">取消</button>
+      </div>
+
+      <div class="catchup-layout">
+        <div class="catchup-config">
+          <div class="catchup-block-head">
+            <div>
+              <h3>执行角色</h3>
+              <span>按微信号分组，同一微信号内依次执行</span>
+            </div>
+            <div class="catchup-inline-actions">
+              <button type="button" @click="selectAllCatchupAccounts">全选</button>
+              <button type="button" @click="selectCurrentCatchupAccount">仅当前</button>
+            </div>
+          </div>
+          <div v-if="accounts.length" class="catchup-account-grid">
+            <label
+              v-for="account in accounts"
+              :key="accountKey(account)"
+              class="catchup-account-option"
+              :class="{ active: catchupSelectedKeys.includes(accountKey(account)) }"
+            >
+              <input v-model="catchupSelectedKeys" type="checkbox" :value="accountKey(account)" @change="persistCatchupSelection" />
+              <span class="catchup-account-check" aria-hidden="true">✓</span>
+              <span class="catchup-account-copy">
+                <strong>{{ account.name || '未命名角色' }}</strong>
+                <small>{{ account.server || '未知服务器' }}</small>
+              </span>
+            </label>
+          </div>
+          <div v-else class="catchup-empty-inline">还没有角色，添加游戏角色后即可在这里勾选执行。</div>
+
+          <div class="catchup-block-head catchup-action-heading">
+            <div>
+              <h3>收菜内容</h3>
+              <span>只执行勾选的项目；挂机、盐罐和功法会共用一次角色连接</span>
+            </div>
+          </div>
+          <div class="catchup-action-grid">
+            <label class="catchup-action-option" :class="{ active: catchupRecipe.hangup }">
+              <input v-model="catchupRecipe.hangup" type="checkbox" />
+              <span class="catchup-action-mark">挂</span>
+              <span>
+                <strong>挂机加钟与领奖</strong>
+                <small>先领取奖励，回读后补足最多 4 位好友加钟，再领取一次</small>
+              </span>
+            </label>
+            <div class="catchup-action-option catchup-salt-option" :class="{ active: catchupRecipe.salt }">
+              <label class="catchup-action-main">
+                <input v-model="catchupRecipe.salt" type="checkbox" />
+                <span class="catchup-action-mark">罐</span>
+                <span>
+                  <strong>盐罐</strong>
+                  <small>可选择只续时、续时同时领罐，或只领已经到期的罐子</small>
+                </span>
+              </label>
+              <div v-if="catchupRecipe.salt" class="catchup-salt-mode">
+                <label for="catchup-salt-mode">盐罐方式</label>
+                <select id="catchup-salt-mode" v-model="catchupRecipe.saltMode" class="select">
+                  <option v-for="option in catchupSaltModeOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+                </select>
+              </div>
+            </div>
+            <label class="catchup-action-option" :class="{ active: catchupRecipe.legacy }">
+              <input v-model="catchupRecipe.legacy" type="checkbox" />
+              <span class="catchup-action-mark">功</span>
+              <span>
+                <strong>功法探索</strong>
+                <small>活动开放时领取奖励，并重新开始本次探索计时</small>
+              </span>
+            </label>
+          </div>
+          <p class="catchup-safety-note">执行顺序由系统处理。某项失败会继续后续安全项目；一旦触发协议保护或账号保护，后续步骤立即停止。</p>
+        </div>
+
+        <aside class="catchup-run-panel" aria-label="收菜执行与结果">
+          <div class="catchup-run-head">
+            <div>
+              <span>本次准备</span>
+              <strong>{{ catchupSelectedAccounts.length }} 个角色 · {{ catchupSteps.length }} 个步骤</strong>
+            </div>
+            <span class="catchup-run-mode">真实执行</span>
+          </div>
+          <p class="catchup-run-copy">
+            {{ catchupSteps.length
+              ? catchupSteps.map((step) => step.label).join(' → ')
+              : '请从左侧至少勾选一项收菜内容。' }}
+          </p>
+          <div class="catchup-run-actions">
+            <button
+              class="btn primary catchup-run-button"
+              type="button"
+              :disabled="catchupRunning || !catchupSelectedAccounts.length || !catchupSteps.length"
+              @click="runCatchupNow"
+            >
+              {{ catchupRunning ? '正在收菜…' : '一键执行收菜' }}
+            </button>
+            <button
+              v-if="catchupFailedSteps.length"
+              class="btn catchup-retry-button"
+              type="button"
+              :disabled="catchupRunning"
+              @click="retryFailedCatchup"
+            >
+              只重试失败项（{{ catchupFailedSteps.length }}）
+            </button>
+          </div>
+
+          <div v-if="catchupRun" class="catchup-result-board">
+            <div class="catchup-result-summary">
+              <div><span>角色</span><strong>{{ catchupRunCounts.total }}</strong></div>
+              <div class="ok"><span>完成</span><strong>{{ catchupRunCounts.success }}</strong></div>
+              <div class="partial"><span>部分</span><strong>{{ catchupRunCounts.partial }}</strong></div>
+              <div class="error"><span>失败</span><strong>{{ catchupRunCounts.failed }}</strong></div>
+            </div>
+            <div class="catchup-account-results">
+              <article v-for="row in catchupRun.rows" :key="row.key" class="catchup-account-result" :class="row.status">
+                <div class="catchup-account-result-head">
+                  <div>
+                    <strong>{{ row.name }}</strong>
+                    <small>{{ row.detail }}</small>
+                  </div>
+                  <span class="catchup-result-pill" :class="row.status">{{ catchupStatusLabel(row.status) }}</span>
+                </div>
+                <div class="catchup-step-list">
+                  <div v-for="step in row.steps" :key="step.id" class="catchup-step" :class="step.status">
+                    <span class="catchup-step-dot" aria-hidden="true"></span>
+                    <div>
+                      <strong>{{ step.label }}</strong>
+                      <small>{{ step.message }}</small>
+                    </div>
+                  </div>
+                </div>
+              </article>
+            </div>
+          </div>
+          <div v-else class="catchup-idle-state">
+            <span class="catchup-idle-mark">禾</span>
+            <div>
+              <strong>还没有执行本次收菜</strong>
+              <small>点击上方按钮后，这里会按角色显示每一步的真实结果。</small>
+            </div>
+          </div>
+
+          <div class="catchup-live-log-wrap">
+            <div class="catchup-live-log-head">
+              <div>
+                <h3>收菜日志</h3>
+                <span>同时写入首页完整日志</span>
+              </div>
+              <button type="button" @click="catchupLogs = []">清空</button>
+            </div>
+            <div class="catchup-live-log" role="log" aria-live="polite">
+              <div v-if="!catchupLogs.length" class="catchup-log-line muted">等待操作…</div>
+              <div v-for="item in catchupLogs" :key="item.id" class="catchup-log-line" :class="item.level">{{ item.message }}</div>
+            </div>
+          </div>
+        </aside>
       </div>
     </section>
 
@@ -654,11 +1272,8 @@ onUnmounted(() => {
     <section v-if="selectedAccount" class="quick-grid" aria-label="游戏快捷操作">
       <button class="quick-action" :disabled="!!action" @click="runQuick('normal-tower')">咸将塔</button>
       <button class="quick-action" :disabled="!!action" @click="runQuick('evo-tower')">怪异塔</button>
-      <button class="quick-action" :disabled="!!action" @click="runQuick('salt')">重启盐罐</button>
       <button class="quick-action" :disabled="!!action" @click="runQuick('arena')">竞技场</button>
-      <button class="quick-action" :disabled="!!action" @click="runQuick('hangup')">领挂机奖励</button>
-      <button class="quick-action" :disabled="!!action" @click="runQuick('legacy')">领功法奖励</button>
-      <button class="quick-action primary" :disabled="!!action" @click="openDailyTaskPicker">选择日常任务</button>
+      <button class="quick-action primary" :disabled="!!action" @click="openDailyTaskPicker">进入任务管理</button>
     </section>
 
     <section v-if="selectedAccount" class="metric-grid">
@@ -728,3 +1343,461 @@ onUnmounted(() => {
     </section>
   </div>
 </template>
+
+<style scoped>
+.scene-section { display: grid; }
+.activity-scene-grid .scene-card { min-height: 88px; }
+
+.catchup-center {
+  position: relative;
+  overflow: hidden;
+  scroll-margin-top: 86px;
+  padding: 24px;
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
+  background:
+    radial-gradient(circle at 100% 0, color-mix(in srgb, var(--accent) 12%, transparent) 0, transparent 34%),
+    linear-gradient(145deg, color-mix(in srgb, var(--accent-soft) 52%, var(--raised)), var(--raised) 46%);
+  box-shadow: var(--shadow);
+}
+.catchup-center::before {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 4px;
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 35%, var(--warn)) 58%, transparent);
+  content: '';
+}
+.catchup-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(210px, 270px);
+  gap: 20px;
+  align-items: start;
+}
+.catchup-heading-copy { min-width: 0; }
+.catchup-kicker {
+  display: inline-flex;
+  padding: 4px 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  border-radius: 999px;
+  color: var(--accent-ink);
+  background: color-mix(in srgb, var(--accent-soft) 80%, var(--raised));
+  font-size: 12px;
+  font-weight: 650;
+}
+.catchup-heading h2 {
+  margin: 11px 0 8px;
+  color: var(--ink);
+  font-size: clamp(25px, 3vw, 32px);
+  line-height: 1.15;
+  letter-spacing: -.03em;
+}
+.catchup-heading p {
+  max-width: 700px;
+  margin: 0;
+  color: var(--sub);
+  font-size: 14px;
+  line-height: 1.7;
+}
+.catchup-reading {
+  display: grid;
+  gap: 4px;
+  padding: 15px 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--raised) 88%, transparent);
+}
+.catchup-reading span,
+.catchup-reading small { color: var(--sub); font-size: 12px; }
+.catchup-reading strong {
+  overflow: hidden;
+  color: var(--accent-ink);
+  font-size: 17px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.catchup-recipe-bar {
+  display: flex;
+  margin-top: 20px;
+  padding: 12px 0;
+  align-items: center;
+  gap: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
+}
+.catchup-recipe-options,
+.catchup-saved-options {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.catchup-saved-options { flex: 1; }
+.catchup-saved-options > span { color: var(--sub); font-size: 12px; white-space: nowrap; }
+.catchup-recipe-chip,
+.catchup-saved-chip {
+  min-height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--sub);
+  background: color-mix(in srgb, var(--raised) 82%, transparent);
+  font-size: 12.5px;
+  font-weight: 550;
+  transition: border-color .16s ease, color .16s ease, background .16s ease;
+}
+.catchup-recipe-chip { padding: 0 12px; }
+.catchup-recipe-chip:hover,
+.catchup-saved-chip:hover { border-color: color-mix(in srgb, var(--accent) 42%, var(--line)); color: var(--ink); }
+.catchup-recipe-chip.active,
+.catchup-saved-chip.active {
+  border-color: var(--accent);
+  color: var(--primary-ink);
+  background: var(--primary-bg);
+}
+.catchup-saved-chip { display: inline-flex; overflow: hidden; align-items: center; }
+.catchup-saved-main,
+.catchup-saved-delete {
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+}
+.catchup-saved-main { min-height: 32px; padding: 0 5px 0 12px; }
+.catchup-saved-delete {
+  display: grid;
+  width: 28px;
+  min-height: 32px;
+  place-items: center;
+  font-size: 16px;
+  opacity: .62;
+}
+.catchup-saved-delete:hover { background: color-mix(in srgb, currentColor 15%, transparent); opacity: 1; }
+.catchup-save-toggle { margin-left: auto; white-space: nowrap; }
+.catchup-save-row {
+  display: grid;
+  grid-template-columns: auto minmax(180px, 1fr) auto auto;
+  margin-top: 12px;
+  padding: 12px;
+  align-items: center;
+  gap: 9px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--raised);
+}
+.catchup-save-row label { color: var(--sub); font-size: 12.5px; }
+
+.catchup-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.03fr) minmax(360px, .97fr);
+  gap: 18px;
+  margin-top: 18px;
+}
+.catchup-config,
+.catchup-run-panel {
+  min-width: 0;
+  padding: 17px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+.catchup-config { background: color-mix(in srgb, var(--raised) 78%, transparent); }
+.catchup-run-panel {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+  background: color-mix(in srgb, var(--accent-soft) 32%, var(--raised));
+}
+.catchup-block-head,
+.catchup-run-head,
+.catchup-live-log-head,
+.catchup-account-result-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.catchup-block-head h3,
+.catchup-live-log-head h3 { margin: 0 0 3px; font-size: 14px; }
+.catchup-block-head span,
+.catchup-live-log-head span { color: var(--sub); font-size: 12px; line-height: 1.45; }
+.catchup-inline-actions { display: flex; gap: 8px; }
+.catchup-inline-actions button,
+.catchup-live-log-head button {
+  padding: 2px 0;
+  border: 0;
+  color: var(--accent);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 600;
+}
+.catchup-account-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 11px;
+}
+.catchup-account-option {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  min-height: 58px;
+  padding: 10px 11px;
+  align-items: center;
+  gap: 9px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--raised);
+  cursor: pointer;
+}
+.catchup-account-option.active {
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
+  background: color-mix(in srgb, var(--accent-soft) 52%, var(--raised));
+}
+.catchup-account-option input,
+.catchup-action-option input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+.catchup-account-option:focus-within,
+.catchup-action-option:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.catchup-account-check {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  color: transparent;
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 800;
+}
+.catchup-account-option.active .catchup-account-check { border-color: var(--accent); color: var(--primary-ink); background: var(--accent); }
+.catchup-account-copy { display: grid; min-width: 0; gap: 2px; }
+.catchup-account-copy strong,
+.catchup-account-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.catchup-account-copy strong { font-size: 13.5px; }
+.catchup-account-copy small { color: var(--sub); font-size: 11.5px; }
+.catchup-empty-inline {
+  margin-top: 11px;
+  padding: 18px 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+  color: var(--sub);
+  background: var(--surface);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.catchup-action-heading { margin-top: 20px; }
+.catchup-action-grid { display: grid; gap: 8px; margin-top: 11px; }
+.catchup-action-option {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  padding: 11px 12px;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-left: 3px solid transparent;
+  border-radius: 12px;
+  background: var(--raised);
+  cursor: pointer;
+}
+.catchup-action-option.active {
+  border-left-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 48%, var(--raised));
+}
+.catchup-action-mark {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 10px;
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  font-size: 13px;
+  font-weight: 700;
+}
+.catchup-action-option > span:last-child,
+.catchup-action-main > span:last-child { display: grid; min-width: 0; gap: 2px; }
+.catchup-action-option strong { font-size: 13.5px; }
+.catchup-action-option small { color: var(--sub); font-size: 12px; line-height: 1.5; }
+.catchup-salt-option { display: block; cursor: default; }
+.catchup-action-main {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.catchup-salt-mode {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  margin-top: 10px;
+  padding-top: 10px;
+  align-items: center;
+  gap: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+}
+.catchup-salt-mode label { color: var(--sub); font-size: 12px; }
+.catchup-salt-mode .select { min-height: 36px; font-size: 12.5px; }
+.catchup-safety-note {
+  margin: 12px 2px 0;
+  color: var(--sub);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.catchup-run-head > div { display: grid; gap: 3px; }
+.catchup-run-head span { color: var(--sub); font-size: 12px; }
+.catchup-run-head strong { font-size: 15px; }
+.catchup-run-mode {
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--ok) 32%, var(--line));
+  border-radius: 999px;
+  color: var(--ok) !important;
+  background: color-mix(in srgb, var(--ok) 7%, var(--raised));
+  white-space: nowrap;
+}
+.catchup-run-copy {
+  min-height: 42px;
+  margin: 12px 0 0;
+  color: var(--sub);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+.catchup-run-actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.catchup-run-button { min-height: 44px; flex: 1 1 190px; }
+.catchup-retry-button { min-height: 44px; }
+.catchup-result-board { margin-top: 15px; }
+.catchup-result-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--raised);
+}
+.catchup-result-summary > div { display: grid; padding: 9px 10px; gap: 1px; border-right: 1px solid var(--line); }
+.catchup-result-summary > div:last-child { border-right: 0; }
+.catchup-result-summary span { color: var(--sub); font-size: 11px; }
+.catchup-result-summary strong { font-size: 18px; font-variant-numeric: tabular-nums; }
+.catchup-result-summary .ok strong { color: var(--ok); }
+.catchup-result-summary .partial strong { color: var(--warn); }
+.catchup-result-summary .error strong { color: var(--err); }
+.catchup-account-results { display: grid; gap: 9px; margin-top: 10px; }
+.catchup-account-result {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--raised);
+}
+.catchup-account-result.success { border-left-color: var(--ok); }
+.catchup-account-result.partial { border-left-color: var(--warn); }
+.catchup-account-result.error { border-left-color: var(--err); }
+.catchup-account-result.running { border-left-color: var(--accent); }
+.catchup-account-result-head > div { display: grid; min-width: 0; gap: 2px; }
+.catchup-account-result-head strong { font-size: 13.5px; }
+.catchup-account-result-head small { color: var(--sub); font-size: 11.5px; line-height: 1.45; }
+.catchup-result-pill {
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--sub);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.catchup-result-pill.success { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 32%, var(--line)); }
+.catchup-result-pill.partial { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 32%, var(--line)); }
+.catchup-result-pill.error { color: var(--err); border-color: color-mix(in srgb, var(--err) 32%, var(--line)); }
+.catchup-result-pill.running { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 32%, var(--line)); }
+.catchup-step-list { display: grid; gap: 6px; margin-top: 10px; }
+.catchup-step {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+}
+.catchup-step-dot { width: 7px; height: 7px; margin-top: 5px; border-radius: 50%; background: var(--line-strong); }
+.catchup-step.running .catchup-step-dot { background: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 15%, transparent); }
+.catchup-step.success .catchup-step-dot { background: var(--ok); }
+.catchup-step.skipped .catchup-step-dot { background: var(--warn); }
+.catchup-step.error .catchup-step-dot { background: var(--err); }
+.catchup-step > div { display: grid; gap: 1px; }
+.catchup-step strong { font-size: 12px; font-weight: 600; }
+.catchup-step small { color: var(--sub); font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.catchup-idle-state {
+  display: flex;
+  margin-top: 15px;
+  padding: 18px 15px;
+  align-items: center;
+  gap: 12px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 34%, var(--line));
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--raised) 74%, transparent);
+}
+.catchup-idle-mark {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  place-items: center;
+  border-radius: 12px;
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  font-weight: 700;
+}
+.catchup-idle-state div { display: grid; gap: 3px; }
+.catchup-idle-state strong { font-size: 13px; }
+.catchup-idle-state small { color: var(--sub); font-size: 12px; line-height: 1.5; }
+
+.catchup-live-log-wrap { margin-top: 16px; }
+.catchup-live-log-head { margin-bottom: 7px; }
+.catchup-live-log {
+  height: 132px;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface);
+  color: var(--sub);
+  font: 11px/1.7 var(--mono);
+}
+.catchup-log-line { white-space: pre-wrap; overflow-wrap: anywhere; }
+.catchup-log-line.ok { color: var(--ok); }
+.catchup-log-line.warn { color: var(--warn); }
+.catchup-log-line.err { color: var(--err); }
+.catchup-log-line.info { color: var(--sub); }
+
+@media (max-width: 980px) {
+  .catchup-heading { grid-template-columns: 1fr; }
+  .catchup-reading { max-width: 320px; }
+  .catchup-layout { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 680px) {
+  .catchup-center { padding: 18px 15px; border-radius: 16px; }
+  .catchup-recipe-bar { align-items: flex-start; flex-wrap: wrap; }
+  .catchup-saved-options { order: 3; flex-basis: 100%; }
+  .catchup-save-toggle { margin-left: 0; }
+  .catchup-save-row { grid-template-columns: 1fr 1fr; }
+  .catchup-save-row label,
+  .catchup-save-row .input { grid-column: 1 / -1; }
+  .catchup-account-grid { grid-template-columns: 1fr; }
+  .catchup-config,
+  .catchup-run-panel { padding: 14px; }
+  .catchup-result-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .catchup-result-summary > div:nth-child(2) { border-right: 0; }
+  .catchup-result-summary > div:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
+  .catchup-run-actions { display: grid; }
+  .catchup-run-button,
+  .catchup-retry-button { width: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .catchup-recipe-chip,
+  .catchup-saved-chip { transition: none; }
+}
+</style>

@@ -696,6 +696,156 @@ html[data-theme='dark'] {
   .mobile-run-dock .mobile-run-buttons .btn { flex: 1 1 0; }
 }
 
+.task-quick-launcher {
+  position: relative;
+  overflow: hidden;
+  padding: 24px 26px;
+  border-color: color-mix(in srgb, var(--accent) 22%, var(--line));
+  background:
+    radial-gradient(circle at 92% 0%, color-mix(in srgb, var(--accent) 11%, transparent), transparent 34%),
+    var(--surface);
+}
+
+.task-quick-launcher::after {
+  position: absolute;
+  right: -46px;
+  bottom: -70px;
+  width: 190px;
+  height: 190px;
+  border: 1px solid color-mix(in srgb, var(--accent) 14%, transparent);
+  border-radius: 50%;
+  content: '';
+  pointer-events: none;
+}
+
+.task-quick-launch-head {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.task-quick-launch-kicker {
+  display: inline-block;
+  margin-bottom: 5px;
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: .12em;
+}
+
+.task-quick-launch-head h2 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 20px;
+  letter-spacing: -.02em;
+}
+
+.task-quick-launch-head p {
+  max-width: 650px;
+  margin: 7px 0 0;
+  color: var(--sub);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.task-quick-launch-account {
+  display: grid;
+  min-width: 176px;
+  gap: 2px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--raised) 88%, transparent);
+}
+
+.task-quick-launch-account span,
+.task-quick-launch-account small { color: var(--sub); font-size: 11.5px; }
+.task-quick-launch-account strong { color: var(--ink); font-size: 15px; }
+
+.task-quick-launch-grid {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.task-quick-launch-card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 15px;
+  padding: 15px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: color-mix(in srgb, var(--raised) 88%, transparent);
+  transition: border-color .18s ease, transform .18s ease, box-shadow .18s ease;
+}
+
+.task-quick-launch-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+  box-shadow: 0 10px 26px color-mix(in srgb, var(--ink) 7%, transparent);
+  transform: translateY(-1px);
+}
+
+.task-quick-launch-card.tone-monthly {
+  background: color-mix(in srgb, var(--warn) 5%, var(--raised));
+}
+
+.task-quick-launch-card-copy { display: flex; align-items: flex-start; gap: 11px; }
+.task-quick-launch-card-copy > div { display: grid; min-width: 0; gap: 3px; }
+.task-quick-launch-card-copy strong { color: var(--ink); font-size: 15px; }
+.task-quick-launch-card-copy small { color: var(--sub); font-size: 12px; line-height: 1.45; }
+.task-quick-launch-card-copy em {
+  width: fit-content;
+  margin-top: 3px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-style: normal;
+  font-weight: 650;
+}
+
+.task-quick-launch-icon {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.task-quick-launch-card.tone-monthly .task-quick-launch-icon {
+  border-color: color-mix(in srgb, var(--warn) 28%, var(--line));
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+  color: var(--warn);
+}
+
+.task-quick-launch-button { width: 100%; min-height: 40px; }
+
+@media (max-width: 900px) {
+  .task-quick-launcher { padding: 18px 15px; border-radius: 16px; }
+  .task-quick-launch-head { display: grid; gap: 13px; }
+  .task-quick-launch-head h2 { font-size: 18px; }
+  .task-quick-launch-account { min-width: 0; grid-template-columns: auto 1fr; align-items: center; gap: 2px 8px; padding: 10px 12px; }
+  .task-quick-launch-account small { grid-column: 1 / -1; }
+  .task-quick-launch-grid { grid-template-columns: 1fr; margin-top: 13px; }
+  .task-quick-launch-card { gap: 11px; padding: 13px; }
+  .task-quick-launch-button { min-height: 44px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
 }
