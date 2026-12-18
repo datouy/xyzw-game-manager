@@ -33,7 +33,8 @@ export async function runHangupTask(session) {
   const before = roleOf(await session.read('role_getroleinfo', ROLE_REQUEST));
   session.assertWriteAllowed(['role_getroleinfo']);
   await session.write('system_claimhangupreward', {});
-  let current = before;
+  // 领取挂机奖励可能清空过期加钟席位，必须按领取后的真实列表计算缺口。
+  let current = roleOf(await session.read('role_getroleinfo', ROLE_REQUEST));
   let added = 0;
   for (let index = helperCount(current); index < 4; index += 1) {
     const result = await session.writeNoReply('system_mysharecallback', { isSkipShareCard: true, type: 2 });
@@ -62,6 +63,9 @@ export async function runLegacyTask(session) {
   try {
     await session.write('legacy_claimhangup', {});
   } catch (error) {
+    if (/未开放|未开启/.test(String(error.message || ''))) {
+      return { claimed: false, message: '功法活动当前未开放领取，保留当前探索计时' };
+    }
     if (/200020|出了点小问题|时间|奖励/.test(String(error.message || ''))) {
       return { claimed: false, message: '功法探索奖励尚未满足领取条件' };
     }

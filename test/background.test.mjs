@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createBackgroundApi } from '../background/api.mjs';
 import { createBackgroundEngine } from '../background/engine.mjs';
 import { createProtocolMonitor } from '../background/protocol-monitor.mjs';
+import { createBackgroundSession } from '../background/session.mjs';
 import { runActivityFreeTask, runHangupTask, runLegacyTask, runSaltTask } from '../background/tasks.mjs';
 import { createSchedulerState } from '../xyzw-build/frontend/src/shared/scheduler-state.js';
 
@@ -55,15 +56,69 @@ function fakeSession(responses = {}) {
   return session;
 }
 
+test('background connect refreshes a token when the first role probe closes with 1006', async () => {
+  const events = [];
+  const created = [];
+  const persisted = [];
+  const roleId = String(900000 + process.pid);
+  const account = { roleId, uid: roleId, name: '测试角色', token: 'stale', binKey: 'bin-1' };
+  const agents = [
+    {
+      connected: false,
+      async connect() { this.connected = true; },
+      close() { this.connected = false; this.closed = true; },
+      async send() { throw new Error('连接已关闭 code=1006'); },
+    },
+    {
+      connected: false,
+      async connect() { this.connected = true; },
+      close() { this.connected = false; },
+      async send(command) {
+        assert.equal(command, 'role_getroleinfo');
+        return { code: 0, body: { role: { roleId, uid: roleId, name: '测试角色' } } };
+      },
+    },
+  ];
+  const session = createBackgroundSession({
+    account,
+    readBin: () => Buffer.from('bin-1'),
+    persistAccount: (value) => persisted.push(structuredClone(value)),
+    onEvent: (type, detail) => events.push({ type, message: detail.message }),
+    agentFactory: (token) => {
+      const fake = agents[created.length];
+      created.push({ token, fake });
+      return fake;
+    },
+    convertBin: async () => ({ token: 'fresh' }),
+    verifyRoleToken: async () => ({ roleId, uid: roleId, name: '测试角色' }),
+  });
+
+  await session.connect();
+
+  assert.equal(created.length, 2);
+  assert.equal(created[0].token, 'stale');
+  assert.equal(created[1].token, 'fresh');
+  assert.equal(created[0].fake.closed, true);
+  assert.equal(account.token, 'fresh');
+  assert.equal(persisted.at(-1).token, 'fresh');
+  assert.equal(events.at(-1).type, 'reconnect');
+  await session.close();
+});
+
 test('background hangup task uses only verified commands and reports helpers', async () => {
   let roleReads = 0;
   const session = fakeSession({
-    role_getroleinfo: () => ({ role: role({ hangUp: { helpFriend: roleReads++ ? [{}, {}, {}, {}] : [] } }) }),
+    role_getroleinfo: () => {
+      roleReads += 1;
+      const count = roleReads === 1 ? 3 : roleReads === 2 ? 0 : 4;
+      return { role: role({ hangUp: { helpFriend: Array.from({ length: count }, () => ({})) } }) };
+    },
     system_mysharecallback: { role: { hangUp: { helpFriend: [] } } },
   });
   const result = await runHangupTask(session);
   assert.equal(result.claimed, true);
   assert.match(result.message, /4\/4/);
+  assert.equal(session.calls.filter((row) => row[1] === 'role_getroleinfo').length, 3);
   assert.equal(session.calls.filter((row) => row[1] === 'system_claimhangupreward').length, 2);
   assert.equal(session.calls.filter((row) => row[1] === 'system_mysharecallback').length, 4);
 });
@@ -81,6 +136,14 @@ test('background legacy task starts, claims and restarts exploration', async () 
   const skipped = await runLegacyTask(closed);
   assert.equal(skipped.claimed, false);
   assert.equal(closed.calls.some((row) => row[0] === 'write'), false);
+
+  const notOpen = fakeSession({
+    legacy_getinfo: { roleLegacy: { scheduleId: 7, hangUpBeginTime: 10 } },
+    legacy_claimhangup: () => { throw new Error('活动未开放'); },
+  });
+  const waiting = await runLegacyTask(notOpen);
+  assert.equal(waiting.claimed, false);
+  assert.match(waiting.message, /当前未开放领取/);
 });
 
 test('background salt task follows policy and never accelerates', async () => {

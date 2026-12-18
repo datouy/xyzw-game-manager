@@ -356,9 +356,9 @@ export function createBackgroundSchedulerClient({
           else await refresh();
           return;
         }
-        // Push the page settings once at startup so the persisted worker cannot
-        // keep stale intervals from an earlier page session.
-        await syncSettings().catch(() => refresh());
+        // Keep the worker's persisted settings as the source of truth on page
+        // startup. The page only pushes settings after an explicit user change.
+        await refresh();
       } catch (error) {
         status = null;
         available = false;

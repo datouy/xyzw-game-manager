@@ -3,14 +3,18 @@ import assert from 'node:assert/strict';
 
 import {
   claimBattlePassRewards,
+  createDefaultBlackMarketConfig,
+  evaluateBlackMarketRule,
   getTaskDailyActionId,
   getTaskDailySkipReason,
   runChallengeActions,
   runEvotower,
   runDailyBoss,
   runDailyPlan,
+  runGenieDaily,
   runMonthlyActivityFill,
   runTower,
+  runTriviaChallenge,
   runWeeklyFreeGoods,
   runWeeklyLegionPearl,
   sendCommand,
@@ -296,6 +300,95 @@ test('a single battle-pass task surfaces its detailed result in the task summary
   assert.equal(result.detail, '已检查 1 个免费通行证，暂无新奖励可领取');
 });
 
+test('genie sweep timeout is confirmed from role statistics after the server side effect', async () => {
+  const touchedAt = Math.floor(new Date().setHours(0, 0, 0, 0) / 1000) + 60;
+  const state = role({
+    statistics: { 'genie:sweep:buy': 3 },
+    statisticsTime: { 'genie:sweep:buy': touchedAt },
+  });
+  const { agent, calls } = fakeAgent({
+    role_getroleinfo: () => ({ code: 0, body: { role: structuredClone(state) } }),
+    genie_sweep: ({ body }) => {
+      const key = `genie:daily:free:${body.genieId}`;
+      state.statistics[key] = 1;
+      state.statisticsTime[key] = touchedAt;
+      if (body.genieId === 1) return new Error('请求超时: genie_sweep (10000ms)');
+      return { code: 0, body: {} };
+    },
+  });
+
+  const result = await runGenieDaily(agent, role(), { claimTickets: false });
+
+  assert.equal(result.failed.length, 0);
+  assert.deepEqual(result.swept, [1, 2, 3, 4]);
+  assert.deepEqual(result.skipped, []);
+  const sweeps = calls.filter((row) => row.command === 'genie_sweep');
+  assert.equal(sweeps.length, 4);
+  assert.deepEqual(sweeps[0].body, { genieId: 1 });
+  assert.equal(sweeps[0].timeout, 10_000);
+});
+
+test('free genie tickets are reported only after role state confirms the increase', async () => {
+  const touchedAt = Math.floor(new Date().setHours(0, 0, 0, 0) / 1000) + 60;
+  const state = role({
+    statistics: { 'genie:sweep:buy': 0 },
+    statisticsTime: { 'genie:sweep:buy': 0 },
+  });
+  for (const genieId of [1, 2, 3, 4]) {
+    state.statistics[`genie:daily:free:${genieId}`] = 1;
+    state.statisticsTime[`genie:daily:free:${genieId}`] = touchedAt;
+  }
+  const { agent, calls } = fakeAgent({
+    role_getroleinfo: () => ({ code: 0, body: { role: structuredClone(state) } }),
+    genie_buysweep: () => {
+      state.statistics['genie:sweep:buy'] += 1;
+      state.statisticsTime['genie:sweep:buy'] = touchedAt;
+      return { code: 0, body: {} };
+    },
+  });
+
+  const result = await runGenieDaily(agent, role(), { claimTickets: true });
+
+  assert.equal(result.claimedTickets, 3);
+  assert.deepEqual(result.ticketFailures, []);
+  assert.deepEqual(result.skipped, [1, 2, 3, 4]);
+  assert.equal(calls.filter((row) => row.method === 'sendNoReply' && row.command === 'genie_buysweep').length, 3);
+});
+
+test('ticket sending without a confirmed state change is not reported as success', async () => {
+  const touchedAt = Math.floor(new Date().setHours(0, 0, 0, 0) / 1000) + 60;
+  const state = role({
+    statistics: { 'genie:sweep:buy': 0 },
+    statisticsTime: { 'genie:sweep:buy': 0 },
+  });
+  for (const genieId of [1, 2, 3, 4]) {
+    state.statistics[`genie:daily:free:${genieId}`] = 1;
+    state.statisticsTime[`genie:daily:free:${genieId}`] = touchedAt;
+  }
+  const { agent, calls } = fakeAgent({
+    role_getroleinfo: () => ({ code: 0, body: { role: structuredClone(state) } }),
+    genie_buysweep: { code: 0, body: {} },
+  });
+
+  const result = await runChallengeActions(agent, role(), {
+    normalTower: false,
+    evoTower: false,
+    evoTowerKeys: false,
+    dailyBoss: false,
+    arena: false,
+    battlePass: false,
+    genieSweep: false,
+    genieTickets: true,
+    legionBossFree: false,
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.items[0].key, 'genieTickets');
+  assert.equal(result.items[0].ok, false);
+  assert.match(result.items[0].message, /状态只确认新增 0 次/);
+  assert.equal(calls.filter((row) => row.command === 'genie_sweep').length, 0);
+});
+
 test('weekly activity claims only explicit zero-price goods and verifies them', async () => {
   const before = activityPayload({
     activity: [{
@@ -486,6 +579,39 @@ test('push transport falls back to the single reply without resending the comman
   assert.deepEqual(commandNames(calls), ['study_startgame']);
 });
 
+test('completed weekly trivia skips both answers and repeated reward claims', async () => {
+  const completedRole = role({
+    study: {
+      beginTime: Math.floor(Date.now() / 1000) - 7 * 86400,
+      maxCorrectNum: 10,
+      dailyMaxCorrectNum: 10,
+      taskComplete: { 1: 'claimed', 2: 'claimed' },
+    },
+  });
+  const fixture = fakeAgent();
+
+  const result = await runTriviaChallenge(fixture.agent, completedRole);
+
+  assert.equal(result.ok, true);
+  assert.equal(result.skipped, true);
+  assert.equal(result.started, false);
+  assert.equal(result.claimed, 0);
+  assert.match(result.detail, /全部领取.*未重复/);
+  assert.deepEqual(fixture.calls, []);
+});
+
+test('default black market rules follow the configured buying thresholds', () => {
+  const config = createDefaultBlackMarketConfig();
+  const offer = (discount) => ({ discount, buyQuantity: 0 });
+
+  assert.equal(evaluateBlackMarketRule(config.catalog[1], offer(1), config.rules[1]), true);
+  assert.equal(evaluateBlackMarketRule(config.catalog[3], offer(1), config.rules[3]), true);
+  assert.equal(evaluateBlackMarketRule(config.catalog[2], offer(0.7), config.rules[2]), true);
+  assert.equal(evaluateBlackMarketRule(config.catalog[2], offer(0.8), config.rules[2]), false);
+  assert.equal(evaluateBlackMarketRule(config.catalog[12], offer(0.7), config.rules[12]), true);
+  assert.equal(evaluateBlackMarketRule(config.catalog[12], offer(0.8), config.rules[12]), false);
+});
+
 test('daily makeup runs selected unfinished tasks and can be cancelled safely', async () => {
   const dailyTask = { complete: { 2: 1, 14: 0 } };
   const fixture = fakeAgent({
@@ -520,6 +646,23 @@ test('daily makeup runs selected unfinished tasks and can be cancelled safely', 
     (error) => error.cancelled === true,
   );
   assert.deepEqual(commandNames(cancelling.calls), ['system_mysharecallback']);
+});
+
+test('daily fill skips the second recruit after the one free recruit is used', async () => {
+  const dailyTask = { complete: { 4: 1 } };
+  const current = role({ dailyTask });
+  const fixture = fakeAgent();
+
+  const report = await runDailyPlan(fixture.agent, current, {
+    selectedIds: [4],
+    mode: 'fill',
+    claimRewards: false,
+  });
+
+  assert.equal(report.items[0].ok, true);
+  assert.equal(report.items[0].skipped, true);
+  assert.match(report.items[0].message, /跳过第二次招募/);
+  assert.equal(fixture.calls.some((row) => row.command === 'hero_recruit'), false);
 });
 
 test('daily-linked checklist tasks skip completed work and keep unfinished work runnable', () => {

@@ -401,6 +401,9 @@ export async function runLegacyAutoClaim(agent) {
   try {
     await sendCommand(agent, 'legacy_claimhangup', {}, 12000);
   } catch (error) {
+    if (/未开放|未开启/.test(String(error.message || ''))) {
+      return { ok: true, skipped: true, claimed: false, message: '功法活动当前未开放领取，保留当前探索计时' };
+    }
     if (/200020|出了点小问题|时间|奖励/.test(String(error.message || ''))) {
       return { ok: true, skipped: true, claimed: false, message: '功法探索奖励尚未满足领取条件' };
     }
@@ -423,6 +426,8 @@ export async function runHangupWithHelpers(agent, role) {
   let currentRole = role;
   await sendCommand(agent, 'system_claimhangupreward', {}, 12000);
   await sleep(500);
+  // 领取奖励可能重置旧加钟席位，先回读再计算真实缺口。
+  try { currentRole = await readRole(agent); } catch {}
 
   let helpers = activeHangupHelpers(currentRole);
   let added = 0;
@@ -1566,20 +1571,47 @@ export async function claimBattlePassRewards(agent, actIds = null) {
 }
 
 export async function runGenieDaily(agent, role, options = {}) {
+  let currentRole = role;
+  try {
+    currentRole = await readRole(agent);
+  } catch {
+    // 初始快照仍可用来判断已领取次数，后续每次写操作后都会再次回读。
+  }
+
   let claimedTickets = 0;
+  const ticketFailures = [];
   if (options.claimTickets !== false) {
     const buyKey = 'genie:sweep:buy';
-    const dayStart = Math.floor(new Date().setHours(0, 0, 0, 0) / 1000);
-    const used = Math.floor(new Date(Number(role?.statisticsTime?.[buyKey] || 0) * 1000).getTime() >= dayStart * 1000)
-      ? Number(role?.statistics?.[buyKey] || 0)
-      : 0;
-    for (let index = used; index < 3; index += 1) {
+    const before = todayStatistics(currentRole, buyKey);
+    const remaining = Math.max(0, 3 - before);
+    let sent = 0;
+    for (let index = 0; index < remaining; index += 1) {
       try {
         await sendNoReply(agent, 'genie_buysweep', {}, 2000);
-        claimedTickets += 1;
+        sent += 1;
         await sleep(180);
-      } catch {
+      } catch (error) {
+        if (error?.safetyStop) throw error;
+        ticketFailures.push(`第 ${sent + index + 1} 次领取请求失败：${error.message}`);
         break;
+      }
+    }
+    if (sent > 0) {
+      await sleep(300);
+      let readError = null;
+      try {
+        currentRole = await readRole(agent);
+      } catch (error) {
+        readError = error;
+      }
+      if (readError) {
+        ticketFailures.push(`领取后状态回读失败：${readError.message}`);
+      } else {
+        const after = todayStatistics(currentRole, buyKey);
+        claimedTickets = Math.max(0, Math.min(remaining, after - before));
+        if (claimedTickets < sent) {
+          ticketFailures.push(`已发送 ${sent} 次领取请求，状态只确认新增 ${claimedTickets} 次`);
+        }
       }
     }
   }
@@ -1587,24 +1619,51 @@ export async function runGenieDaily(agent, role, options = {}) {
   const swept = [];
   const failed = [];
   const skipped = [];
-  for (const genieId of [1, 2, 3, 4]) {
+  for (const genieId of options.sweep === false ? [] : [1, 2, 3, 4]) {
     const key = `genie:daily:free:${genieId}`;
-    const dayStart = Math.floor(new Date().setHours(0, 0, 0, 0) / 1000);
-    const freeTime = Number(role?.statisticsTime?.[key] || 0);
-    const used = freeTime >= dayStart ? Number(role?.statistics?.[key] || 0) : 0;
-    if (used >= 1) {
+    const before = todayStatistics(currentRole, key);
+    if (before >= 1) {
       skipped.push(genieId);
       continue;
     }
+    let commandError = null;
     try {
-      await sendCommand(agent, 'genie_sweep', { genieId, sweepCnt: 1 }, 6000);
+      // 与游戏客户端一致，只传 genieId；留足服务端结算时间。
+      await sendCommand(agent, 'genie_sweep', { genieId }, 10000);
+    } catch (error) {
+      if (error?.safetyStop) throw error;
+      commandError = error;
+    }
+
+    // 服务端可能在回执超时前就已完成扫荡，必须以角色统计为准。
+    let verified = false;
+    let readError = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await sleep(attempt === 0 ? 250 : 350);
+      try {
+        currentRole = await readRole(agent);
+        readError = null;
+        if (todayStatistics(currentRole, key) > before) {
+          verified = true;
+          break;
+        }
+      } catch (error) {
+        readError = error;
+      }
+    }
+
+    if (verified) {
       swept.push(genieId);
       await sleep(220);
-    } catch (error) {
-      failed.push(`${genieId}: ${error.message}`);
+    } else if (commandError) {
+      failed.push(`${genieId}: ${commandError.message}`);
+    } else if (readError) {
+      failed.push(`${genieId}: 状态回读失败：${readError.message}`);
+    } else {
+      failed.push(`${genieId}: 返回成功但状态未更新`);
     }
   }
-  return { claimedTickets, swept, failed, skipped };
+  return { claimedTickets, ticketFailures, swept, failed, skipped, role: currentRole };
 }
 
 function keyedValues(value) {
@@ -2280,17 +2339,31 @@ export async function runChallengeActions(agent, role, options = {}) {
 
   if (settings.genieSweep || settings.genieTickets) {
     try {
-      const result = await runGenieDaily(agent, role, { claimTickets: settings.genieTickets });
+      const result = await runGenieDaily(agent, role, {
+        claimTickets: settings.genieTickets,
+        sweep: settings.genieSweep,
+      });
       if (settings.genieTickets) {
-        items.push({ key: 'genieTickets', label: '扫荡魔毯', ok: true, message: result.claimedTickets ? `领取 ${result.claimedTickets} 次` : '今天的免费次数已领取' });
+        const ticketMessage = result.ticketFailures.length
+          ? `${result.claimedTickets ? `已确认领取 ${result.claimedTickets} 次；` : ''}${result.ticketFailures.join('；')}`
+          : result.claimedTickets
+            ? `已确认领取 ${result.claimedTickets} 次，今日免费额度 3/3`
+            : '今日 3 次免费扫荡魔毯已领取';
+        items.push({ key: 'genieTickets', label: '扫荡魔毯', ok: result.ticketFailures.length === 0, message: ticketMessage });
       }
       if (settings.genieSweep) {
+        const completed = result.swept.length + result.skipped.length;
+        const summary = result.swept.length
+          ? `本次完成 ${result.swept.length} 个，今日共 ${completed}/4`
+          : completed
+            ? `今日已完成 ${completed}/4`
+            : '';
         items.push({
           key: 'genieSweep',
           label: '灯神四阵营扫荡',
           ok: result.failed.length === 0,
-          message: result.swept.length || result.failed.length
-            ? `完成 ${result.swept.length}/4 个阵营${result.failed.length ? `，${result.failed.length} 个失败` : ''}`
+          message: summary || result.failed.length
+            ? `${summary}${result.failed.length ? `${summary ? '，' : ''}${result.failed.length} 个失败` : ''}`
             : '四个阵营今天的免费扫荡已完成',
         });
       }
@@ -2543,8 +2616,11 @@ function completedStudyToday(study) {
 
 export async function runTriviaChallenge(agent, role, options = {}) {
   let currentRole = role;
+  const initialTaskStates = Object.values(currentRole?.study?.taskComplete || {});
+  const rewardsAlreadyClaimed = initialTaskStates.length > 0
+    && initialTaskStates.every((value) => value === 'claimed');
   // 10/10 和 claimed 可能是往期状态；只有 beginTime 是今天且 10/10 才算今天已完成。
-  const needsPlay = !completedStudyToday(currentRole?.study);
+  const needsPlay = !rewardsAlreadyClaimed && !completedStudyToday(currentRole?.study);
   let answered = 0;
   let questionCount = 0;
   let started = false;
@@ -2587,18 +2663,20 @@ export async function runTriviaChallenge(agent, role, options = {}) {
   }
 
   let claimAttempts = 0;
-  for (let rewardId = 1; rewardId <= 10; rewardId += 1) {
-    await pageTransport(agent).sendNoWait('study_claimreward', { rewardId });
-    claimAttempts += 1;
-    await sleep(120);
+  if (!rewardsAlreadyClaimed) {
+    for (let rewardId = 1; rewardId <= 10; rewardId += 1) {
+      await pageTransport(agent).sendNoWait('study_claimreward', { rewardId });
+      claimAttempts += 1;
+      await sleep(120);
+    }
+    await sleep(500);
+    currentRole = await readRole(agent);
   }
-  await sleep(500);
-  currentRole = await readRole(agent);
   const correct = Number(currentRole.study?.maxCorrectNum || 0);
   const dailyCorrect = Number(currentRole.study?.dailyMaxCorrectNum || 0);
   const finalTaskStates = Object.values(currentRole.study?.taskComplete || {});
   const allRewardsClaimed = finalTaskStates.length > 0 && finalTaskStates.every((value) => value === 'claimed');
-  const completed = needsPlay ? dailyCorrect >= 10 : (dailyCorrect >= 10 || allRewardsClaimed);
+  const completed = rewardsAlreadyClaimed || (needsPlay ? dailyCorrect >= 10 : (dailyCorrect >= 10 || allRewardsClaimed));
   return {
     ok: completed,
     started,
@@ -2609,9 +2687,11 @@ export async function runTriviaChallenge(agent, role, options = {}) {
     dailyMaxCorrectNum: dailyCorrect,
     questionCount,
     responseCommand,
-    skipped: !needsPlay,
-    detail: !needsPlay
-      ? `今天已经完成 ${dailyCorrect}/10，未重复消耗答题次数`
+    skipped: rewardsAlreadyClaimed || !needsPlay,
+    detail: rewardsAlreadyClaimed
+      ? '本周冲关奖励已全部领取，未重复答题或领取'
+      : !needsPlay
+        ? `今天已经完成 ${dailyCorrect}/10，未重复消耗答题次数`
       : completed
         ? `收到并提交 ${answered}/${questionCount || answered} 题，今日最高 ${dailyCorrect}/10，已发送 ${claimAttempts} 个奖励领取请求`
         : `收到并提交 ${answered}/${questionCount || answered} 题，今日最高 ${dailyCorrect}/10`,
@@ -2776,16 +2856,16 @@ export const BLACK_MARKET_GOODS = Object.freeze([
   { id: 16, name: '商品 #16', basePrice: 0, amount: 1, priceVerified: false },
 ]);
 
-const BLACK_MARKET_CATALOG_VERSION = 6;
+const BLACK_MARKET_CATALOG_VERSION = 7;
 const BLACK_MARKET_EXPANDED_CATALOG_VERSION = 5;
 const BLACK_MARKET_PLACEHOLDER_NAME = /^商品\s*#\d+$/;
 
 const BLACK_MARKET_DEFAULT_RULES = Object.freeze({
-  1: { mustBuy: false, maxPrice: 0, discountFold: 0 },
-  2: { mustBuy: false, maxPrice: 0, discountFold: 0 },
-  3: { mustBuy: false, maxPrice: 0, discountFold: 0 },
+  1: { mustBuy: true, maxPrice: 0, discountFold: 0 },
+  2: { mustBuy: false, maxPrice: 0, discountFold: 7 },
+  3: { mustBuy: true, maxPrice: 0, discountFold: 0 },
   6: { mustBuy: false, maxPrice: 0, discountFold: 0 },
-  12: { mustBuy: true, maxPrice: 0, discountFold: 0 },
+  12: { mustBuy: false, maxPrice: 0, discountFold: 7 },
 });
 
 function defaultBlackMarketCatalog() {
@@ -3231,8 +3311,9 @@ export async function runBenefitClaims(agent, role, options = {}) {
 
   if (settings.hangUp) {
     try {
-      await runHangup(agent);
-      items.push({ key: 'hangUp', label: '挂机奖励', ok: true, message: '挂机奖励已领取' });
+      const result = await runHangupWithHelpers(agent, role);
+      if (result.role) role = result.role;
+      items.push({ key: 'hangUp', label: '挂机奖励', ok: true, message: result.message });
     } catch (error) {
       items.push({ key: 'hangUp', label: '挂机奖励', ok: false, message: error.message });
     }
@@ -3358,6 +3439,19 @@ export async function runDailyPlan(agent, role, options = {}) {
         current: progress.current,
         target: progress.target,
         message: '已完成，无需重复执行',
+      });
+      continue;
+    }
+
+    if (task.id === 4 && Number(progress.current) >= 1) {
+      items.push({
+        id: task.id,
+        label: task.label,
+        ok: true,
+        skipped: true,
+        current: progress.current,
+        target: progress.target,
+        message: '已使用首次免费招募，已跳过第二次招募',
       });
       continue;
     }

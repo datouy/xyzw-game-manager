@@ -6,7 +6,7 @@ import {
   releaseAccountLock,
   renewAccountLock,
 } from '../account-lock.mjs';
-import { binToToken, ensureWebSocket, verifyToken } from '../bin-session.mjs';
+import { binToToken, ensureWebSocket, ROLE_REQUEST, verifyToken } from '../bin-session.mjs';
 import { createCommandPacer } from '../xyzw-build/frontend/src/shared/pacing.js';
 
 const READ_COMMANDS = new Set([
@@ -58,6 +58,9 @@ export function createBackgroundSession({
   mode = 'normal',
   connectTimeoutMs = 20_000,
   commandTimeoutMs = 15_000,
+  agentFactory = (token) => new Agent(token, { onLog: () => {} }),
+  convertBin = binToToken,
+  verifyRoleToken = verifyToken,
 } = {}) {
   if (!account?.token) throw new Error('后台账号缺少 Token');
   const identity = accountIdentity(account);
@@ -114,15 +117,26 @@ export function createBackgroundSession({
 
   async function connectAgent() {
     ensureWebSocket();
-    agent = new Agent(normalizeToken(account.token), { onLog: () => {} });
+    agent = agentFactory(normalizeToken(account.token));
     await agent.connect(connectTimeoutMs);
+  }
+
+  async function verifyLiveConnection() {
+    const response = await agent.send('role_getroleinfo', ROLE_REQUEST, commandTimeoutMs);
+    const code = Number(response?.code || 0);
+    if (!response || response.error || code !== 0) {
+      const error = new Error(response?.error || `code=${code}`);
+      if (Number.isFinite(code) && code !== 0) error.code = code;
+      throw error;
+    }
+    return response.body || {};
   }
 
   async function refreshToken() {
     const bin = await readBin(account);
     if (!bin?.length) throw new Error('Token 已失效，但后台凭证仓库没有可续签的 bin');
-    const converted = await binToToken(bin);
-    const role = await verifyToken(converted.token, connectTimeoutMs);
+    const converted = await convertBin(bin);
+    const role = await verifyRoleToken(converted.token, connectTimeoutMs);
     const expected = String(account.roleId || '').trim();
     const actual = String(role.roleId || '').trim();
     if (expected && actual && expected !== actual) throw new Error('续签 bin 对应的角色与当前账号不一致');
@@ -162,6 +176,9 @@ export function createBackgroundSession({
       }, LOCK_RENEW_MS);
       try {
         await connectAgent();
+        // 过期 Token 通常允许建立 WebSocket，却在第一条业务命令时以 1006
+        // 断开。连接后立即读取角色，确保自动续签由真实协议回执触发。
+        await verifyLiveConnection();
       } catch (error) {
         if (!tokenFailure(error)) throw error;
         agent?.close();
@@ -169,6 +186,7 @@ export function createBackgroundSession({
         await refreshToken();
         onEvent('reconnect', { account, message: 'Token 失效后已续签并重新连接' });
         await connectAgent();
+        await verifyLiveConnection();
       }
       return this;
     },

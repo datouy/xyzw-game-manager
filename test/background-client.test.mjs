@@ -145,7 +145,7 @@ test('page client reports an offline worker and never falls back to browser time
   assert.equal(timerCalls, 1);
 });
 
-test('start pushes current settings before the first status refresh', async () => {
+test('start reads persisted worker settings without overwriting them', async () => {
   const calls = [];
   const client = createBackgroundSchedulerClient({
     loadSettings: () => settings,
@@ -154,7 +154,6 @@ test('start pushes current settings before the first status refresh', async () =
     requestJson: async (pathname, options = {}) => {
       calls.push({ pathname, options });
       if (pathname === '/api/background/status') return workerStatus();
-      if (pathname === '/api/background/settings') return { ok: true, settings: {} };
       throw new Error(`unexpected ${pathname}`);
     },
   });
@@ -163,9 +162,7 @@ test('start pushes current settings before the first status refresh', async () =
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
 
-  assert.equal(calls[0].pathname, '/api/background/settings');
-  assert.equal(calls[0].options.method, 'POST');
-  assert.equal(calls[1].pathname, '/api/background/status');
+  assert.deepEqual(calls.map((call) => call.pathname), ['/api/background/status']);
   client.stop();
 });
 
