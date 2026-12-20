@@ -72,6 +72,30 @@ import {
   loadRunHistory,
   recordRunHistory,
 } from '../../shared/run-history.js';
+import {
+  ACTIVE_TASK_PLAN_STORAGE_KEY,
+  ARENA_COUNT_STORAGE_KEY,
+  BLACK_MARKET_STORAGE_KEY,
+  DEFAULT_TASK_TYPES,
+  LEGION_PEARL_SETTINGS_KEY,
+  QUICK_ACTIVITY_GROUPS,
+  STANDARD_PLAN_ID,
+  STANDARD_PLAN_REVISION,
+  STANDARD_PLAN_REVISION_KEY,
+  TASK_BY_KEY,
+  TASK_GROUPS,
+  TASK_PLANS_STORAGE_KEY,
+  TASK_PRESET_BY_KEY,
+  TASK_PRESETS,
+  TASK_SELECTION_STORAGE_KEY,
+  TASK_TYPES,
+  WEEKLY_TASK_GROUP,
+  migrateTaskSelectionDefaults,
+} from '../../shared/task-catalog.js';
+import {
+  loadSharedAccountSelection,
+  saveSharedAccountSelection,
+} from '../../shared/account-selection.js';
 
 const route = useRoute();
 const router = useRouter();
@@ -80,53 +104,9 @@ const {
   add: addAccount,
   refresh: refreshAccounts,
 } = useAccounts();
-const TASK_GROUP_DEFS = [
-  { key: 'daily', title: '每日任务', description: '免费与有消耗项目合并管理；竞技场默认 3 场，其他消耗项目默认不勾选。' },
-  { key: 'weekly', title: '周活动日常', description: '咸鱼大冲关、零价格免费物品与俱乐部宝珠碎片。' },
-  { key: 'monthly', title: '月度补齐', description: '挑战补齐与月度补齐独立读取真实进度，两项默认都不勾选。' },
-  { key: 'normal-tower', title: '普通爬塔', description: '用完全部普通塔体力；失败但仍有次数会继续，连续成功最多执行 300 次。' },
-  { key: 'evo-tower', title: '怪异塔', description: '怪异塔独立爬塔，最多执行 100 次；免费钥匙、俱乐部任务钥匙、使用、合成和奖励领取集中在这里。' },
-  { key: 'shop', title: '黑市购买', description: '黑市按规则购买，会真实消耗货币。' },
-];
-const TASK_TYPES = [
-  { key: 'task-rewards', label: '任务与活跃奖励', description: '领取单项任务、日活跃与周活跃奖励。', group: 'daily', kind: 'benefit', actions: ['taskRewards'], cost: '免费', defaultSelected: true },
-  { key: 'daily-boss', label: '每日咸王考验', description: '读取真实 BOSS ID 后自动挑战 1 次，完成即结算奖励并回读伤害状态；需要你主动勾选。', group: 'daily', kind: 'challenge', actions: ['dailyBoss'], cost: '每次 1 次挑战', defaultSelected: false },
-  { key: 'sign-in', label: '福利活动签到', description: '领取福利活动的每日签到奖励。', group: 'daily', kind: 'benefit', actions: ['signIn'], cost: '免费', defaultSelected: true },
-  { key: 'daily-special', label: '每日特惠免费礼包', description: '领取每日特惠页面中的免费礼包。', group: 'daily', kind: 'benefit', actions: ['dailySpecial'], cost: '免费', defaultSelected: true },
-  { key: 'privilege-card', label: '尊享特权福利卡', description: '领取尊享特权福利卡的每日奖励。', group: 'daily', kind: 'benefit', actions: ['privilegeCard'], cost: '免费', defaultSelected: true },
-  { key: 'battle-pass', label: '动态通行证奖励', description: '从活动状态动态识别全部免费通行证，连续领取全部已解锁奖励，自动跳过占位与暂无可领项。', group: 'daily', kind: 'challenge', actions: ['battlePass'], cost: '免费', defaultSelected: true },
-  { key: 'free-fishing', label: '每日 3 次免费钓鱼', description: '使用当天 3 次普通免费捕获。', group: 'daily', kind: 'benefit', actions: ['freeFishing'], cost: '免费', defaultSelected: true },
-  { key: 'genie-daily', label: '灯神扫荡与领券', description: '领取当天最多 3 次免费扫荡券，并完成四阵营免费扫荡。', group: 'daily', kind: 'challenge', actions: ['genieTickets', 'genieSweep'], cost: '免费', defaultSelected: true },
-  { key: 'mail', label: '邮件附件', description: '领取全部可领取邮件附件。', group: 'daily', kind: 'benefit', actions: ['mail'], cost: '免费', defaultSelected: true },
-  { key: 'legion-sign-in', label: '俱乐部签到', description: '完成当前俱乐部每日签到。', group: 'daily', kind: 'benefit', actions: ['legionSignIn'], cost: '免费', defaultSelected: true },
-  { key: 'legion-boss', label: '俱乐部免费 BOSS 2 次', description: '按当天进度补齐 2 次免费挑战，不购买次数。', group: 'daily', kind: 'challenge', actions: ['legionBossFree'], cost: '免费', defaultSelected: true },
-  { key: 'share', label: '分享 1 次游戏', description: '发送游戏分享回调，不领取分享卡片。', group: 'daily', kind: 'daily', action: 2, cost: '免费' },
-  { key: 'gift-coins', label: '赠送好友 3 次金币', description: '批量赠送好友金币，会消耗自身金币。', group: 'daily', kind: 'daily', action: 3, cost: '消耗金币' },
-  { key: 'recruit', label: '进行 2 次招募', description: '补齐模式只使用 1 次免费招募；自定义可执行第 2 次。', group: 'daily', kind: 'daily', action: 4, cost: '首次免费' },
-  { key: 'gold-touch', label: '每日点金 3 次', description: '使用当天的免费点金次数。', group: 'daily', kind: 'daily', action: 6, cost: '免费次数' },
-  { key: 'open-box', label: '开启每日宝箱', description: '默认开启 10 个每日宝箱，会消耗宝箱。', group: 'daily', kind: 'daily', action: 7, cost: '消耗宝箱' },
-  { key: 'arena', label: '竞技场', description: '默认完成 3 场；可自由设置本日目标场次，只按缺口执行。', group: 'daily', kind: 'challenge', actions: ['arena'], cost: '消耗挑战次数', defaultSelected: true },
-  { key: 'trivia', label: '咸鱼大冲关', description: '自动完成答题并领取答题奖励。', group: 'weekly', kind: 'benefit', actions: ['studyChallenge'], cost: '免费', defaultSelected: true },
-  { key: 'weekly-free-goods', label: '周活动零价格物品', description: '只领取当前周活动中价格严格为 0 的商品。', group: 'weekly', kind: 'weekly', action: 'freeGoods', cost: '免费', defaultSelected: true },
-  { key: 'legion-pearl', label: '俱乐部宝珠碎片（只读）', description: '按名称和预算识别商品；当前接口不返回目录且购买协议未验证，不会购买。', group: 'weekly', kind: 'weekly', action: 'legionPearl', cost: '只读' },
-  { key: 'normal-tower', label: '普通咸将塔', description: '独立连续爬塔，失败但仍有体力时继续，连续成功最多 300 次。', group: 'normal-tower', kind: 'challenge', actions: ['normalTower'], cost: '消耗体力' },
-  { key: 'evo-tower', label: '怪异咸将塔', description: '独立连续爬塔，失败但仍有体力时继续，连续成功最多 100 次。', group: 'evo-tower', kind: 'challenge', actions: ['evoTower'], cost: '消耗体力' },
-  { key: 'evo-tower-keys', label: '钥匙、合成与奖励', description: '领取每 3 小时 1 把的免费钥匙和已完成俱乐部任务钥匙，使用后自动或手动合成并领取合成奖励；不购买付费钥匙。', group: 'evo-tower', kind: 'challenge', actions: ['evoTowerKeys'], cost: '仅免费钥匙' },
-  { key: 'blackmarket', label: '黑市价格购买表', description: '必买、折扣上限和价格上限可独立设置，任一满足就购买。', group: 'shop', kind: 'blackmarket', cost: '消耗金币/金砖' },
-  { key: 'monthly-arena', label: '挑战补齐（咸神争霸）', description: '逐场挑战并累计积分，直到本月 240 分；默认不勾选。', group: 'monthly', kind: 'monthly', action: 'arena', target: 240, unit: '积分', cost: '消耗挑战次数' },
-  { key: 'monthly-capture', label: '月度补齐（普通捕获）', description: '只调用普通捕获，逐批补齐到 320 次；默认不勾选。', group: 'monthly', kind: 'monthly', action: 'normalCapture', target: 320, unit: '次', cost: '消耗普通捕获次数' },
-];
 const BACKGROUND_AUTOMATIC_TASKS = new Set(['battle-pass', 'weekly-free-goods']);
-const READ_ONLY_TASKS = new Set(['legion-pearl']);
+const READ_ONLY_TASKS = new Set();
 const allowedTasks = TASK_TYPES.map((item) => item.key);
-const DEFAULT_TASK_TYPES = TASK_TYPES.filter((item) => item.defaultSelected).map((item) => item.key);
-const TASK_PRESETS = Object.freeze([
-  { key: 'standard', label: '标准日常', description: '奖励、签到、周常与竞技场', tasks: [...DEFAULT_TASK_TYPES], tone: 'ok' },
-  { key: 'weekly', label: '周活动', description: '答题、零价物品与宝珠检查', tasks: ['trivia', 'weekly-free-goods', 'legion-pearl'], tone: 'ok' },
-  { key: 'tower', label: '爬塔专项', description: '普通塔、怪异塔与免费钥匙', tasks: ['normal-tower', 'evo-tower', 'evo-tower-keys'], tone: 'warn' },
-  { key: 'monthly', label: '月度补齐', description: '咸神争霸与普通捕获', tasks: ['monthly-arena', 'monthly-capture'], tone: 'warn' },
-]);
-const TASK_PRESET_BY_KEY = new Map(TASK_PRESETS.map((preset) => [preset.key, preset]));
 const TASK_FILTERS = Object.freeze([
   { key: 'all', label: '全部' },
   { key: 'free', label: '免费福利' },
@@ -134,17 +114,7 @@ const TASK_FILTERS = Object.freeze([
   { key: 'auto', label: '可后台' },
   { key: 'long', label: '长任务' },
 ]);
-const TASK_BY_KEY = new Map(TASK_TYPES.map((item) => [item.key, item]));
 const DAILY_TASK_BY_ID = new Map(DAILY_TASKS.map((item) => [item.id, item]));
-const TASK_GROUPS = TASK_GROUP_DEFS.map((group) => ({
-  ...group,
-  items: TASK_TYPES.filter((item) => item.group === group.key),
-}));
-const QUICK_ACTIVITY_GROUPS = Object.freeze([
-  { key: 'daily', label: '日常活动', icon: '日', hint: '奖励、签到、免费福利与日常挑战' },
-  { key: 'weekly', label: '周常活动', icon: '周', hint: '咸鱼大冲关、零价物品与俱乐部项目' },
-  { key: 'monthly', label: '月度活动', icon: '月', hint: '咸神争霸与普通捕获' },
-]);
 const EMPTY_TASK_COMPLETION = Object.freeze({
   checked: 0,
   completed: 0,
@@ -154,15 +124,6 @@ const EMPTY_TASK_COMPLETION = Object.freeze({
   partial: false,
   label: '',
 });
-const WEEKLY_TASK_GROUP = TASK_GROUPS.find((group) => group.key === 'weekly');
-const TASK_PLANS_STORAGE_KEY = 'xyzwTaskPlansV1';
-const ACTIVE_TASK_PLAN_STORAGE_KEY = 'xyzwTaskPlanActiveV1';
-const TASK_SELECTION_STORAGE_KEY = 'xyzwTaskSelectionV1';
-const SELECTED_ACCOUNTS_STORAGE_KEY = 'xyzwTaskSelectedAccountsV1';
-const ARENA_COUNT_STORAGE_KEY = 'xyzwArenaCountV1';
-const STANDARD_PLAN_REVISION_KEY = 'xyzwTaskStandardRevision';
-const STANDARD_PLAN_REVISION = 'daily-weekly-tower-monthly-v4';
-const STANDARD_PLAN_ID = '';
 const MAX_CONNECTION_SESSIONS = 24;
 const requestedTask = String(route.query.task || '').replaceAll('_', '-');
 const requestedTasks = requestedTask === 'towers' ? ['normal-tower', 'evo-tower', 'evo-tower-keys'] : [requestedTask];
@@ -201,7 +162,8 @@ const mobileTaskTab = ref(
         ? 'club'
         : 'daily',
 );
-const selectedAccountKeys = loadSelectedAccountKeys();
+const selectedAccountKeys = loadSharedAccountSelection();
+const accountSelectionTouched = ref(selectedAccountKeys !== null);
 const selected = ref(
   selectedAccountKeys == null
     ? accounts.value.map((account) => accountKey(account))
@@ -223,8 +185,8 @@ const dailyLoading = ref(false);
 const dailyMakeupSelections = reactive({});
 const dailyMakeupRunning = ref(false);
 let dailyStatusTimer = null;
-const BLACK_MARKET_STORAGE_KEY = 'xyzwBlackMarketConfigV3';
 const blackMarketConfig = reactive(loadBlackMarketConfig());
+const legionPearlBuy = ref(localStorage.getItem(LEGION_PEARL_SETTINGS_KEY) === '1');
 const blackMarketSnapshots = reactive({});
 const blackMarketLoading = ref(false);
 const monthlySnapshots = reactive({});
@@ -798,7 +760,9 @@ const blackMarketPriceCount = computed(() => Object.values(blackMarketConfig.rul
 function loadBlackMarketConfig() {
   try {
     const stored = JSON.parse(localStorage.getItem(BLACK_MARKET_STORAGE_KEY) || 'null');
-    return normalizeBlackMarketConfig(stored || createDefaultBlackMarketConfig());
+    const normalized = normalizeBlackMarketConfig(stored || createDefaultBlackMarketConfig());
+    localStorage.setItem(BLACK_MARKET_STORAGE_KEY, JSON.stringify(normalized));
+    return normalized;
   } catch {
     return createDefaultBlackMarketConfig();
   }
@@ -807,6 +771,13 @@ function loadBlackMarketConfig() {
 watch(blackMarketConfig, (value) => {
   localStorage.setItem(BLACK_MARKET_STORAGE_KEY, JSON.stringify(value));
 }, { deep: true });
+
+watch(legionPearlBuy, (value) => {
+  localStorage.setItem(LEGION_PEARL_SETTINGS_KEY, value ? '1' : '0');
+  if (value && !selectedTaskTypes.value.includes('legion-pearl')) {
+    setTaskSelected('legion-pearl', true);
+  }
+});
 
 function cloneJson(value) {
   return JSON.parse(JSON.stringify(value));
@@ -828,16 +799,10 @@ function loadTaskSelection() {
     const stored = JSON.parse(localStorage.getItem(TASK_SELECTION_STORAGE_KEY) || 'null');
     if (!Array.isArray(stored)) return null;
     const validTasks = new Set(allowedTasks);
-    return [...new Set(stored.filter((key) => validTasks.has(key)))];
-  } catch {
-    return null;
-  }
-}
-
-function loadSelectedAccountKeys() {
-  try {
-    const stored = JSON.parse(localStorage.getItem(SELECTED_ACCOUNTS_STORAGE_KEY) || 'null');
-    return Array.isArray(stored) ? stored.map(String) : null;
+    const list = [...new Set(stored.filter((key) => validTasks.has(key)))];
+    const migrated = migrateTaskSelectionDefaults(list);
+    if (migrated.changed) localStorage.setItem(TASK_SELECTION_STORAGE_KEY, JSON.stringify(migrated.selection));
+    return migrated.selection;
   } catch {
     return null;
   }
@@ -883,8 +848,11 @@ function applyTaskPlan(plan) {
   dailyMode.value = source.dailyMode === 'custom' ? 'custom' : 'fill';
   arenaCount.value = normalizeArenaCount(source.arenaCount, 3);
   for (const task of DAILY_TASKS) {
-    const count = Number(source.dailyCounts?.[task.id] ?? task.defaultQuantity ?? 1);
-    dailyCounts[task.id] = Number.isFinite(count) ? Math.max(1, count) : task.defaultQuantity || 1;
+    const count = Math.floor(Number(source.dailyCounts?.[task.id] ?? task.defaultQuantity ?? 1));
+    const maximum = Math.max(1, Number(task.maxQuantity || 99));
+    dailyCounts[task.id] = Number.isFinite(count)
+      ? Math.min(maximum, Math.max(1, count))
+      : task.defaultQuantity || 1;
   }
   Object.assign(blackMarketConfig, normalizeBlackMarketConfig(source.blackMarketConfig || createDefaultBlackMarketConfig()));
   planFeedback.value = `已应用方案：${source.name || '标准任务清单'}`;
@@ -975,16 +943,36 @@ watch(arenaCount, (value) => {
 
 const initialSavedPlan = savedTaskPlans.value.find((plan) => plan.id === activePlanId.value);
 if (!hasTaskQuery && storedTaskSelection == null && initialSavedPlan) applyTaskPlan(initialSavedPlan);
+if (!hasTaskQuery) {
+  const migrated = migrateTaskSelectionDefaults(selectedTaskTypes.value);
+  if (migrated.changed) selectedTaskTypes.value = migrated.selection;
+}
 
 watch(selectedTaskTypes, (value) => {
   const validTasks = new Set(allowedTasks);
   localStorage.setItem(TASK_SELECTION_STORAGE_KEY, JSON.stringify(value.filter((key) => validTasks.has(key))));
 }, { deep: true });
 
-watch(selected, (value) => {
-  localStorage.setItem(SELECTED_ACCOUNTS_STORAGE_KEY, JSON.stringify([...new Set(value)]));
+watch(selected, () => {
   scheduleDailyProgressRefresh();
 }, { deep: true });
+
+watch(accounts, (list) => {
+  if (!list.length) return;
+  const available = new Set(list.map((account) => accountKey(account)));
+  if (!accountSelectionTouched.value) {
+    const next = [...available];
+    if (next.length !== selected.value.length || next.some((key) => !selected.value.includes(key))) {
+      selected.value = next;
+    }
+    return;
+  }
+  const next = selected.value.filter((key) => available.has(key));
+  if (next.length !== selected.value.length) {
+    selected.value = next;
+    saveSharedAccountSelection(next);
+  }
+}, { immediate: true });
 
 function accountKey(account) {
   return account.id || account.name;
@@ -1157,19 +1145,27 @@ function isSelected(account) {
   return selected.value.includes(accountKey(account));
 }
 
+function persistAccountSelection() {
+  accountSelectionTouched.value = true;
+  saveSharedAccountSelection(selected.value);
+}
+
 function toggle(account) {
   const key = accountKey(account);
   selected.value = isSelected(account)
     ? selected.value.filter((item) => item !== key)
     : [...selected.value, key];
+  persistAccountSelection();
 }
 
 function selectAll() {
   selected.value = accounts.value.map((account) => accountKey(account));
+  persistAccountSelection();
 }
 
 function clearSelection() {
   selected.value = [];
+  persistAccountSelection();
 }
 
 function persistAutomationSettings() {
@@ -1361,12 +1357,14 @@ function taskCostClass(definition) {
 
 function taskExecutionLabel(definition) {
   if (READ_ONLY_TASKS.has(definition.key)) return '仅手动 · 只读';
+  if (definition.key === 'legion-pearl') return '可选购买 · 默认不买';
   if (BACKGROUND_AUTOMATIC_TASKS.has(definition.key)) return '后台可自动';
   return '仅手动';
 }
 
 function taskExecutionClass(definition) {
   if (READ_ONLY_TASKS.has(definition.key)) return 'warn';
+  if (definition.key === 'legion-pearl') return 'warn';
   return BACKGROUND_AUTOMATIC_TASKS.has(definition.key) ? 'ok' : '';
 }
 
@@ -1582,16 +1580,17 @@ function weeklySnapshot(account) {
 
 function weeklyTaskStatus(definition) {
   const values = selectedAccounts.value.map(weeklySnapshot).filter(Boolean);
+  if (definition.action === 'legionPearl') {
+    if (!legionPearlBuy.value) return '默认不买（未开启购买）';
+    if (!values.length) return weeklyLoading.value ? '正在读取…' : '执行时读取';
+    const bought = values.filter((snapshot) => snapshot.legionPearl?.bought).length;
+    return `已开启购买 · ${bought}/${values.length} 个角色本周已购买`;
+  }
   if (!values.length) return weeklyLoading.value ? '正在读取…' : '执行时读取';
   if (definition.action === 'freeGoods') {
     const pending = values.reduce((total, snapshot) => total + (snapshot.freeGoods || []).filter((goods) => !goods.handled).length, 0);
     const total = values.reduce((sum, snapshot) => sum + (snapshot.freeGoods || []).length, 0);
     return total ? `${total - pending}/${total} 已领取` : '当前没有零价格物品';
-  }
-  if (definition.action === 'legionPearl') {
-    if (values.every((snapshot) => snapshot.legionPearl?.readOnly)) return '只读：商品目录与购买协议未验证';
-    const bought = values.filter((snapshot) => snapshot.legionPearl?.bought).length;
-    return `${bought}/${values.length} 个角色本周已购买`;
   }
   if (definition.actions?.includes('studyChallenge')) {
     const progress = values.map((snapshot) => Number(snapshot.trivia?.dailyMaxCorrectNum || 0));
@@ -1647,7 +1646,7 @@ async function executeWeeklyAction(account, agent, task) {
     return { status: report.ok ? '成功' : '部分完成', detail: report.message };
   }
   if (task.action === 'legionPearl') {
-    const report = await runWeeklyLegionPearl(agent);
+    const report = await runWeeklyLegionPearl(agent, { enabled: legionPearlBuy.value });
     weeklySnapshots[accountKey(account)] = {
       ...(weeklySnapshots[accountKey(account)] || {}),
       legionPearl: report.snapshot,
@@ -2381,7 +2380,7 @@ async function consumeRequestedGroupRun() {
         <div class="task-quick-launch-account">
           <span>本次执行账号</span>
           <strong>{{ selected.length }} / {{ accounts.length }} 个角色</strong>
-          <small>可在下方“当前阵容”修改</small>
+          <small>与首页“执行角色”共享同一份勾选，也可在下方“当前阵容”修改</small>
         </div>
       </div>
       <div class="task-quick-launch-grid">
@@ -2551,7 +2550,7 @@ async function consumeRequestedGroupRun() {
             </summary>
             <div class="mobile-task-body">
               <div class="mobile-check-list">
-                <label
+                <div
                   v-for="definition in group.items"
                   :key="definition.key"
                   class="mobile-check-row"
@@ -2561,18 +2560,27 @@ async function consumeRequestedGroupRun() {
                     'partially-completed': taskCompletionState(definition).partial,
                   }"
                 >
-                  <input :checked="isTaskSelected(definition.key)" type="checkbox" :disabled="running" @change="setTaskSelected(definition.key, $event.target.checked)" />
-                  <span>
-                    <strong>{{ definition.label }} <span class="pill" :class="taskExecutionClass(definition)">{{ taskExecutionLabel(definition) }}</span></strong>
-                    <small>{{ definition.description }}</small>
-                    <em
-                      v-if="taskCompletionState(definition).label"
-                      class="task-completion-note"
-                      :class="{ partial: !taskCompletionState(definition).allComplete }"
-                    >{{ taskCompletionState(definition).label }}</em>
-                  </span>
-                  <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
-                </label>
+                  <label class="mobile-check-content">
+                    <input :checked="isTaskSelected(definition.key)" type="checkbox" :disabled="running" @change="setTaskSelected(definition.key, $event.target.checked)" />
+                    <span>
+                      <strong>{{ definition.label }} <span class="pill" :class="taskExecutionClass(definition)">{{ taskExecutionLabel(definition) }}</span></strong>
+                      <small>{{ definition.description }}</small>
+                      <em
+                        v-if="taskCompletionState(definition).label"
+                        class="task-completion-note"
+                        :class="{ partial: !taskCompletionState(definition).allComplete }"
+                      >{{ taskCompletionState(definition).label }}</em>
+                    </span>
+                    <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
+                  </label>
+                  <div v-if="definition.key === 'recruit'" class="mobile-task-inline-form recruit-mobile-control">
+                    <label :for="`mobile-card-recruit-${definition.key}`">招募次数</label>
+                    <select :id="`mobile-card-recruit-${definition.key}`" v-model.number="dailyCounts[4]" class="select recruit-count-select" :disabled="running">
+                      <option :value="1">1 次（首次免费）</option>
+                      <option :value="2">2 次（第 2 次消耗招募令）</option>
+                    </select>
+                  </div>
+                </div>
               </div>
               <label v-if="group.key === 'daily' && isTaskSelected('arena')" class="mobile-task-inline-form arena-goal-mobile">
                 <span>竞技场今日目标</span>
@@ -2592,7 +2600,7 @@ async function consumeRequestedGroupRun() {
               <span class="mobile-task-icon">周</span>
               <span class="mobile-task-summary">
                 <strong>周活动进度</strong>
-                <small>{{ selectedWeeklyTasks.length }} 项已选 · 只读取零价格物品和宝珠碎片状态</small>
+                <small>{{ selectedWeeklyTasks.length }} 项已选 · 零价物品只读；四圣宝珠默认不买</small>
               </span>
               <span class="mobile-task-badge">{{ weeklyLoading ? '读取中' : '查看' }}</span>
               <span class="mobile-task-chevron">›</span>
@@ -2604,12 +2612,18 @@ async function consumeRequestedGroupRun() {
                 </button>
                 <button class="btn small danger" type="button" :disabled="running" @click="setTaskGroupSelection(WEEKLY_TASK_GROUP, false)">取消本组执行</button>
               </div>
-              <div class="daily-safety-note">免费物品只认 price=0；俱乐部付费商品必须同时具备目录、明确预算和已验证购买协议。</div>
+              <div class="daily-safety-note">免费物品只认 price=0；四圣宝珠碎片默认不买，只有手动开启后才会用盐锭购买 1 次。</div>
+              <div class="market-refresh-config">
+                <label>
+                  <input v-model="legionPearlBuy" type="checkbox" :disabled="running" />
+                  <span>购买俱乐部商店「四圣宝珠碎片」{{ legionPearlBuy ? '（已开启）' : '（默认不买）' }}</span>
+                </label>
+              </div>
               <div class="monthly-activity-list">
                 <div v-for="item in selectedWeeklyTasks" :key="`weekly-mobile-${item.key}`" class="daily-task-row monthly-activity-row selected">
                   <div class="daily-task-main">
                     <span class="daily-task-copy">
-                      <span class="daily-task-title">{{ item.label }}<span class="pill ok">{{ item.cost }}</span></span>
+                      <span class="daily-task-title">{{ item.label }}<span class="pill" :class="item.cost === '免费' ? 'ok' : 'warn'">{{ item.cost }}</span></span>
                       <span class="daily-task-desc">{{ item.description }}</span>
                     </span>
                   </div>
@@ -2750,8 +2764,15 @@ async function consumeRequestedGroupRun() {
                       <span>场</span>
                     </div>
                   </div>
+                  <div v-else-if="item.action === 4" class="daily-task-action daily-quantity recruit-count-setting">
+                    <span>招募次数</span>
+                    <select v-model.number="dailyCounts[4]" class="select recruit-count-select" :disabled="running">
+                      <option :value="1">1 次（首次免费）</option>
+                      <option :value="2">2 次（第 2 次消耗招募令）</option>
+                    </select>
+                  </div>
                   <div v-else-if="dailyMode === 'fill'" class="daily-task-action">
-                    {{ item.action === 7 ? '默认开箱 10 个' : item.action === 4 ? '仅执行 1 次免费招募' : '自动补齐缺口' }}
+                    {{ item.action === 7 ? '默认开箱 10 个' : '自动补齐缺口' }}
                   </div>
                   <div v-else class="daily-task-action daily-quantity">
                     <span>{{ item.daily.quantityLabel }}</span>
@@ -2786,14 +2807,16 @@ async function consumeRequestedGroupRun() {
             </summary>
             <div class="mobile-task-body">
               <div class="mobile-check-list">
-                <label v-for="definition in MOBILE_CLUB_TASKS" :key="definition.key" class="mobile-check-row" :class="{ selected: isTaskSelected(definition.key) }">
-                  <input :checked="isTaskSelected(definition.key)" type="checkbox" :disabled="running" @change="setTaskSelected(definition.key, $event.target.checked)" />
-                  <span>
-                    <strong>{{ definition.label }} <span class="pill" :class="taskExecutionClass(definition)">{{ taskExecutionLabel(definition) }}</span></strong>
-                    <small>{{ definition.description }}</small>
-                  </span>
-                  <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
-                </label>
+                <div v-for="definition in MOBILE_CLUB_TASKS" :key="definition.key" class="mobile-check-row" :class="{ selected: isTaskSelected(definition.key) }">
+                  <label class="mobile-check-content">
+                    <input :checked="isTaskSelected(definition.key)" type="checkbox" :disabled="running" @change="setTaskSelected(definition.key, $event.target.checked)" />
+                    <span>
+                      <strong>{{ definition.label }} <span class="pill" :class="taskExecutionClass(definition)">{{ taskExecutionLabel(definition) }}</span></strong>
+                      <small>{{ definition.description }}</small>
+                    </span>
+                    <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
+                  </label>
+                </div>
               </div>
             </div>
           </details>
@@ -2812,7 +2835,7 @@ async function consumeRequestedGroupRun() {
             </summary>
             <div class="mobile-task-body">
               <div class="mobile-check-list">
-                <label
+                <div
                   v-for="definition in group.items"
                   :key="definition.key"
                   class="mobile-check-row"
@@ -2822,18 +2845,20 @@ async function consumeRequestedGroupRun() {
                     'partially-completed': taskCompletionState(definition).partial,
                   }"
                 >
-                  <input :checked="isTaskSelected(definition.key)" type="checkbox" :disabled="running" @change="setTaskSelected(definition.key, $event.target.checked)" />
-                  <span>
-                    <strong>{{ definition.label }} <span class="pill" :class="taskExecutionClass(definition)">{{ taskExecutionLabel(definition) }}</span></strong>
-                    <small>{{ definition.description }}</small>
-                    <em
-                      v-if="taskCompletionState(definition).label"
-                      class="task-completion-note"
-                      :class="{ partial: !taskCompletionState(definition).allComplete }"
-                    >{{ taskCompletionState(definition).label }}</em>
-                  </span>
-                  <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
-                </label>
+                  <label class="mobile-check-content">
+                    <input :checked="isTaskSelected(definition.key)" type="checkbox" :disabled="running" @change="setTaskSelected(definition.key, $event.target.checked)" />
+                    <span>
+                      <strong>{{ definition.label }} <span class="pill" :class="taskExecutionClass(definition)">{{ taskExecutionLabel(definition) }}</span></strong>
+                      <small>{{ definition.description }}</small>
+                      <em
+                        v-if="taskCompletionState(definition).label"
+                        class="task-completion-note"
+                        :class="{ partial: !taskCompletionState(definition).allComplete }"
+                      >{{ taskCompletionState(definition).label }}</em>
+                    </span>
+                    <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
+                  </label>
+                </div>
               </div>
               <div class="button-row mobile-task-actions">
                 <button class="btn small" type="button" :disabled="running" @click="selectDefaultTasks">恢复默认</button>
@@ -3310,7 +3335,7 @@ async function consumeRequestedGroupRun() {
                 </div>
               </div>
               <div class="task-type-list">
-                <label
+                <div
                   v-for="definition in group.items"
                   :key="definition.key"
                   class="task-type-option"
@@ -3320,21 +3345,30 @@ async function consumeRequestedGroupRun() {
                     'partially-completed': taskCompletionState(definition).partial,
                   }"
                 >
-                  <input :checked="isTaskSelected(definition.key)" type="checkbox" :disabled="running" @change="setTaskSelected(definition.key, $event.target.checked)" />
-                  <span>
-                    <strong>
-                      {{ definition.label }}
-                      <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
-                      <span class="pill" :class="taskExecutionClass(definition)">{{ taskExecutionLabel(definition) }}</span>
-                    </strong>
-                    <small>{{ definition.description }}</small>
-                    <em
-                      v-if="taskCompletionState(definition).label"
-                      class="task-completion-note"
-                      :class="{ partial: !taskCompletionState(definition).allComplete }"
-                    >{{ taskCompletionState(definition).label }}</em>
-                  </span>
-                </label>
+                  <label class="task-type-main">
+                    <input :checked="isTaskSelected(definition.key)" type="checkbox" :disabled="running" @change="setTaskSelected(definition.key, $event.target.checked)" />
+                    <span>
+                      <strong>
+                        {{ definition.label }}
+                        <span class="pill" :class="taskCostClass(definition)">{{ definition.cost }}</span>
+                        <span class="pill" :class="taskExecutionClass(definition)">{{ taskExecutionLabel(definition) }}</span>
+                      </strong>
+                      <small>{{ definition.description }}</small>
+                      <em
+                        v-if="taskCompletionState(definition).label"
+                        class="task-completion-note"
+                        :class="{ partial: !taskCompletionState(definition).allComplete }"
+                      >{{ taskCompletionState(definition).label }}</em>
+                    </span>
+                  </label>
+                  <div v-if="definition.key === 'recruit'" class="task-inline-control">
+                    <label :for="`task-card-recruit-${definition.key}`">招募次数</label>
+                    <select :id="`task-card-recruit-${definition.key}`" v-model.number="dailyCounts[4]" class="select recruit-count-select" :disabled="running">
+                      <option :value="1">1 次（首次免费）</option>
+                      <option :value="2">2 次（第 2 次消耗招募令）</option>
+                    </select>
+                  </div>
+                </div>
               </div>
             </section>
             <div v-if="!filteredTaskGroups.length" class="empty task-filter-empty">没有匹配的任务，换个关键词或筛选条件试试。</div>
@@ -3663,8 +3697,15 @@ async function consumeRequestedGroupRun() {
               <span>场</span>
             </div>
           </div>
+          <div v-else-if="item.action === 4" class="daily-task-action daily-quantity recruit-count-setting">
+            <label :for="`recruit-count-${item.key}`">招募次数</label>
+            <select :id="`recruit-count-${item.key}`" v-model.number="dailyCounts[4]" class="select recruit-count-select" :disabled="running">
+              <option :value="1">1 次（首次免费）</option>
+              <option :value="2">2 次（第 2 次消耗招募令）</option>
+            </select>
+          </div>
           <div v-else-if="dailyMode === 'fill'" class="daily-task-action">
-            {{ item.action === 7 ? '默认开箱 10 个' : item.action === 4 ? '仅执行 1 次免费招募' : '自动补齐缺口' }}
+            {{ item.action === 7 ? '默认开箱 10 个' : '自动补齐缺口' }}
           </div>
           <div v-else class="daily-task-action daily-quantity">
             <label :for="`daily-count-${item.key}`">{{ item.daily.quantityLabel }}</label>
@@ -3690,7 +3731,7 @@ async function consumeRequestedGroupRun() {
       <div class="section-head daily-picker-head">
         <div>
           <h2 class="section-title">周活动日常</h2>
-          <div class="muted">只读取当前开放活动；可在本卡直接取消，零价格周活动取消时会同步关闭后台调度。</div>
+          <div class="muted">读取当前开放活动；四圣宝珠碎片默认不买，可在本卡手动开启。零价格周活动取消时会同步关闭后台调度。</div>
         </div>
         <div class="button-row">
           <button class="btn small" :disabled="weeklyLoading || running || !selected.length" @click="loadWeeklyProgress">
@@ -3699,7 +3740,14 @@ async function consumeRequestedGroupRun() {
           <button class="btn small danger" :disabled="running" @click="setTaskGroupSelection(WEEKLY_TASK_GROUP, false)">取消本组执行</button>
         </div>
       </div>
-      <div class="daily-safety-note">免费宝箱、免费金砖、免费招募等物品只领取 price=0 的条目；不会领取任何付费商品。</div>
+      <div class="daily-safety-note">免费宝箱、免费金砖、免费招募等物品只领取 price=0 的条目；四圣宝珠碎片默认不买，只有手动开启后才会用盐锭购买 1 次。</div>
+      <div class="market-refresh-config">
+        <label>
+          <input v-model="legionPearlBuy" type="checkbox" :disabled="running" />
+          <span>购买俱乐部商店「四圣宝珠碎片」（每周限购 1 次，{{ legionPearlBuy ? '当前已开启' : '默认不买' }}）</span>
+        </label>
+        <span class="muted">不勾选时不会发送任何四圣宝珠购买命令</span>
+      </div>
       <div class="monthly-activity-list">
         <div v-for="item in selectedWeeklyTasks" :key="`weekly-card-${item.key}`" class="daily-task-row monthly-activity-row selected">
           <div class="daily-task-main">
@@ -3716,7 +3764,7 @@ async function consumeRequestedGroupRun() {
             <strong>{{ weeklyTaskStatus(item) }}</strong>
           </div>
           <div class="daily-task-action weekly-task-cancel">
-            <span>{{ item.action === 'legionPearl' ? '只读检查' : item.action === 'freeGoods' ? '仅 price=0' : '今日答题与奖励' }}</span>
+            <span>{{ item.action === 'legionPearl' ? (legionPearlBuy ? '已开启购买' : '默认不买') : item.action === 'freeGoods' ? '仅 price=0' : '今日答题与奖励' }}</span>
             <button class="btn small danger" type="button" :disabled="running" @click="setTaskSelected(item.key, false)">取消执行</button>
           </div>
         </div>

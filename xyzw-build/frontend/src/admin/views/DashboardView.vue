@@ -10,7 +10,6 @@ import { requestJson, nowTime } from '../../lib/api.js';
 import { renameAccount, roleIdFromAccount, saveCapturedAccount, uidFromAccount, updateAccountIdentity } from '../../lib/tokens.js';
 import { RUN_HISTORY_EVENT, loadRunHistory, recordRunHistory } from '../../shared/run-history.js';
 import {
-  CATCHUP_ACCOUNT_SELECTION_KEY,
   CATCHUP_PRESETS,
   CATCHUP_SALT_MODES,
   catchupRecipeConfig,
@@ -20,8 +19,23 @@ import {
   normalizeCatchupRecipe,
   saveCatchupRecipes,
 } from '../../shared/catchup-recipes.js';
+import {
+  QUICK_ACTIVITY_GROUPS,
+  TASK_TYPES,
+  loadSavedTaskSelection,
+} from '../../shared/task-catalog.js';
+import {
+  loadSharedAccountSelection,
+  saveSharedAccountSelection,
+} from '../../shared/account-selection.js';
 import { normalizeToken } from '../../../../xyzw-proto.js';
 import { runCatchupBatch } from '../lib/catchup.js';
+import {
+  groupAccountsByWechat as groupHomeAccountsByWechat,
+  loadHomeTaskConfig,
+  runHomeTaskBatch,
+  selectedHomeGroupTasks,
+} from '../lib/home-tasks.js';
 import {
   formatDuration,
   getEvotowerState,
@@ -71,17 +85,24 @@ const renameBusy = ref('');
 const runHistory = ref(loadRunHistory({ limit: 12 }));
 const capture = ref({ running: false, certTrusted: false, pendingIdentity: 0, accounts: [], startedAt: '' });
 const accountPanelOpen = ref(false);
+const roleOverviewOpen = ref(false);
+const executionRolesOpen = ref(false);
+const activityConsoleOpen = ref(false);
 const mobileLogsOpen = ref(false);
 const catchupRecipe = ref(normalizeCatchupRecipe({ ...CATCHUP_PRESETS[0].recipe, name: CATCHUP_PRESETS[0].label }));
 const savedCatchupRecipes = ref(loadCatchupRecipes());
-const catchupSelectedKeys = ref(loadCatchupAccountSelection() || []);
-const catchupSelectionTouched = ref(loadCatchupAccountSelection() !== null);
+const storedExecutionAccounts = loadSharedAccountSelection();
+const executionSelectedKeys = ref(storedExecutionAccounts || []);
+const executionSelectionTouched = ref(storedExecutionAccounts !== null);
+const savedTaskSelection = ref(loadSavedTaskSelection());
 const catchupSaveOpen = ref(false);
 const catchupRecipeName = ref('');
-const catchupRunning = ref(false);
-const catchupRun = ref(null);
-const catchupLogs = ref([]);
-let catchupLogId = 0;
+const activeActivity = ref('catchup');
+const runningActivity = ref('');
+const activityRuns = ref({ daily: null, weekly: null, monthly: null, catchup: null });
+const activityLogs = ref([]);
+let activityAbort = null;
+const activityProgressLogAt = new Map();
 const importHref = pageHref('/bin-login.html');
 const avatarSrc = assetHref('/icons/xiaoyugan.png');
 let captureTimer = null;
@@ -105,13 +126,13 @@ const filteredAccounts = computed(() => {
 const autoRenewCount = computed(() => accounts.value.filter(isAutoRenewReady).length);
 const catchupSteps = computed(() => catchupStepDefinitions(catchupRecipe.value));
 const catchupSaltModeOptions = computed(() => Object.entries(CATCHUP_SALT_MODES).map(([value, label]) => ({ value, label })));
-const catchupSelectedAccounts = computed(() => {
-  const selectedKeys = new Set(catchupSelectedKeys.value);
+const executionSelectedAccounts = computed(() => {
+  const selectedKeys = new Set(executionSelectedKeys.value);
   return accounts.value.filter((account) => selectedKeys.has(accountKey(account)));
 });
-const catchupAllSelected = computed(() => (
+const executionAllSelected = computed(() => (
   accounts.value.length > 0
-  && accounts.value.every((account) => catchupSelectedKeys.value.includes(accountKey(account)))
+  && accounts.value.every((account) => executionSelectedKeys.value.includes(accountKey(account)))
 ));
 const catchupPreset = computed(() => matchCatchupPreset(catchupRecipe.value));
 const catchupActiveSavedRecipe = computed(() => {
@@ -125,25 +146,80 @@ const catchupRecipeLabel = computed(() => (
   || catchupActiveSavedRecipe.value?.name
   || '自定义收菜'
 ));
+const taskGroupCards = computed(() => QUICK_ACTIVITY_GROUPS.map((group) => {
+  const tasks = TASK_TYPES.filter((item) => item.group === group.key);
+  const selectedKeys = new Set(savedTaskSelection.value);
+  const selectedTasks = tasks.filter((item) => selectedKeys.has(item.key));
+  return { ...group, tasks, selectedTasks };
+}));
+const activeTaskGroup = computed(() => (
+  taskGroupCards.value.find((group) => group.key === activeActivity.value) || null
+));
+const activeActivityMeta = computed(() => {
+  if (activeActivity.value === 'catchup') {
+    return {
+      kicker: '首页执行台',
+      title: '一键收菜',
+      description: '挂机加钟与领奖、盐罐、功法合在一个流程里。执行上方勾选的角色，每个角色、每个步骤和失败原因都会写进日志。',
+    };
+  }
+  const group = activeTaskGroup.value;
+  if (!group) {
+    return { kicker: '首页执行台', title: '活动执行', description: '' };
+  }
+  return {
+    kicker: '首页执行台',
+    title: group.label,
+    description: `执行任务页“${group.label}”分组里已勾选的项目，目标为上方勾选的 ${executionSelectedAccounts.value.length} 个角色；需要增删任务时到任务页调整即可。`,
+  };
+});
+const activeActivityStepLabels = computed(() => (
+  activeActivity.value === 'catchup'
+    ? catchupSteps.value.map((step) => step.label)
+    : (activeTaskGroup.value?.selectedTasks || []).map((task) => task.label)
+));
+const activeActivityCount = computed(() => (
+  activeActivity.value === 'catchup'
+    ? catchupSteps.value.length
+    : (activeTaskGroup.value?.selectedTasks.length || 0)
+));
+const activeActivityRun = computed(() => activityRuns.value[activeActivity.value] || null);
 const catchupFailedSteps = computed(() => {
   const failed = [];
-  for (const row of catchupRun.value?.rows || []) {
+  for (const row of activityRuns.value.catchup?.rows || []) {
     for (const step of row.steps || []) {
       if (step.status === 'error') failed.push({ accountKey: row.key, stepId: step.id });
     }
   }
   return failed;
 });
-const catchupRunCounts = computed(() => {
-  const rows = catchupRun.value?.rows || [];
+const activeActivityRunCounts = computed(() => {
+  const rows = activeActivityRun.value?.rows || [];
   return {
     total: rows.length,
     success: rows.filter((row) => row.status === 'success').length,
     partial: rows.filter((row) => row.status === 'partial').length,
-    failed: rows.filter((row) => row.status === 'error').length,
+    failed: rows.filter((row) => ['error', 'stopped'].includes(row.status)).length,
     running: rows.filter((row) => ['pending', 'running'].includes(row.status)).length,
   };
 });
+const canRunActiveActivity = computed(() => (
+  !runningActivity.value
+  && executionSelectedAccounts.value.length > 0
+  && activeActivityCount.value > 0
+));
+const dailyGroupCard = computed(() => taskGroupCards.value.find((group) => group.key === 'daily') || null);
+const dailySelectedCount = computed(() => dailyGroupCard.value?.selectedTasks.length || 0);
+const canRunDailyNow = computed(() => (
+  !runningActivity.value
+  && executionSelectedAccounts.value.length > 0
+  && dailySelectedCount.value > 0
+));
+const canRunCatchupNow = computed(() => (
+  !runningActivity.value
+  && executionSelectedAccounts.value.length > 0
+  && catchupSteps.value.length > 0
+));
 
 const team = computed(() => {
   const slots = Object.values(role.value?.battleTeam || {}).map((item) => item.heroId).filter(Boolean);
@@ -174,8 +250,11 @@ const dailySummary = computed(() => {
 });
 
 function log(level, message) {
-  logs.value.push({ id: ++logId, level, message: `${nowTime()}  ${message}` });
+  const entry = { id: ++logId, level, message: `${nowTime()}  ${message}` };
+  logs.value.push(entry);
   if (logs.value.length > 200) logs.value.splice(0, logs.value.length - 200);
+  activityLogs.value.push({ ...entry });
+  if (activityLogs.value.length > 200) activityLogs.value.splice(0, activityLogs.value.length - 200);
 }
 
 function formatNumber(value) {
@@ -199,8 +278,24 @@ function formatAccountUpdated(account) {
   return `${Math.floor(seconds / 86400)} 天前更新`;
 }
 
-function openTaskActivity(group) {
-  router.push({ path: '/admin/daily-tasks', query: { group, execute: '1' } });
+function refreshSavedTaskSelection() {
+  savedTaskSelection.value = loadSavedTaskSelection();
+}
+
+function scrollToActivityConsole() {
+  activityConsoleOpen.value = true;
+  const behavior = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+  nextTick(() => document.getElementById('activity-console')?.scrollIntoView({ behavior, block: 'start' }));
+}
+
+function openCatchupWorkspace() {
+  if (runningActivity.value && runningActivity.value !== 'catchup') {
+    log('warn', `“${activeActivityMeta.value.title}”正在执行，请等待本轮完成`);
+    scrollToActivityConsole();
+    return;
+  }
+  activeActivity.value = 'catchup';
+  scrollToActivityConsole();
 }
 
 async function focusAccountSetup() {
@@ -215,8 +310,7 @@ function runPrimaryAction() {
     focusAccountSetup();
     return;
   }
-  const behavior = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
-  document.getElementById('catchup-center')?.scrollIntoView({ behavior, block: 'start' });
+  openCatchupWorkspace();
 }
 
 function refreshRunHistory() {
@@ -349,18 +443,13 @@ function openDailyTaskPicker() {
   router.push({ path: '/admin/daily-tasks' });
 }
 
-function scrollToCatchup() {
-  const behavior = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
-  document.getElementById('catchup-center')?.scrollIntoView({ behavior, block: 'start' });
-}
-
 async function runQuick(kind) {
   if (!selectedAccount.value) {
     log('warn', '没有可用角色，请先添加账号');
     return;
   }
-  if (action.value) {
-    log('warn', '已有任务正在执行');
+  if (action.value || runningActivity.value) {
+    log('warn', '已有任务正在执行，请等待本轮完成');
     return;
   }
   const startedAt = Date.now();
@@ -413,32 +502,19 @@ async function runQuick(kind) {
   }
 }
 
-function loadCatchupAccountSelection() {
-  try {
-    const raw = localStorage.getItem(CATCHUP_ACCOUNT_SELECTION_KEY);
-    if (raw == null) return null;
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? [...new Set(parsed.map(String))] : null;
-  } catch (_) {
-    return null;
-  }
+function persistExecutionSelection() {
+  executionSelectionTouched.value = true;
+  saveSharedAccountSelection(executionSelectedKeys.value);
 }
 
-function persistCatchupSelection() {
-  catchupSelectionTouched.value = true;
-  try {
-    localStorage.setItem(CATCHUP_ACCOUNT_SELECTION_KEY, JSON.stringify([...new Set(catchupSelectedKeys.value)]));
-  } catch (_) {}
+function selectAllExecutionAccounts() {
+  executionSelectedKeys.value = accounts.value.map((account) => accountKey(account));
+  persistExecutionSelection();
 }
 
-function selectAllCatchupAccounts() {
-  catchupSelectedKeys.value = accounts.value.map((account) => accountKey(account));
-  persistCatchupSelection();
-}
-
-function selectCurrentCatchupAccount() {
-  catchupSelectedKeys.value = selectedAccount.value ? [accountKey(selectedAccount.value)] : [];
-  persistCatchupSelection();
+function selectCurrentExecutionAccount() {
+  executionSelectedKeys.value = selectedAccount.value ? [accountKey(selectedAccount.value)] : [];
+  persistExecutionSelection();
 }
 
 function applyCatchupPreset(preset) {
@@ -456,7 +532,7 @@ function applySavedCatchupRecipe(recipe) {
 
 function openCatchupSave() {
   if (!catchupSteps.value.length) {
-    catchupLog('warn', '请先至少选择一项收菜任务');
+    log('warn', '请先至少选择一项收菜任务');
     return;
   }
   catchupRecipeName.value = catchupRecipe.value.name || catchupPreset.value?.label || '我的收菜配方';
@@ -466,11 +542,11 @@ function openCatchupSave() {
 function saveCurrentCatchupRecipe() {
   const name = catchupRecipeName.value.replace(/\s+/g, ' ').trim();
   if (!name) {
-    catchupLog('warn', '请填写配方名称');
+    log('warn', '请填写配方名称');
     return;
   }
   if (!catchupSteps.value.length) {
-    catchupLog('warn', '请先至少选择一项收菜任务');
+    log('warn', '请先至少选择一项收菜任务');
     return;
   }
   const existing = savedCatchupRecipes.value.find((recipe) => recipe.name === name);
@@ -485,7 +561,7 @@ function saveCurrentCatchupRecipe() {
   savedCatchupRecipes.value = saveCatchupRecipes(next);
   catchupRecipe.value = recipe;
   catchupSaveOpen.value = false;
-  catchupLog('ok', `已保存收菜配方“${name}”`);
+  log('ok', `已保存收菜配方“${name}”`);
 }
 
 function deleteSavedCatchupRecipe(recipe) {
@@ -496,10 +572,10 @@ function deleteSavedCatchupRecipe(recipe) {
   if (catchupRecipe.value.id === recipe.id) {
     catchupRecipe.value = normalizeCatchupRecipe({ ...catchupRecipe.value, id: '', name: '自定义收菜' });
   }
-  catchupLog('info', `已删除收菜配方“${recipe.name}”`);
+  log('info', `已删除收菜配方“${recipe.name}”`);
 }
 
-function catchupStatusLabel(status) {
+function activityStatusLabel(status) {
   return {
     pending: '等待中',
     running: '执行中',
@@ -507,17 +583,12 @@ function catchupStatusLabel(status) {
     skipped: '无需操作',
     partial: '部分完成',
     error: '执行失败',
+    stopped: '已停止',
   }[status] || '等待中';
 }
 
-function catchupLog(level, message) {
-  catchupLogs.value.push({ id: ++catchupLogId, level, message: `${nowTime()}  ${message}` });
-  if (catchupLogs.value.length > 200) catchupLogs.value.splice(0, catchupLogs.value.length - 200);
-  log(level, message);
-}
-
 function catchupRow(accountKeyValue) {
-  return catchupRun.value?.rows?.find((row) => row.key === accountKeyValue) || null;
+  return activityRuns.value.catchup?.rows?.find((row) => row.key === accountKeyValue) || null;
 }
 
 function resetCatchupRowForRun(row) {
@@ -530,8 +601,11 @@ function resetCatchupRowForRun(row) {
 function prepareCatchupRun({ retry, targets, recipe, stepIdsByAccount }) {
   const definitions = catchupStepDefinitions(recipe);
   if (!retry) {
-    catchupRun.value = {
+    activityRuns.value.catchup = {
       id: `catchup_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      kind: 'catchup',
+      groupKey: 'catchup',
+      title: '一键收菜',
       startedAt: Date.now(),
       finishedAt: 0,
       recipe: normalizeCatchupRecipe(recipe),
@@ -553,6 +627,8 @@ function prepareCatchupRun({ retry, targets, recipe, stepIdsByAccount }) {
     };
     return;
   }
+  const run = activityRuns.value.catchup;
+  if (!run) return;
   for (const account of targets) {
     const row = catchupRow(accountKey(account));
     if (!row) continue;
@@ -566,8 +642,8 @@ function prepareCatchupRun({ retry, targets, recipe, stepIdsByAccount }) {
       step.durationMs = 0;
     }
   }
-  catchupRun.value.startedAt = Date.now();
-  catchupRun.value.finishedAt = 0;
+  run.startedAt = Date.now();
+  run.finishedAt = 0;
 }
 
 function markCatchupStep(accountKeyValue, update) {
@@ -578,13 +654,13 @@ function markCatchupStep(accountKeyValue, update) {
   step.message = update.message || step.message;
   step.durationMs = Number(update.durationMs || 0);
   if (update.status === 'running') {
-    catchupLog('info', `${row.name} · ${step.label}：${step.message}`);
+    log('info', `${row.name} · ${step.label}：${step.message}`);
   } else if (update.status === 'success') {
-    catchupLog('ok', `${row.name} · ${step.label}：${step.message}`);
+    log('ok', `${row.name} · ${step.label}：${step.message}`);
   } else if (update.status === 'error') {
-    catchupLog('err', `${row.name} · ${step.label}：${step.message}`);
+    log('err', `${row.name} · ${step.label}：${step.message}`);
   } else if (update.status === 'skipped') {
-    catchupLog('info', `${row.name} · ${step.label}：${step.message}`);
+    log('info', `${row.name} · ${step.label}：${step.message}`);
   }
 }
 
@@ -596,18 +672,18 @@ function finishCatchupAccount(accountKeyValue, verificationError = '') {
   const completed = row.steps.filter((step) => ['success', 'skipped'].includes(step.status));
   if (!failed.length) {
     row.status = 'success';
-    row.detail = summary.steps.length === 1
-      ? summary.steps[0].message
+    row.detail = row.steps.length === 1
+      ? row.steps[0].message
       : `${completed.length} 项已完成`;
-    catchupLog('ok', `${row.name} 收菜完成`);
+    log('ok', `${row.name} 收菜完成`);
   } else if (completed.length) {
     row.status = 'partial';
     row.detail = `完成 ${completed.length} 项，失败 ${failed.length} 项：${failed.map((step) => step.label).join('、')}`;
-    catchupLog('warn', `${row.name} 部分完成，${failed.length} 项可单独重试`);
+    log('warn', `${row.name} 部分完成，${failed.length} 项可单独重试`);
   } else {
     row.status = 'error';
     row.detail = failed.map((step) => `${step.label}：${step.message}`).join('；');
-    catchupLog('err', `${row.name} 收菜失败`);
+    log('err', `${row.name} 收菜失败`);
   }
   if (verificationError) {
     if (row.status === 'success') {
@@ -616,12 +692,12 @@ function finishCatchupAccount(accountKeyValue, verificationError = '') {
     } else {
       row.detail = `${row.detail}；连接安全复核提示：${verificationError}`;
     }
-    catchupLog('warn', `${row.name} 连接安全复核需要关注`);
+    log('warn', `${row.name} 连接安全复核需要关注`);
   }
 }
 
 function summarizeCatchupRun() {
-  const rows = catchupRun.value?.rows || [];
+  const rows = activityRuns.value.catchup?.rows || [];
   return {
     total: rows.length,
     success: rows.filter((row) => row.status === 'success').length,
@@ -631,46 +707,49 @@ function summarizeCatchupRun() {
 }
 
 async function executeCatchup({ retry = false } = {}) {
-  if (catchupRunning.value) {
-    catchupLog('warn', '收菜任务正在执行，请等待本轮完成');
+  if (runningActivity.value) {
+    log('warn', '已有活动正在执行，请等待本轮完成');
     return;
   }
   let recipe;
   let targets;
   let stepIdsByAccount = null;
   if (retry) {
-    recipe = catchupRun.value?.recipe;
+    const run = activityRuns.value.catchup;
+    recipe = run?.recipe;
     stepIdsByAccount = new Map();
-    for (const row of catchupRun.value?.rows || []) {
+    for (const row of run?.rows || []) {
       const ids = row.steps.filter((step) => step.status === 'error').map((step) => step.id);
       if (ids.length) stepIdsByAccount.set(row.key, ids);
     }
     targets = accounts.value.filter((account) => stepIdsByAccount.has(accountKey(account)));
     if (!targets.length) {
-      catchupLog('info', '当前没有需要重试的失败项');
+      log('info', '当前没有需要重试的失败项');
       return;
     }
   } else {
     recipe = normalizeCatchupRecipe(catchupRecipe.value);
-    targets = [...catchupSelectedAccounts.value];
+    targets = [...executionSelectedAccounts.value];
     if (!catchupStepDefinitions(recipe).length) {
-      catchupLog('warn', '请至少选择一项收菜任务');
+      log('warn', '请至少选择一项收菜任务');
       return;
     }
     if (!targets.length) {
-      catchupLog('warn', '请至少选择一个执行角色');
+      log('warn', '请先在上方“执行角色”勾选至少一个角色');
       return;
     }
   }
 
+  activeActivity.value = 'catchup';
   prepareCatchupRun({ retry, targets, recipe, stepIdsByAccount });
   const batchRows = targets.map((account) => catchupRow(accountKey(account))).filter(Boolean);
   const batchStartedAt = Date.now();
   const taskCount = retry
     ? [...stepIdsByAccount.values()].reduce((total, ids) => total + ids.length, 0)
     : catchupStepDefinitions(recipe).length;
-  catchupRunning.value = true;
-  catchupLog('info', retry
+  runningActivity.value = 'catchup';
+  scrollToActivityConsole();
+  log('info', retry
     ? `开始重试 ${targets.length} 个角色的 ${taskCount} 个失败项`
     : `开始一键收菜：${targets.length} 个角色，${taskCount} 个步骤`);
   try {
@@ -684,7 +763,7 @@ async function executeCatchup({ retry = false } = {}) {
         row.status = 'running';
         row.detail = '正在连接并读取角色状态';
         row.startedAt = Date.now();
-        catchupLog('info', `${row.name} 开始执行`);
+        log('info', `${row.name} 开始执行`);
       },
       onStep({ accountKey: key, ...update }) {
         markCatchupStep(key, update);
@@ -695,7 +774,7 @@ async function executeCatchup({ retry = false } = {}) {
     });
   } catch (error) {
     const message = error?.message || String(error);
-    catchupLog('err', `收菜流程中断：${message}`);
+    log('err', `收菜流程中断：${message}`);
     for (const row of batchRows) {
       if (!['pending', 'running'].includes(row.status)) continue;
       row.status = 'error';
@@ -709,11 +788,13 @@ async function executeCatchup({ retry = false } = {}) {
     }
   } finally {
     const finishedAt = Date.now();
-    if (catchupRun.value) {
-      catchupRun.value.finishedAt = finishedAt;
-      catchupRun.value.summary = summarizeCatchupRun();
+    if (activityRuns.value.catchup) {
+      activityRuns.value.catchup.finishedAt = finishedAt;
+      activityRuns.value.catchup.summary = summarizeCatchupRun();
     }
-    catchupRunning.value = false;
+    runningActivity.value = '';
+    const summary = summarizeCatchupRun();
+    log(summary.failed ? 'warn' : 'ok', `一键收菜完成：完成 ${summary.success}，部分完成 ${summary.partial}，失败 ${summary.failed}`);
     recordRunHistory({
       kind: 'catchup-workflow',
       title: retry ? '收菜失败项重试' : `一键收菜 · ${catchupRecipeLabel.value}`,
@@ -748,6 +829,206 @@ function runCatchupNow() {
 
 function retryFailedCatchup() {
   return executeCatchup({ retry: true });
+}
+
+function createTaskRunRows(targets, tasks) {
+  return targets.map((account) => ({
+    key: accountKey(account),
+    name: account.name || '未命名角色',
+    status: 'pending',
+    detail: '等待执行',
+    startedAt: 0,
+    finishedAt: 0,
+    steps: tasks.map((task) => ({
+      id: task.key,
+      label: task.label,
+      status: 'pending',
+      message: task.description || '等待执行',
+      durationMs: 0,
+    })),
+  }));
+}
+
+async function runHomeActivity(groupKey) {
+  if (runningActivity.value) {
+    log('warn', `“${activeActivityMeta.value.title}”正在执行，请等待本轮完成`);
+    scrollToActivityConsole();
+    return;
+  }
+  if (action.value) {
+    log('warn', '快捷操作正在执行，请稍候再试');
+    return;
+  }
+  const group = taskGroupCards.value.find((item) => item.key === groupKey);
+  if (!group) return;
+  refreshSavedTaskSelection();
+  const tasks = selectedHomeGroupTasks(groupKey);
+  activeActivity.value = groupKey;
+  if (!accounts.value.length) {
+    log('warn', '还没有可用角色，请先添加游戏角色');
+    return;
+  }
+  const targets = [...executionSelectedAccounts.value];
+  if (!targets.length) {
+    log('warn', '请先在上方“执行角色”勾选至少一个角色');
+    const behavior = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+    document.getElementById('execution-roles')?.scrollIntoView({ behavior, block: 'start' });
+    return;
+  }
+  if (!tasks.length) {
+    log('warn', `${group.label}还没有勾选任务，请先到任务页勾选想执行的项目`);
+    scrollToActivityConsole();
+    return;
+  }
+
+  const config = loadHomeTaskConfig();
+  const startedAt = Date.now();
+  activityRuns.value[groupKey] = {
+    id: `${groupKey}_${startedAt}_${Math.random().toString(36).slice(2, 7)}`,
+    kind: 'tasks',
+    groupKey,
+    title: `${group.label} · 我勾选的任务`,
+    startedAt,
+    finishedAt: 0,
+    rows: createTaskRunRows(targets, tasks),
+  };
+  const rows = activityRuns.value[groupKey].rows;
+  const controller = new AbortController();
+  activityAbort = controller;
+  runningActivity.value = groupKey;
+  activityProgressLogAt.clear();
+
+  const rowFor = (key) => activityRuns.value[groupKey]?.rows?.find((row) => row.key === key) || null;
+  const stepFor = (row, taskKey) => row?.steps?.find((step) => step.id === taskKey) || null;
+  const wechatGroupCount = groupHomeAccountsByWechat(targets).length;
+  log('info', `开始执行${group.label}：${targets.length} 个角色，${tasks.length} 项已勾选任务${wechatGroupCount > 1 ? `（${wechatGroupCount} 个微信号并行，同号内串行）` : ''}`);
+  scrollToActivityConsole();
+
+  try {
+    await runHomeTaskBatch({
+      accounts: targets,
+      tasks,
+      config,
+      signal: controller.signal,
+      callbacks: {
+        onAccountStart({ key }) {
+          const row = rowFor(key);
+          if (!row) return;
+          row.status = 'running';
+          row.detail = '正在连接并读取角色状态';
+          row.startedAt = Date.now();
+        },
+        onTaskStart({ key, task, index, total }) {
+          const row = rowFor(key);
+          const step = stepFor(row, task.key);
+          if (!row || !step) return;
+          row.status = 'running';
+          row.detail = `正在执行 ${task.label}（${index + 1}/${total}）`;
+          step.status = 'running';
+          step.message = task.description || '执行中';
+        },
+        onProgress({ accountKey: progressKey, task, key: activityKey, current, target, battles, performed }) {
+          const row = rowFor(progressKey);
+          if (!row) return;
+          const detail = activityKey === 'arena'
+            ? `咸神争霸 ${current}/${target} · 已挑战 ${battles} 场`
+            : `普通捕获 ${current}/${target} · 已执行 ${performed} 次`;
+          row.detail = `${task.label} · ${detail}`;
+          const step = stepFor(row, task.key);
+          if (step) step.message = detail;
+          const markKey = `${progressKey}:${activityKey}`;
+          const now = Date.now();
+          if (now - Number(activityProgressLogAt.get(markKey) || 0) >= 15000) {
+            activityProgressLogAt.set(markKey, now);
+            log('info', `${row.name} · ${detail}`);
+          }
+        },
+        onTaskComplete({ key, task, status, detail, durationMs }) {
+          const row = rowFor(key);
+          const step = stepFor(row, task.key);
+          if (!row || !step) return;
+          step.status = status;
+          step.message = detail;
+          step.durationMs = Number(durationMs || 0);
+          row.detail = `${task.label}：${detail}`;
+        },
+        onAccountUpdate({ key, status, detail }) {
+          const row = rowFor(key);
+          if (!row) return;
+          row.status = status;
+          row.detail = detail;
+        },
+        onAccountComplete({ key, status, detail }) {
+          const row = rowFor(key);
+          if (!row) return;
+          row.status = status;
+          row.detail = detail;
+          row.finishedAt = Date.now();
+        },
+        onLog(level, message) {
+          log(level, message);
+        },
+      },
+    });
+  } catch (error) {
+    const message = error?.message || String(error);
+    log('err', `${group.label}执行中断：${message}`);
+    for (const row of rows) {
+      if (!['pending', 'running'].includes(row.status)) continue;
+      row.status = 'error';
+      row.detail = message;
+      row.finishedAt = Date.now();
+      for (const step of row.steps) {
+        if (['pending', 'running'].includes(step.status)) {
+          step.status = 'error';
+          step.message = message;
+        }
+      }
+    }
+  } finally {
+    const finishedAt = Date.now();
+    const run = activityRuns.value[groupKey];
+    if (run) run.finishedAt = finishedAt;
+    runningActivity.value = '';
+    activityAbort = null;
+    const successCount = rows.filter((row) => row.status === 'success').length;
+    const partialCount = rows.filter((row) => row.status === 'partial').length;
+    const failedCount = rows.filter((row) => ['error', 'stopped'].includes(row.status)).length;
+    log(failedCount ? 'warn' : 'ok', `${group.label}执行完成：完成 ${successCount}，部分完成 ${partialCount}，失败 ${failedCount}`);
+    recordRunHistory({
+      kind: 'task-batch',
+      title: `${group.label} · 我勾选的任务`,
+      startedAt,
+      finishedAt,
+      durationMs: finishedAt - startedAt,
+      accountCount: targets.length,
+      taskCount: tasks.length,
+      successCount,
+      partialCount,
+      failedCount,
+      items: rows.map((row) => ({
+        name: row.name,
+        status: row.status === 'success'
+          ? '成功'
+          : row.status === 'partial'
+            ? '部分完成'
+            : row.status === 'stopped'
+              ? '已停止'
+              : '失败',
+        detail: row.detail,
+      })),
+    });
+    refreshRunHistory();
+    if (selectedAccount.value && rows.some((row) => row.key === accountKey(selectedAccount.value))) {
+      loadRole();
+    }
+  }
+}
+
+function stopHomeActivity() {
+  if (!runningActivity.value || runningActivity.value === 'catchup') return;
+  activityAbort?.abort();
+  log('warn', '已请求停止：当前游戏命令结束后不再继续后续任务');
 }
 
 async function pollCapture() {
@@ -829,20 +1110,36 @@ async function importCapturedAccounts(list = null) {
 }
 
 watch(accounts, (list) => {
+  if (!list.length) return;
   const available = new Set(list.map((account) => accountKey(account)));
-  if (!catchupSelectionTouched.value) {
-    catchupSelectedKeys.value = [...available];
+  if (!executionSelectionTouched.value) {
+    const next = [...available];
+    if (next.length !== executionSelectedKeys.value.length || next.some((key) => !executionSelectedKeys.value.includes(key))) {
+      executionSelectedKeys.value = next;
+    }
     return;
   }
-  catchupSelectedKeys.value = catchupSelectedKeys.value.filter((key) => available.has(key));
+  const next = executionSelectedKeys.value.filter((key) => available.has(key));
+  if (next.length !== executionSelectedKeys.value.length) {
+    executionSelectedKeys.value = next;
+    saveSharedAccountSelection(next);
+  }
 }, { immediate: true });
 
 watch(selected, () => {
   loadRole();
 });
 
+watch(() => activityLogs.value[activityLogs.value.length - 1]?.id || 0, () => {
+  nextTick(() => {
+    const element = document.querySelector('.catchup-live-log');
+    if (element) element.scrollTop = element.scrollHeight;
+  });
+});
+
 onMounted(() => {
   refreshAccounts();
+  refreshSavedTaskSelection();
   loadRole();
   refreshRunHistory();
   window.addEventListener('xyzw:token-refreshed', handleTokenRefreshed);
@@ -865,7 +1162,7 @@ onUnmounted(() => {
 <template>
   <div class="page-stack">
     <SetupGuide
-      v-if="!STANDALONE_MOBILE"
+      v-if="!STANDALONE_MOBILE && (!accounts.length || !capture.certTrusted || capture.running)"
       :account-count="accounts.length"
       :cert-trusted="Boolean(capture.certTrusted)"
       :capture-running="Boolean(capture.running)"
@@ -877,245 +1174,491 @@ onUnmounted(() => {
       @import="importCapturedAccounts()"
     />
 
-    <section class="today-hero surface" aria-labelledby="today-title">
-      <div class="today-hero-copy">
-        <div class="today-eyebrow">
-          <span>{{ todayLabel }}</span>
-          <span class="today-safe-pill"><i aria-hidden="true"></i> 本地安全运行</span>
+    <section id="account-manager" class="today-hero surface account-hero" aria-labelledby="today-title">
+      <div class="today-hero-top">
+        <div class="today-hero-copy">
+          <div class="today-eyebrow">
+            <span>{{ todayLabel }}</span>
+            <span class="today-safe-pill"><i aria-hidden="true"></i> 本地安全运行</span>
+          </div>
+          <div class="today-hero-name-line">
+            <img v-if="selectedAccount" class="account-hero-avatar" :src="avatarSrc" alt="" />
+            <div class="today-hero-name-copy">
+              <h1 id="today-title">{{ selectedAccount?.name || (accounts.length ? '选择角色' : '还没有游戏角色') }}</h1>
+              <span v-if="role?.level" class="account-hero-level">Lv.{{ role.level }}</span>
+            </div>
+          </div>
+          <p>
+            {{ accounts.length
+              ? `已保存 ${accounts.length} 个角色，${autoRenewCount} 个可自动续签`
+              : '添加角色后即可开始日常、周常和自动守护' }}
+          </p>
         </div>
-        <h1 id="today-title">{{ selectedAccount?.name || (accounts.length ? '选择角色' : '还没有游戏角色') }}</h1>
-        <p>
-          {{ accounts.length
-            ? `已保存 ${accounts.length} 个角色，${autoRenewCount} 个可自动续签`
-            : '添加角色后即可开始日常、周常和自动守护' }}
-        </p>
         <div class="today-hero-actions">
-          <button class="btn primary large" type="button" @click="runPrimaryAction">
-            {{ accounts.length ? '一键收菜' : '添加第一个角色' }} <span aria-hidden="true">→</span>
-          </button>
           <template v-if="accounts.length">
-            <button class="btn large" type="button" @click="openDailyTaskPicker">进入任务管理</button>
+            <button class="btn primary large" type="button" :disabled="!canRunDailyNow" @click="runHomeActivity('daily')">
+              做日常 <span aria-hidden="true">→</span>
+            </button>
+            <button class="btn large" type="button" :disabled="!canRunCatchupNow" @click="runCatchupNow">一键收菜</button>
+            <button class="btn large" type="button" :disabled="Boolean(runningActivity)" @click="openDailyTaskPicker">任务设置</button>
+          </template>
+          <template v-else>
+            <button class="btn primary large" type="button" @click="runPrimaryAction">
+              添加第一个角色 <span aria-hidden="true">→</span>
+            </button>
           </template>
         </div>
       </div>
-      <div class="today-hero-side">
-        <div class="today-current">
-          <span>当前角色</span>
-          <strong>{{ selectedAccount?.name || '尚未选择角色' }}</strong>
-          <small>{{ selectedAccount?.server || (accounts.length ? '等待服务器信息' : '添加角色后自动显示') }}</small>
+
+      <div v-if="accounts.length" class="hero-at-glance" aria-label="执行摘要">
+        <span><strong>{{ executionSelectedAccounts.length }}</strong> 个角色</span>
+        <span><strong>{{ dailySelectedCount }}</strong> 项日常</span>
+        <span><strong>{{ catchupSteps.length }}</strong> 项收菜</span>
+        <button type="button" :aria-expanded="roleOverviewOpen" @click="roleOverviewOpen = !roleOverviewOpen">
+          {{ roleOverviewOpen ? '收起角色资料' : '查看角色资料' }}
+        </button>
+      </div>
+
+      <div v-if="selectedAccount && roleOverviewOpen" class="hero-role-overview" aria-label="当前角色概览">
+        <div class="hero-role-bar">
+          <div class="hero-role-stats">
+            <div><span>战力</span><strong>{{ role ? formatNumber(role.power) : '—' }}</strong></div>
+            <div><span>金币</span><strong>{{ role ? formatNumber(role.gold) : '—' }}</strong></div>
+            <div><span>钻石</span><strong>{{ role ? formatNumber(role.diamond) : '—' }}</strong></div>
+            <div><span>关卡</span><strong>{{ role?.levelId || '—' }}</strong></div>
+          </div>
+          <div class="quick-grid hero-quick-grid" aria-label="游戏快捷操作">
+            <button class="quick-action" :disabled="!!action || Boolean(runningActivity)" @click="runQuick('normal-tower')">咸将塔</button>
+            <button class="quick-action" :disabled="!!action || Boolean(runningActivity)" @click="runQuick('evo-tower')">怪异塔</button>
+            <button class="quick-action" :disabled="!!action || Boolean(runningActivity)" @click="runQuick('arena')">竞技场</button>
+          </div>
         </div>
-        <div class="today-hero-numbers">
-          <div><strong>{{ accounts.length }}</strong><span>已保存角色</span></div>
-          <div><strong>{{ autoRenewCount }}</strong><span>可自动续签</span></div>
+        <div class="metric-grid hero-metric-grid">
+          <div class="surface metric-card">
+            <h3>阵容</h3>
+            <div v-if="team.length" class="team-grid">
+              <div v-for="member in team" :key="member.id" class="team-member">
+                <img :src="assetHref(member.avatar)" :alt="member.name" />
+                <div class="team-name">{{ member.name }}</div>
+                <div class="team-star">{{ member.star ? `${member.star}星` : '' }}</div>
+              </div>
+            </div>
+            <div v-else class="empty">—</div>
+          </div>
+          <div class="surface metric-card">
+            <h3>爬塔</h3>
+            <div class="metric-big">{{ role?.tower?.id ? `${role.tower.id} 层` : '—' }}</div>
+            <div class="metric-foot"><span>咸将塔体力</span><span>{{ role?.tower?.energy ?? '—' }}</span></div>
+            <div class="metric-foot"><span>怪异塔</span><span>{{ evoTowerSummary }}</span></div>
+          </div>
+          <div class="surface metric-card">
+            <h3>盐罐机器人</h3>
+            <div class="metric-big">{{ saltRemain }}</div>
+            <div class="metric-foot"><span>已领取</span><span>{{ Object.values(role?.bottleHelpers?.bottleHelper || {}).map((pot) => pot.obtainCnt ?? 0).join(' / ') || '—' }}</span></div>
+          </div>
+          <div class="surface metric-card">
+            <h3>挂机奖励</h3>
+            <div class="metric-big">{{ formatDuration(Number(role?.hangUp?.hangUpTime || 0)) }}</div>
+            <div class="metric-foot"><span>加钟位</span><span>{{ role?.hangUp?.helpFriend?.length || 0 }}</span></div>
+          </div>
+          <div class="surface metric-card">
+            <h3>每日任务</h3>
+            <div class="metric-big">{{ role?.dailyTask?.dailyPoint != null ? `${role.dailyTask.dailyPoint} 分` : '—' }}</div>
+            <div class="metric-foot"><span>进度</span><span>{{ dailySummary }}</span></div>
+          </div>
         </div>
       </div>
+
+      <div class="account-manager account-hero-manager" :class="{ 'mobile-open': accountPanelOpen, 'empty-accounts': !accounts.length }">
+        <div class="section-head">
+          <div>
+            <h2 class="section-title">游戏角色</h2>
+            <div class="muted">选择角色、验证连接和添加账号都在这里完成。</div>
+          </div>
+          <div class="button-row">
+            <button v-if="accounts.length" class="btn small" type="button" @click="refreshAccounts">刷新</button>
+            <a v-if="!STANDALONE_MOBILE" class="btn small primary" href="/capture.html">微信登录抓号</a>
+            <a class="btn small" :class="{ primary: STANDALONE_MOBILE }" :href="importHref">导入账号</a>
+            <button class="btn small" type="button" @click="showTokenForm = !showTokenForm">
+              {{ showTokenForm ? '收起' : '粘贴 Token' }}
+            </button>
+          </div>
+        </div>
+
+        <button class="mobile-account-toggle" type="button" aria-controls="account-manager-body" :aria-expanded="accountPanelOpen" @click="accountPanelOpen = !accountPanelOpen">
+          <span class="mobile-account-toggle-copy">
+            <strong>游戏角色</strong>
+            <small>{{ accounts.length }} 个角色{{ selectedAccount?.server ? ` · 当前 ${selectedAccount.server}` : '' }} · 切换或添加账号</small>
+          </span>
+          <span class="mobile-account-toggle-action">{{ accountPanelOpen ? '收起' : '管理 →' }}</span>
+        </button>
+
+        <div id="account-manager-body" class="account-manager-body">
+          <div v-if="accounts.length" class="account-toolbar">
+            <label class="account-search">
+              <span>查找角色</span>
+              <input v-model.trim="accountSearch" type="search" placeholder="输入角色名、服务器或编号" autocomplete="off" />
+            </label>
+            <div class="account-toolbar-meta">
+              <span class="muted">显示 {{ filteredAccounts.length }} / {{ accounts.length }} 个角色，点选即可切换当前角色</span>
+              <button v-if="accountSearch" class="btn small" type="button" @click="accountSearch = ''">清除搜索</button>
+            </div>
+          </div>
+
+          <div v-if="showTokenForm" class="account-token-form">
+            <div class="form-grid">
+              <div class="field"><label>角色名称</label><input v-model="tokenName" class="input" placeholder="例如：主号 / 盐场号" /></div>
+              <div class="field"><label>服务器（可选）</label><input v-model="tokenServer" class="input" placeholder="例如：5717服" /></div>
+              <button class="btn primary" type="button" :disabled="tokenBusy" @click="addToken">
+                {{ tokenBusy ? '验证中…' : '验证并保存' }}
+              </button>
+            </div>
+            <div class="field" style="margin-top: 10px">
+              <label>Token</label>
+              <textarea v-model="tokenInput" class="textarea" placeholder="粘贴 JSON、base64 或纯字符串 Token"></textarea>
+            </div>
+            <div v-if="tokenMessage" class="hint" style="margin-top: 8px">{{ tokenMessage }}</div>
+          </div>
+
+          <div v-if="accounts.length" class="account-list account-list-managed">
+            <div v-if="!filteredAccounts.length" class="empty account-search-empty">
+              没有找到匹配“{{ accountSearch }}”的角色，换个角色名、服务器或编号试试。
+            </div>
+            <div
+              v-for="account in filteredAccounts"
+              :key="accountKey(account)"
+              class="account-item account-item-managed"
+              :class="{ active: selected === accountKey(account) }"
+              @click="selectAccount(account)"
+            >
+              <div class="account-row-main">
+                <span class="account-dot" :class="{ on: selectedAccount && accountKey(account) === accountKey(selectedAccount) }"></span>
+                <span class="account-title-block">
+                  <strong>{{ account.name || '未命名角色' }}</strong>
+                  <span class="account-meta">
+                    {{ account.server || '未知服务器' }} · 编号 {{ displayRoleId(account) }}<template v-if="displayUid(account)"> · 微信 {{ displayUid(account) }}</template>
+                  </span>
+                </span>
+              </div>
+              <div class="account-flags">
+                <span v-if="selected === accountKey(account)" class="pill ok">当前角色</span>
+                <span class="pill" :class="isAutoRenewReady(account) ? 'ok' : 'warn'">{{ isAutoRenewReady(account) ? '自动续签' : '仅当前凭证' }}</span>
+                <span v-if="formatAccountUpdated(account)" class="account-updated">{{ formatAccountUpdated(account) }}</span>
+              </div>
+              <div class="button-row account-row-actions">
+                <button class="btn small" type="button" @click.stop="beginRename(account)">重命名</button>
+                <button class="btn small danger" type="button" @click.stop="deleteAccount(account)">删除</button>
+              </div>
+              <div v-if="renamingKey === accountKey(account)" class="account-rename-editor" @click.stop>
+                <input
+                  v-model="renameValue"
+                  class="input"
+                  maxlength="40"
+                  placeholder="输入新的角色名称"
+                  @keyup.enter="submitRename(account)"
+                  @keyup.esc="cancelRename"
+                />
+                <button class="btn small primary" type="button" :disabled="renameBusy === accountKey(account)" @click="submitRename(account)">
+                  {{ renameBusy === accountKey(account) ? '保存中…' : '保存' }}
+                </button>
+                <button class="btn small" type="button" :disabled="renameBusy === accountKey(account)" @click="cancelRename">取消</button>
+              </div>
+            </div>
+          </div>
+          <div v-else class="empty">添加后，角色会自动出现在这里。</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="execution-roles" class="surface card execution-roles-card" :class="{ open: executionRolesOpen }" aria-labelledby="execution-roles-title">
+      <div class="section-head">
+        <div>
+          <h2 id="execution-roles-title" class="section-title">执行角色</h2>
+          <p class="muted">日常和收菜共用这份角色选择；同一微信号内依次执行。</p>
+        </div>
+        <div class="execution-roles-actions">
+          <span class="execution-roles-count">已选 {{ executionSelectedAccounts.length }} / {{ accounts.length }}</span>
+          <button type="button" :disabled="!accounts.length || Boolean(runningActivity)" @click="selectAllExecutionAccounts">全选</button>
+          <button type="button" :disabled="!accounts.length || Boolean(runningActivity)" @click="selectCurrentExecutionAccount">仅当前</button>
+          <button type="button" :disabled="!accounts.length" :aria-expanded="executionRolesOpen" @click="executionRolesOpen = !executionRolesOpen">
+            {{ executionRolesOpen ? '收起角色' : '选择角色' }}
+          </button>
+        </div>
+      </div>
+      <div v-if="accounts.length && executionRolesOpen" class="catchup-account-grid execution-account-grid">
+        <label
+          v-for="account in accounts"
+          :key="accountKey(account)"
+          class="catchup-account-option"
+          :class="{ active: executionSelectedKeys.includes(accountKey(account)) }"
+        >
+          <input
+            v-model="executionSelectedKeys"
+            type="checkbox"
+            :value="accountKey(account)"
+            :disabled="Boolean(runningActivity)"
+            @change="persistExecutionSelection"
+          />
+          <span class="catchup-account-check" aria-hidden="true">✓</span>
+          <span class="catchup-account-copy">
+            <strong>{{ account.name || '未命名角色' }}</strong>
+            <small>{{ account.server || '未知服务器' }}</small>
+          </span>
+        </label>
+      </div>
+      <div v-if="!accounts.length" class="catchup-empty-inline">还没有角色，添加游戏角色后即可在这里勾选执行。</div>
     </section>
 
     <section class="scene-section" aria-label="活动与任务入口">
       <div class="section-head">
         <div>
           <h2 class="section-title">活动任务</h2>
-          <p class="muted">先在任务页勾选想做的项目，再回到这里点对应活动，立即执行你在该分组勾选的任务。</p>
+          <p class="muted">使用上方已勾选的执行角色。日常、周常和月度会直接在当前页执行任务页里勾选的项目；一键收菜可在下方配置收菜内容后执行。</p>
         </div>
       </div>
       <div class="scene-grid activity-scene-grid">
-        <button class="scene-card" type="button" @click="openTaskActivity('daily')">
-          <span class="scene-icon ok">日</span>
-          <span class="scene-copy"><strong>日常活动</strong><small>执行我在任务页勾选的日常任务</small></span>
-          <span class="scene-arrow">执行 →</span>
+        <button
+          v-for="group in taskGroupCards"
+          :key="group.key"
+          class="scene-card"
+          type="button"
+          :disabled="Boolean(runningActivity)"
+          @click="runHomeActivity(group.key)"
+        >
+          <span class="scene-icon" :class="{ ok: group.key === 'daily', warn: group.key === 'monthly' }">{{ group.icon }}</span>
+          <span class="scene-copy">
+            <strong>{{ group.label }}</strong>
+            <small>{{ group.selectedTasks.length ? `已选 ${group.selectedTasks.length} 项 · ${executionSelectedAccounts.length} 个角色` : '还没有勾选任务，去任务页勾选' }}</small>
+          </span>
+          <span class="scene-arrow">{{ runningActivity === group.key ? '执行中…' : '立即执行 →' }}</span>
         </button>
-        <button class="scene-card" type="button" @click="openTaskActivity('weekly')">
-          <span class="scene-icon">周</span>
-          <span class="scene-copy"><strong>周常活动</strong><small>执行我在任务页勾选的周常任务</small></span>
-          <span class="scene-arrow">执行 →</span>
-        </button>
-        <button class="scene-card" type="button" @click="openTaskActivity('monthly')">
-          <span class="scene-icon warn">月</span>
-          <span class="scene-copy"><strong>月度活动</strong><small>执行我在任务页勾选的月度任务</small></span>
-          <span class="scene-arrow">执行 →</span>
-        </button>
-        <button class="scene-card" type="button" @click="scrollToCatchup">
+        <button class="scene-card" type="button" @click="openCatchupWorkspace">
           <span class="scene-icon ok">收</span>
-          <span class="scene-copy"><strong>一键收菜</strong><small>勾选可执行角色和收菜规则，查看执行日志</small></span>
-          <span class="scene-arrow">执行 →</span>
+          <span class="scene-copy">
+            <strong>一键收菜</strong>
+            <small>{{ catchupRecipeLabel }} · {{ catchupSteps.length }} 项步骤 · {{ executionSelectedAccounts.length }} 个角色</small>
+          </span>
+          <span class="scene-arrow">配置并执行 →</span>
         </button>
       </div>
     </section>
 
-    <section id="catchup-center" class="catchup-center surface" aria-labelledby="catchup-title">
+    <section id="activity-console" class="catchup-center surface" :class="{ 'console-collapsed': !activityConsoleOpen }" aria-labelledby="activity-console-title">
+      <div v-if="!activityConsoleOpen" class="activity-console-collapsed">
+        <div>
+          <span class="catchup-kicker">执行台</span>
+          <strong>{{ activeActivityRun ? '最近结果' : '配置与结果' }} · {{ activeActivityMeta.title }}</strong>
+          <small>{{ executionSelectedAccounts.length }} 个角色 · {{ activeActivityCount }} 项{{ activeActivity === 'catchup' ? '步骤' : '任务' }}</small>
+        </div>
+        <button class="btn small" type="button" @click="activityConsoleOpen = true">展开</button>
+      </div>
+
+      <template v-if="activityConsoleOpen">
       <div class="catchup-heading">
         <div class="catchup-heading-copy">
-          <span class="catchup-kicker">首页收菜台</span>
-          <h2 id="catchup-title">一键收菜</h2>
-          <p>挂机加钟与领奖、盐罐、功法合在一个流程里。系统按真实状态执行，每个角色、每个步骤和失败原因都会写进日志。</p>
+          <span class="catchup-kicker">{{ activeActivityMeta.kicker }}</span>
+          <h2 id="activity-console-title">{{ activeActivityMeta.title }}</h2>
+          <p>{{ activeActivityMeta.description }}</p>
         </div>
         <div class="catchup-reading">
-          <span>当前配方</span>
-          <strong>{{ catchupRecipeLabel }}</strong>
-          <small>{{ catchupSelectedAccounts.length }} 个角色 · {{ catchupSteps.length }} 项步骤</small>
+          <template v-if="activeActivity === 'catchup'">
+            <span>当前配方</span>
+            <strong>{{ catchupRecipeLabel }}</strong>
+            <small>{{ executionSelectedAccounts.length }} 个角色 · {{ catchupSteps.length }} 项步骤</small>
+          </template>
+          <template v-else>
+            <span>执行角色</span>
+            <strong>{{ executionSelectedAccounts.length }} 个角色</strong>
+            <small>{{ activeTaskGroup?.selectedTasks.length || 0 }} 项任务已勾选</small>
+          </template>
+          <button class="btn small catchup-collapse-button" type="button" @click="activityConsoleOpen = false">收起执行台</button>
         </div>
       </div>
 
-      <div class="catchup-recipe-bar">
-        <div class="catchup-recipe-options" aria-label="常用配方">
-          <button
-            v-for="preset in CATCHUP_PRESETS"
-            :key="preset.key"
-            class="catchup-recipe-chip"
-            :class="{ active: catchupPreset?.key === preset.key }"
-            type="button"
-            :title="preset.description"
-            @click="applyCatchupPreset(preset)"
-          >
-            {{ preset.label }}
+      <template v-if="activeActivity === 'catchup'">
+        <div class="catchup-recipe-bar">
+          <div class="catchup-recipe-options" aria-label="常用配方">
+            <button
+              v-for="preset in CATCHUP_PRESETS"
+              :key="preset.key"
+              class="catchup-recipe-chip"
+              :class="{ active: catchupPreset?.key === preset.key }"
+              type="button"
+              :title="preset.description"
+              @click="applyCatchupPreset(preset)"
+            >
+              {{ preset.label }}
+            </button>
+          </div>
+          <div v-if="savedCatchupRecipes.length" class="catchup-saved-options" aria-label="我的配方">
+            <span>我的配方</span>
+            <div
+              v-for="recipe in savedCatchupRecipes"
+              :key="recipe.id"
+              class="catchup-saved-chip"
+              :class="{ active: catchupActiveSavedRecipe?.id === recipe.id }"
+            >
+              <button type="button" class="catchup-saved-main" @click="applySavedCatchupRecipe(recipe)">{{ recipe.name }}</button>
+              <button type="button" class="catchup-saved-delete" :aria-label="`删除配方${recipe.name}`" @click.stop="deleteSavedCatchupRecipe(recipe)">×</button>
+            </div>
+          </div>
+          <button class="btn small catchup-save-toggle" type="button" @click="catchupSaveOpen = !catchupSaveOpen">
+            {{ catchupSaveOpen ? '收起' : '保存为配方' }}
           </button>
         </div>
-        <div v-if="savedCatchupRecipes.length" class="catchup-saved-options" aria-label="我的配方">
-          <span>我的配方</span>
-          <div
-            v-for="recipe in savedCatchupRecipes"
-            :key="recipe.id"
-            class="catchup-saved-chip"
-            :class="{ active: catchupActiveSavedRecipe?.id === recipe.id }"
-          >
-            <button type="button" class="catchup-saved-main" @click="applySavedCatchupRecipe(recipe)">{{ recipe.name }}</button>
-            <button type="button" class="catchup-saved-delete" :aria-label="`删除配方${recipe.name}`" @click.stop="deleteSavedCatchupRecipe(recipe)">×</button>
-          </div>
-        </div>
-        <button class="btn small catchup-save-toggle" type="button" @click="catchupSaveOpen = !catchupSaveOpen">
-          {{ catchupSaveOpen ? '收起' : '保存为配方' }}
-        </button>
-      </div>
 
-      <div v-if="catchupSaveOpen" class="catchup-save-row">
-        <label for="catchup-recipe-name">配方名称</label>
-        <input id="catchup-recipe-name" v-model="catchupRecipeName" class="input" maxlength="32" placeholder="例如：晚间收菜" @keyup.enter="saveCurrentCatchupRecipe" />
-        <button class="btn small primary" type="button" @click="saveCurrentCatchupRecipe">保存配方</button>
-        <button class="btn small" type="button" @click="catchupSaveOpen = false">取消</button>
-      </div>
+        <div v-if="catchupSaveOpen" class="catchup-save-row">
+          <label for="catchup-recipe-name">配方名称</label>
+          <input id="catchup-recipe-name" v-model="catchupRecipeName" class="input" maxlength="32" placeholder="例如：晚间收菜" @keyup.enter="saveCurrentCatchupRecipe" />
+          <button class="btn small primary" type="button" @click="saveCurrentCatchupRecipe">保存配方</button>
+          <button class="btn small" type="button" @click="catchupSaveOpen = false">取消</button>
+        </div>
+      </template>
 
       <div class="catchup-layout">
         <div class="catchup-config">
-          <div class="catchup-block-head">
-            <div>
-              <h3>执行角色</h3>
-              <span>按微信号分组，同一微信号内依次执行</span>
-            </div>
-            <div class="catchup-inline-actions">
-              <button type="button" @click="selectAllCatchupAccounts">全选</button>
-              <button type="button" @click="selectCurrentCatchupAccount">仅当前</button>
-            </div>
-          </div>
-          <div v-if="accounts.length" class="catchup-account-grid">
-            <label
-              v-for="account in accounts"
-              :key="accountKey(account)"
-              class="catchup-account-option"
-              :class="{ active: catchupSelectedKeys.includes(accountKey(account)) }"
-            >
-              <input v-model="catchupSelectedKeys" type="checkbox" :value="accountKey(account)" @change="persistCatchupSelection" />
-              <span class="catchup-account-check" aria-hidden="true">✓</span>
-              <span class="catchup-account-copy">
-                <strong>{{ account.name || '未命名角色' }}</strong>
-                <small>{{ account.server || '未知服务器' }}</small>
-              </span>
-            </label>
-          </div>
-          <div v-else class="catchup-empty-inline">还没有角色，添加游戏角色后即可在这里勾选执行。</div>
-
-          <div class="catchup-block-head catchup-action-heading">
-            <div>
-              <h3>收菜内容</h3>
-              <span>只执行勾选的项目；挂机、盐罐和功法会共用一次角色连接</span>
-            </div>
-          </div>
-          <div class="catchup-action-grid">
-            <label class="catchup-action-option" :class="{ active: catchupRecipe.hangup }">
-              <input v-model="catchupRecipe.hangup" type="checkbox" />
-              <span class="catchup-action-mark">挂</span>
-              <span>
-                <strong>挂机加钟与领奖</strong>
-                <small>先领取奖励，回读后补足最多 4 位好友加钟，再领取一次</small>
-              </span>
-            </label>
-            <div class="catchup-action-option catchup-salt-option" :class="{ active: catchupRecipe.salt }">
-              <label class="catchup-action-main">
-                <input v-model="catchupRecipe.salt" type="checkbox" />
-                <span class="catchup-action-mark">罐</span>
-                <span>
-                  <strong>盐罐</strong>
-                  <small>可选择只续时、续时同时领罐，或只领已经到期的罐子</small>
-                </span>
-              </label>
-              <div v-if="catchupRecipe.salt" class="catchup-salt-mode">
-                <label for="catchup-salt-mode">盐罐方式</label>
-                <select id="catchup-salt-mode" v-model="catchupRecipe.saltMode" class="select">
-                  <option v-for="option in catchupSaltModeOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-                </select>
+          <template v-if="activeActivity === 'catchup'">
+            <div class="catchup-block-head">
+              <div>
+                <h3>收菜内容</h3>
+                <span>只执行勾选的项目；挂机、盐罐和功法会共用一次角色连接</span>
               </div>
             </div>
-            <label class="catchup-action-option" :class="{ active: catchupRecipe.legacy }">
-              <input v-model="catchupRecipe.legacy" type="checkbox" />
-              <span class="catchup-action-mark">功</span>
-              <span>
-                <strong>功法探索</strong>
-                <small>活动开放时领取奖励，并重新开始本次探索计时</small>
-              </span>
-            </label>
-          </div>
-          <p class="catchup-safety-note">执行顺序由系统处理。某项失败会继续后续安全项目；一旦触发协议保护或账号保护，后续步骤立即停止。</p>
+            <div class="catchup-action-grid">
+              <label class="catchup-action-option" :class="{ active: catchupRecipe.hangup }">
+                <input v-model="catchupRecipe.hangup" type="checkbox" />
+                <span class="catchup-action-mark">挂</span>
+                <span>
+                  <strong>挂机加钟与领奖</strong>
+                  <small>先领取奖励，回读后补足最多 4 位好友加钟，再领取一次</small>
+                </span>
+              </label>
+              <div class="catchup-action-option catchup-salt-option" :class="{ active: catchupRecipe.salt }">
+                <label class="catchup-action-main">
+                  <input v-model="catchupRecipe.salt" type="checkbox" />
+                  <span class="catchup-action-mark">罐</span>
+                  <span>
+                    <strong>盐罐</strong>
+                    <small>可选择只续时、续时同时领罐，或只领已经到期的罐子</small>
+                  </span>
+                </label>
+                <div v-if="catchupRecipe.salt" class="catchup-salt-mode">
+                  <label for="catchup-salt-mode">盐罐方式</label>
+                  <select id="catchup-salt-mode" v-model="catchupRecipe.saltMode" class="select">
+                    <option v-for="option in catchupSaltModeOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+                  </select>
+                </div>
+              </div>
+              <label class="catchup-action-option" :class="{ active: catchupRecipe.legacy }">
+                <input v-model="catchupRecipe.legacy" type="checkbox" />
+                <span class="catchup-action-mark">功</span>
+                <span>
+                  <strong>功法探索</strong>
+                  <small>活动开放时领取奖励，并重新开始本次探索计时</small>
+                </span>
+              </label>
+            </div>
+            <p class="catchup-safety-note">执行顺序由系统处理。某项失败会继续后续安全项目；一旦触发协议保护或账号保护，后续步骤立即停止。</p>
+          </template>
+
+          <template v-else>
+            <div class="catchup-block-head">
+              <div>
+                <h3>本次执行项目</h3>
+                <span>任务页“{{ activeTaskGroup?.label }}”分组已勾选 {{ activeTaskGroup?.selectedTasks.length || 0 }} 项</span>
+              </div>
+              <div class="catchup-inline-actions">
+                <button type="button" @click="openDailyTaskPicker">去任务页调整</button>
+              </div>
+            </div>
+            <div v-if="activeTaskGroup?.selectedTasks.length" class="console-task-list">
+              <div
+                v-for="task in activeTaskGroup.selectedTasks"
+                :key="`${activeActivity}-${task.key}`"
+                class="catchup-action-option active console-task-item"
+              >
+                <span class="catchup-action-mark">{{ task.label.slice(0, 1) }}</span>
+                <span>
+                  <strong>{{ task.label }} · {{ task.cost }}</strong>
+                  <small>{{ task.description }}</small>
+                </span>
+              </div>
+            </div>
+            <div v-else class="catchup-empty-inline">“{{ activeTaskGroup?.label }}”还没有勾选任务。请到任务页勾选想执行的项目，再回来点击立即执行。</div>
+            <p class="catchup-safety-note">执行时今日已完成的项目会自动跳过；需要消耗资源的项目只会按你在任务页的勾选执行。</p>
+          </template>
         </div>
 
-        <aside class="catchup-run-panel" aria-label="收菜执行与结果">
+        <aside class="catchup-run-panel" aria-label="活动执行与结果">
           <div class="catchup-run-head">
             <div>
               <span>本次准备</span>
-              <strong>{{ catchupSelectedAccounts.length }} 个角色 · {{ catchupSteps.length }} 个步骤</strong>
+              <strong>{{ executionSelectedAccounts.length }} 个角色 · {{ activeActivityCount }} {{ activeActivity === 'catchup' ? '个步骤' : '项任务' }}</strong>
             </div>
             <span class="catchup-run-mode">真实执行</span>
           </div>
           <p class="catchup-run-copy">
-            {{ catchupSteps.length
-              ? catchupSteps.map((step) => step.label).join(' → ')
-              : '请从左侧至少勾选一项收菜内容。' }}
+            {{ activeActivityStepLabels.length
+              ? activeActivityStepLabels.join(' → ')
+              : (activeActivity === 'catchup' ? '请从左侧至少勾选一项收菜内容。' : '当前分组还没有勾选任务，请先到任务页勾选。') }}
           </p>
           <div class="catchup-run-actions">
-            <button
-              class="btn primary catchup-run-button"
-              type="button"
-              :disabled="catchupRunning || !catchupSelectedAccounts.length || !catchupSteps.length"
-              @click="runCatchupNow"
-            >
-              {{ catchupRunning ? '正在收菜…' : '一键执行收菜' }}
-            </button>
-            <button
-              v-if="catchupFailedSteps.length"
-              class="btn catchup-retry-button"
-              type="button"
-              :disabled="catchupRunning"
-              @click="retryFailedCatchup"
-            >
-              只重试失败项（{{ catchupFailedSteps.length }}）
-            </button>
+            <template v-if="activeActivity === 'catchup'">
+              <button
+                class="btn primary catchup-run-button"
+                type="button"
+                :disabled="Boolean(runningActivity) || !executionSelectedAccounts.length || !catchupSteps.length"
+                @click="runCatchupNow"
+              >
+                {{ runningActivity === 'catchup' ? '正在收菜…' : '一键执行收菜' }}
+              </button>
+              <button
+                v-if="catchupFailedSteps.length"
+                class="btn catchup-retry-button"
+                type="button"
+                :disabled="Boolean(runningActivity)"
+                @click="retryFailedCatchup"
+              >
+                只重试失败项（{{ catchupFailedSteps.length }}）
+              </button>
+            </template>
+            <template v-else>
+              <button
+                class="btn primary catchup-run-button"
+                type="button"
+                :disabled="!canRunActiveActivity"
+                @click="runHomeActivity(activeActivity)"
+              >
+                {{ runningActivity === activeActivity ? `正在执行${activeActivityMeta.title}…` : `立即执行${activeActivityMeta.title}` }}
+              </button>
+              <button
+                v-if="runningActivity === activeActivity"
+                class="btn catchup-retry-button"
+                type="button"
+                @click="stopHomeActivity"
+              >
+                停止
+              </button>
+            </template>
           </div>
 
-          <div v-if="catchupRun" class="catchup-result-board">
+          <div v-if="activeActivityRun" class="catchup-result-board">
             <div class="catchup-result-summary">
-              <div><span>角色</span><strong>{{ catchupRunCounts.total }}</strong></div>
-              <div class="ok"><span>完成</span><strong>{{ catchupRunCounts.success }}</strong></div>
-              <div class="partial"><span>部分</span><strong>{{ catchupRunCounts.partial }}</strong></div>
-              <div class="error"><span>失败</span><strong>{{ catchupRunCounts.failed }}</strong></div>
+              <div><span>角色</span><strong>{{ activeActivityRunCounts.total }}</strong></div>
+              <div class="ok"><span>完成</span><strong>{{ activeActivityRunCounts.success }}</strong></div>
+              <div class="partial"><span>部分</span><strong>{{ activeActivityRunCounts.partial }}</strong></div>
+              <div class="error"><span>失败</span><strong>{{ activeActivityRunCounts.failed }}</strong></div>
             </div>
             <div class="catchup-account-results">
-              <article v-for="row in catchupRun.rows" :key="row.key" class="catchup-account-result" :class="row.status">
+              <article v-for="row in activeActivityRun.rows" :key="row.key" class="catchup-account-result" :class="row.status">
                 <div class="catchup-account-result-head">
                   <div>
                     <strong>{{ row.name }}</strong>
                     <small>{{ row.detail }}</small>
                   </div>
-                  <span class="catchup-result-pill" :class="row.status">{{ catchupStatusLabel(row.status) }}</span>
+                  <span class="catchup-result-pill" :class="row.status">{{ activityStatusLabel(row.status) }}</span>
                 </div>
-                <div class="catchup-step-list">
+                <div v-if="activeActivityRun.kind === 'catchup'" class="catchup-step-list">
                   <div v-for="step in row.steps" :key="step.id" class="catchup-step" :class="step.status">
                     <span class="catchup-step-dot" aria-hidden="true"></span>
                     <div>
@@ -1124,220 +1667,78 @@ onUnmounted(() => {
                     </div>
                   </div>
                 </div>
+                <details v-else class="activity-step-details" :open="['running', 'error', 'partial'].includes(row.status)">
+                  <summary>任务明细（{{ row.steps.length }} 项）</summary>
+                  <div class="catchup-step-list">
+                    <div v-for="step in row.steps" :key="step.id" class="catchup-step" :class="step.status">
+                      <span class="catchup-step-dot" aria-hidden="true"></span>
+                      <div>
+                        <strong>{{ step.label }}</strong>
+                        <small>{{ step.message }}</small>
+                      </div>
+                    </div>
+                  </div>
+                </details>
               </article>
             </div>
           </div>
           <div v-else class="catchup-idle-state">
             <span class="catchup-idle-mark">禾</span>
             <div>
-              <strong>还没有执行本次收菜</strong>
-              <small>点击上方按钮后，这里会按角色显示每一步的真实结果。</small>
+              <strong>还没有执行{{ activeActivityMeta.title }}</strong>
+              <small>点击上方按钮后，这里会按角色显示每一步的真实结果，并同步写入下方日志。</small>
             </div>
           </div>
 
           <div class="catchup-live-log-wrap">
             <div class="catchup-live-log-head">
               <div>
-                <h3>收菜日志</h3>
+                <h3>执行日志</h3>
                 <span>同时写入首页完整日志</span>
               </div>
-              <button type="button" @click="catchupLogs = []">清空</button>
+              <button type="button" @click="activityLogs = []">清空</button>
             </div>
             <div class="catchup-live-log" role="log" aria-live="polite">
-              <div v-if="!catchupLogs.length" class="catchup-log-line muted">等待操作…</div>
-              <div v-for="item in catchupLogs" :key="item.id" class="catchup-log-line" :class="item.level">{{ item.message }}</div>
+              <div v-if="!activityLogs.length" class="catchup-log-line muted">等待操作…</div>
+              <div v-for="item in activityLogs" :key="item.id" class="catchup-log-line" :class="item.level">{{ item.message }}</div>
             </div>
           </div>
         </aside>
       </div>
+      </template>
     </section>
 
-    <section id="account-manager" class="surface card account-manager" :class="{ 'mobile-open': accountPanelOpen, 'empty-accounts': !accounts.length }">
-      <div class="section-head">
-        <div>
-          <h2 class="section-title">游戏角色</h2>
-          <div class="muted">选择角色、验证连接和添加账号都在这里完成。</div>
-        </div>
-        <div class="button-row">
-          <button v-if="accounts.length" class="btn small" type="button" @click="refreshAccounts">刷新</button>
-          <a v-if="!STANDALONE_MOBILE" class="btn small primary" href="/capture.html">微信登录抓号</a>
-          <a class="btn small" :class="{ primary: STANDALONE_MOBILE }" :href="importHref">导入账号</a>
-          <button class="btn small" type="button" @click="showTokenForm = !showTokenForm">
-            {{ showTokenForm ? '收起' : '粘贴 Token' }}
-          </button>
-        </div>
-      </div>
-
-      <button class="mobile-account-toggle" type="button" aria-controls="account-manager-body" :aria-expanded="accountPanelOpen" @click="accountPanelOpen = !accountPanelOpen">
-        <span class="mobile-account-toggle-copy">
-          <strong>游戏角色</strong>
-          <small>{{ accounts.length }} 个角色{{ selectedAccount?.server ? ` · ${selectedAccount.server}` : '' }}</small>
-        </span>
-        <span class="mobile-account-toggle-action">{{ accountPanelOpen ? '收起' : '管理' }}</span>
-      </button>
-
-      <div id="account-manager-body" class="account-manager-body">
-
-      <div v-if="accounts.length" class="account-toolbar">
-        <label class="account-search">
-          <span>查找角色</span>
-          <input v-model.trim="accountSearch" type="search" placeholder="输入角色名、服务器或编号" autocomplete="off" />
-        </label>
-        <div class="account-toolbar-meta">
-          <span class="muted">显示 {{ filteredAccounts.length }} / {{ accounts.length }} 个角色，点选即可切换当前角色</span>
-          <button v-if="accountSearch" class="btn small" type="button" @click="accountSearch = ''">清除搜索</button>
-        </div>
-      </div>
-
-      <div v-if="showTokenForm" class="account-token-form">
-        <div class="form-grid">
-          <div class="field"><label>角色名称</label><input v-model="tokenName" class="input" placeholder="例如：主号 / 盐场号" /></div>
-          <div class="field"><label>服务器（可选）</label><input v-model="tokenServer" class="input" placeholder="例如：5717服" /></div>
-          <button class="btn primary" type="button" :disabled="tokenBusy" @click="addToken">
-            {{ tokenBusy ? '验证中…' : '验证并保存' }}
-          </button>
-        </div>
-        <div class="field" style="margin-top: 10px">
-          <label>Token</label>
-          <textarea v-model="tokenInput" class="textarea" placeholder="粘贴 JSON、base64 或纯字符串 Token"></textarea>
-        </div>
-        <div v-if="tokenMessage" class="hint" style="margin-top: 8px">{{ tokenMessage }}</div>
-      </div>
-
-      <div v-if="accounts.length" class="account-list account-list-managed">
-        <div v-if="!filteredAccounts.length" class="empty account-search-empty">
-          没有找到匹配“{{ accountSearch }}”的角色，换个角色名、服务器或编号试试。
-        </div>
-        <div
-          v-for="account in filteredAccounts"
-          :key="accountKey(account)"
-          class="account-item account-item-managed"
-          :class="{ active: selected === accountKey(account) }"
-          @click="selectAccount(account)"
-        >
-          <div class="account-row-main">
-            <span class="account-dot" :class="{ on: selectedAccount && accountKey(account) === accountKey(selectedAccount) }"></span>
-            <span class="account-title-block">
-              <strong>{{ account.name || '未命名角色' }}</strong>
-              <span class="account-meta">
-                {{ account.server || '未知服务器' }} · 编号 {{ displayRoleId(account) }}<template v-if="displayUid(account)"> · 微信 {{ displayUid(account) }}</template>
-              </span>
-            </span>
+    <section v-if="accounts.length" class="surface card records-card">
+      <div class="records-layout">
+        <div class="records-column recent-runs-card">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title">最近执行</h2>
+              <p class="muted">自动记录手动任务和快捷操作的结果，只保存在本机。</p>
+            </div>
+            <button class="btn small" type="button" @click="router.push({ path: '/admin/daily-tasks', query: { panel: 'history' } })">查看全部</button>
           </div>
-          <div class="account-flags">
-            <span v-if="selected === accountKey(account)" class="pill ok">当前角色</span>
-            <span class="pill" :class="isAutoRenewReady(account) ? 'ok' : 'warn'">{{ isAutoRenewReady(account) ? '自动续签' : '仅当前凭证' }}</span>
-            <span v-if="formatAccountUpdated(account)" class="account-updated">{{ formatAccountUpdated(account) }}</span>
-          </div>
-          <div class="button-row account-row-actions">
-            <button class="btn small" type="button" @click.stop="beginRename(account)">重命名</button>
-            <button class="btn small danger" type="button" @click.stop="deleteAccount(account)">删除</button>
-          </div>
-          <div v-if="renamingKey === accountKey(account)" class="account-rename-editor" @click.stop>
-            <input
-              v-model="renameValue"
-              class="input"
-              maxlength="40"
-              placeholder="输入新的角色名称"
-              @keyup.enter="submitRename(account)"
-              @keyup.esc="cancelRename"
-            />
-            <button class="btn small primary" type="button" :disabled="renameBusy === accountKey(account)" @click="submitRename(account)">
-              {{ renameBusy === accountKey(account) ? '保存中…' : '保存' }}
+          <RunHistoryList :items="runHistory" :limit="4" compact />
+        </div>
+
+        <div class="records-column dashboard-log-card records-log-column" :class="{ 'mobile-open': mobileLogsOpen }">
+          <div class="section-head">
+            <h2 class="section-title">日志</h2>
+            <span class="muted">{{ loading ? '正在读取角色…' : '' }}</span>
+            <button class="btn small desktop-log-clear" type="button" @click="logs = []">清空</button>
+            <button class="btn small mobile-log-toggle" type="button" aria-controls="dashboard-log-body" :aria-expanded="mobileLogsOpen" @click="mobileLogsOpen = !mobileLogsOpen">
+              {{ mobileLogsOpen ? '收起' : `${logs.length} 条` }}
             </button>
-            <button class="btn small" type="button" :disabled="renameBusy === accountKey(account)" @click="cancelRename">取消</button>
           </div>
-        </div>
-      </div>
-      <div v-else class="empty">添加后，角色会自动出现在这里。</div>
-      </div>
-    </section>
-
-    <section v-if="selectedAccount" class="surface id-card">
-      <img class="id-avatar" :src="avatarSrc" alt="" />
-      <div class="id-main">
-        <div class="id-name-line">
-          <span class="id-name">{{ role?.name || selectedAccount?.name || '未选择角色' }}</span>
-          <span v-if="role?.level" class="id-level">Lv.{{ role.level }}</span>
-        </div>
-        <div class="id-meta">战力 {{ role ? formatNumber(role.power) : '—' }}</div>
-      </div>
-      <div class="id-stats">
-        <div><div class="label">金币</div><div class="value">{{ role ? formatNumber(role.gold) : '—' }}</div></div>
-        <div><div class="label">钻石</div><div class="value">{{ role ? formatNumber(role.diamond) : '—' }}</div></div>
-        <div><div class="label">关卡</div><div class="value">{{ role?.levelId || '—' }}</div></div>
-      </div>
-    </section>
-
-    <section v-if="selectedAccount" class="quick-grid" aria-label="游戏快捷操作">
-      <button class="quick-action" :disabled="!!action" @click="runQuick('normal-tower')">咸将塔</button>
-      <button class="quick-action" :disabled="!!action" @click="runQuick('evo-tower')">怪异塔</button>
-      <button class="quick-action" :disabled="!!action" @click="runQuick('arena')">竞技场</button>
-      <button class="quick-action primary" :disabled="!!action" @click="openDailyTaskPicker">进入任务管理</button>
-    </section>
-
-    <section v-if="selectedAccount" class="metric-grid">
-      <div class="surface metric-card">
-        <h3>阵容</h3>
-        <div v-if="team.length" class="team-grid">
-          <div v-for="member in team" :key="member.id" class="team-member">
-            <img :src="assetHref(member.avatar)" :alt="member.name" />
-            <div class="team-name">{{ member.name }}</div>
-            <div class="team-star">{{ member.star ? `${member.star}星` : '' }}</div>
+          <div id="dashboard-log-body" class="dashboard-log-body">
+            <div class="button-row mobile-log-actions">
+              <button class="btn small" type="button" @click="logs = []">清空日志</button>
+            </div>
+            <div class="log" role="log" aria-live="polite">
+              <div v-if="!logs.length" class="log-line muted">等待操作…</div>
+              <div v-for="item in logs" :key="item.id" class="log-line" :class="item.level">{{ item.message }}</div>
+            </div>
           </div>
-        </div>
-        <div v-else class="empty">—</div>
-      </div>
-      <div class="surface metric-card">
-        <h3>爬塔</h3>
-        <div class="metric-big">{{ role?.tower?.id ? `${role.tower.id} 层` : '—' }}</div>
-        <div class="metric-foot"><span>咸将塔体力</span><span>{{ role?.tower?.energy ?? '—' }}</span></div>
-        <div class="metric-foot"><span>怪异塔</span><span>{{ evoTowerSummary }}</span></div>
-      </div>
-      <div class="surface metric-card">
-        <h3>盐罐机器人</h3>
-        <div class="metric-big">{{ saltRemain }}</div>
-        <div class="metric-foot"><span>已领取</span><span>{{ Object.values(role?.bottleHelpers?.bottleHelper || {}).map((pot) => pot.obtainCnt ?? 0).join(' / ') || '—' }}</span></div>
-      </div>
-      <div class="surface metric-card">
-        <h3>挂机奖励</h3>
-        <div class="metric-big">{{ formatDuration(Number(role?.hangUp?.hangUpTime || 0)) }}</div>
-        <div class="metric-foot"><span>加钟位</span><span>{{ role?.hangUp?.helpFriend?.length || 0 }}</span></div>
-      </div>
-      <div class="surface metric-card">
-        <h3>每日任务</h3>
-        <div class="metric-big">{{ role?.dailyTask?.dailyPoint != null ? `${role.dailyTask.dailyPoint} 分` : '—' }}</div>
-        <div class="metric-foot"><span>进度</span><span>{{ dailySummary }}</span></div>
-      </div>
-    </section>
-
-    <section v-if="accounts.length" class="surface card recent-runs-card">
-      <div class="section-head">
-        <div>
-          <h2 class="section-title">最近执行</h2>
-          <p class="muted">自动记录手动任务和快捷操作的结果，只保存在本机。</p>
-        </div>
-        <button class="btn small" type="button" @click="router.push({ path: '/admin/daily-tasks', query: { panel: 'history' } })">查看全部</button>
-      </div>
-      <RunHistoryList :items="runHistory" :limit="4" compact />
-    </section>
-
-    <section v-if="accounts.length" class="surface card dashboard-log-card" :class="{ 'mobile-open': mobileLogsOpen }">
-      <div class="section-head">
-        <h2 class="section-title">日志</h2>
-        <span class="muted">{{ loading ? '正在读取角色…' : '' }}</span>
-        <button class="btn small desktop-log-clear" type="button" @click="logs = []">清空</button>
-        <button class="btn small mobile-log-toggle" type="button" aria-controls="dashboard-log-body" :aria-expanded="mobileLogsOpen" @click="mobileLogsOpen = !mobileLogsOpen">
-          {{ mobileLogsOpen ? '收起' : `${logs.length} 条` }}
-        </button>
-      </div>
-      <div id="dashboard-log-body" class="dashboard-log-body">
-        <div class="button-row mobile-log-actions">
-          <button class="btn small" type="button" @click="logs = []">清空日志</button>
-        </div>
-        <div class="log" role="log" aria-live="polite">
-          <div v-if="!logs.length" class="log-line muted">等待操作…</div>
-          <div v-for="item in logs" :key="item.id" class="log-line" :class="item.level">{{ item.message }}</div>
         </div>
       </div>
     </section>
@@ -1347,6 +1748,199 @@ onUnmounted(() => {
 <style scoped>
 .scene-section { display: grid; }
 .activity-scene-grid .scene-card { min-height: 88px; }
+.activity-scene-grid .scene-card:disabled { opacity: .72; cursor: not-allowed; }
+
+.today-hero.account-hero {
+  display: block;
+  scroll-margin-top: 86px;
+  padding: 26px 26px 22px;
+}
+.today-hero.account-hero .today-hero-top {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 22px;
+  flex-wrap: wrap;
+}
+.today-hero.account-hero .today-hero-copy { flex: 1 1 420px; }
+.today-hero.account-hero .today-hero-actions {
+  margin-top: 0;
+  align-self: flex-end;
+  flex-shrink: 0;
+}
+.today-hero.account-hero .today-hero-actions .btn:disabled { opacity: .48; cursor: not-allowed; }
+.today-hero.account-hero .today-hero-name-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 0 8px;
+}
+.today-hero.account-hero .account-hero-avatar {
+  width: 54px;
+  height: 54px;
+  flex: 0 0 54px;
+  object-fit: contain;
+}
+.today-hero.account-hero .today-hero-name-copy {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.today-hero.account-hero .today-hero-name-line h1 { margin: 0; }
+.account-hero-level {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.hero-at-glance {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
+  color: var(--sub);
+  font-size: 12px;
+}
+.hero-at-glance strong { color: var(--ink); font-size: 14px; font-variant-numeric: tabular-nums; }
+.hero-at-glance button {
+  margin-left: auto;
+  padding: 3px 0;
+  border: 0;
+  color: var(--accent);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.hero-role-overview {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 16px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
+}
+.hero-role-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.hero-role-stats {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  flex-wrap: wrap;
+}
+.hero-role-stats > div { display: grid; gap: 2px; }
+.hero-role-stats span { color: var(--sub); font-size: 11px; }
+.hero-role-stats strong {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.quick-grid.hero-quick-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: min(100%, 360px);
+}
+.metric-grid.hero-metric-grid { gap: 10px; }
+.account-hero-manager {
+  position: relative;
+  z-index: 1;
+  margin-top: 22px;
+  padding-top: 20px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
+}
+.account-hero-manager .section-head { margin-bottom: 12px; }
+.account-hero-manager .account-list-managed { margin-top: 10px; }
+.account-hero-manager > .mobile-account-toggle {
+  display: flex !important;
+  width: 100%;
+  min-height: 46px;
+  padding: 9px 0 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 0;
+  color: var(--ink);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.account-hero-manager .mobile-account-toggle-copy { display: grid; min-width: 0; gap: 2px; }
+.account-hero-manager .mobile-account-toggle-copy strong { font-size: 13px; }
+.account-hero-manager .mobile-account-toggle-copy small { color: var(--sub); font-size: 11px; }
+.account-hero-manager .mobile-account-toggle-action { flex: 0 0 auto; color: var(--accent); font-size: 12px; font-weight: 650; }
+.account-hero-manager > .section-head { display: none; }
+.account-hero-manager > .account-manager-body { display: none; }
+.account-hero-manager.mobile-open > .section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  padding-top: 10px;
+}
+.account-hero-manager.mobile-open > .section-head > div:first-child { display: none; }
+.account-hero-manager.mobile-open > .account-manager-body { display: grid; gap: 12px; padding-top: 8px; }
+
+.records-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr);
+  gap: 22px;
+}
+.records-column { min-width: 0; }
+.records-log-column {
+  padding-left: 22px;
+  border-left: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
+}
+.records-log-column .log { height: 214px; }
+
+.execution-roles-card { padding: 15px 20px; }
+.execution-roles-card .section-head { align-items: center; margin-bottom: 0; }
+.execution-roles-card.open .section-head { margin-bottom: 12px; }
+.execution-roles-card .muted { max-width: 780px; margin: 0; }
+.execution-roles-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.execution-roles-count { color: var(--sub); font-size: 12.5px; white-space: nowrap; }
+.execution-roles-actions button {
+  padding: 2px 0;
+  border: 0;
+  color: var(--accent);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.execution-roles-actions button:disabled { opacity: .45; cursor: not-allowed; }
+.catchup-account-grid.execution-account-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 0; }
+.console-task-list {
+  display: grid;
+  gap: 8px;
+  max-height: 360px;
+  margin-top: 12px;
+  overflow: auto;
+  padding-right: 3px;
+}
+.catchup-action-option.console-task-item { cursor: default; }
+.activity-step-details { margin-top: 10px; }
+.activity-step-details summary { color: var(--sub); font-size: 11.5px; cursor: pointer; }
+.activity-step-details .catchup-step-list { margin-top: 8px; }
+.catchup-account-result.stopped { border-left-color: var(--accent); }
+.catchup-result-pill.stopped {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 32%, var(--line));
+}
 
 .catchup-center {
   position: relative;
@@ -1359,6 +1953,21 @@ onUnmounted(() => {
     linear-gradient(145deg, color-mix(in srgb, var(--accent-soft) 52%, var(--raised)), var(--raised) 46%);
   box-shadow: var(--shadow);
 }
+.catchup-center.console-collapsed { padding: 13px 18px; scroll-margin-top: 86px; }
+.activity-console-collapsed {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.activity-console-collapsed > div { display: grid; min-width: 0; gap: 2px; }
+.activity-console-collapsed .catchup-kicker { margin: 0; }
+.activity-console-collapsed strong { color: var(--ink); font-size: 15px; }
+.activity-console-collapsed small { color: var(--sub); font-size: 12px; }
+.activity-console-collapsed .btn { flex: 0 0 auto; min-height: 34px; }
+.catchup-collapse-button { justify-self: start; min-height: 32px; margin-top: 2px; }
 .catchup-center::before {
   position: absolute;
   inset: 0 0 auto;
@@ -1775,10 +2384,21 @@ onUnmounted(() => {
   .catchup-heading { grid-template-columns: 1fr; }
   .catchup-reading { max-width: 320px; }
   .catchup-layout { grid-template-columns: 1fr; }
+  .catchup-account-grid.execution-account-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 680px) {
+  .execution-roles-card { padding: 12px 14px; }
+  .execution-roles-card .section-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .execution-roles-card .muted { display: none; }
+  .execution-roles-actions { justify-content: flex-start; gap: 8px; }
+  .catchup-account-grid.execution-account-grid { grid-template-columns: 1fr; }
   .catchup-center { padding: 18px 15px; border-radius: 16px; }
+  .catchup-center.console-collapsed { padding: 12px 14px; }
+  .activity-console-collapsed { gap: 10px; }
+  .activity-console-collapsed .catchup-kicker { display: none; }
+  .activity-console-collapsed strong { font-size: 14px; }
+  .activity-console-collapsed small { font-size: 11.5px; }
   .catchup-recipe-bar { align-items: flex-start; flex-wrap: wrap; }
   .catchup-saved-options { order: 3; flex-basis: 100%; }
   .catchup-save-toggle { margin-left: 0; }
@@ -1794,6 +2414,59 @@ onUnmounted(() => {
   .catchup-run-actions { display: grid; }
   .catchup-run-button,
   .catchup-retry-button { width: 100%; }
+}
+
+@media (max-width: 700px) {
+  .today-hero.account-hero .today-hero-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .today-hero.account-hero .today-hero-actions .btn.primary { grid-column: 1 / -1; }
+  .today-hero.account-hero {
+    padding: 16px 16px 6px;
+    scroll-margin-top: calc(var(--mobile-appbar-height) + 10px);
+  }
+  .today-hero.account-hero .today-hero-top { display: block; }
+  .today-hero.account-hero .today-hero-actions {
+    margin-top: 14px;
+    width: 100%;
+  }
+  .today-hero.account-hero .today-hero-name-line { gap: 9px; margin: 10px 0 6px; }
+  .today-hero.account-hero .account-hero-avatar { width: 42px; height: 42px; flex-basis: 42px; }
+  .account-hero-level { font-size: 12px; }
+  .hero-role-overview { margin-top: 14px; padding-top: 12px; gap: 10px; }
+  .hero-at-glance { gap: 6px 12px; margin-top: 10px; padding-top: 9px; font-size: 11.5px; }
+  .hero-at-glance strong { font-size: 13px; }
+  .hero-at-glance button { margin-left: auto; font-size: 11.5px; }
+  .hero-role-bar { display: grid; gap: 10px; }
+  .hero-role-stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+  .hero-role-stats span { font-size: 10.5px; }
+  .hero-role-stats strong { font-size: 13px; }
+  .quick-grid.hero-quick-grid { width: 100%; gap: 6px; }
+  .today-hero.account-hero .account-hero-manager {
+    margin-top: 12px;
+    padding-top: 0;
+  }
+  .today-hero.account-hero .account-manager > .mobile-account-toggle { padding: 12px 0; }
+  .today-hero.account-hero .account-manager.mobile-open > .section-head { padding: 0 0 10px; }
+  .today-hero.account-hero .account-manager-body { padding: 0 0 12px; }
+  .records-card { padding: 0; overflow: hidden; }
+  .records-layout { grid-template-columns: 1fr; gap: 0; }
+  .records-column.recent-runs-card { padding: 12px 14px 4px; }
+  .records-log-column {
+    margin-top: 8px;
+    padding-left: 0;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  .records-log-column .log { height: 190px; }
+}
+
+@media (max-width: 390px) {
+  .today-hero.account-hero .today-hero-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .today-hero.account-hero .today-hero-actions .btn.primary { grid-column: 1 / -1; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -77,6 +77,8 @@ export const PAGE_WRITE_COMMANDS = Object.freeze([
   'store_buy',
   'store_refresh',
   'mail_claimallattachment',
+  'collection_claimfreereward',
+  'legion_storebuygoods',
   'discount_claimreward',
   'card_claimreward',
   'task_claimdailypoint',

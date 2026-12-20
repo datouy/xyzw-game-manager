@@ -451,7 +451,7 @@ onUnmounted(() => {
           <div><span>当前生命</span><strong>{{ formatNumber(boss.currentHp) }}</strong></div>
           <div><span>最大生命</span><strong>{{ formatNumber(boss.maxHp) }}</strong></div>
         </div>
-        <p class="hint">这里只读取状态，不会主动开战。需要挑战时，请到“任务”页勾选“每日咸王考验”；完成后会自动结算并回读状态。</p>
+        <p class="hint">这里只读取状态，不会主动开战。每日任务默认包含“每日咸王考验”，会按当天星期自动匹配 BOSS 并完成 3 次挑战；如已取消勾选，可到任务页重新勾选。</p>
       </section>
 
       <section class="surface card">

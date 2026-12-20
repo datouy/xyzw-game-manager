@@ -19,6 +19,8 @@ export const BACKUP_SETTINGS_KEYS = Object.freeze([
   'xyzwTaskPlanActiveV1',
   'xyzwTaskSelectionV1',
   'xyzwTaskSelectedAccountsV1',
+  'xyzwExecutionAccountsV1',
+  'xyzwCatchupSelectedAccountsV1',
   'xyzwArenaCountV1',
   'xyzwTaskStandardRevision',
   'xyzwBlackMarketConfigV3',

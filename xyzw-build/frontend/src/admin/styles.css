@@ -186,22 +186,24 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
 .task-plan-name { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .task-plan-name .input { min-width: 0; flex: 1; min-height: 30px; }
 .task-type-option {
-  display: flex;
+  display: grid;
   min-height: 48px;
-  align-items: flex-start;
   gap: 8px;
   padding: 9px 10px;
   border: 1px solid var(--line);
   border-left: 3px solid var(--line-strong);
   border-radius: 9px;
   background: var(--raised);
-  cursor: pointer;
+  cursor: default;
 }
 .task-type-option.selected { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 55%, var(--raised)); }
+.task-type-main { display: flex; min-width: 0; align-items: flex-start; gap: 10px; cursor: pointer; }
 .task-type-option input { width: 14px; height: 14px; flex: 0 0 14px; margin: 2px 0 0; accent-color: var(--accent); }
-.task-type-option > span { display: grid; min-width: 0; gap: 2px; }
+.task-type-main > span { display: grid; min-width: 0; gap: 2px; }
 .task-type-option strong { color: var(--ink); font-size: 11px; line-height: 1.4; }
 .task-type-option small { color: var(--muted); font-size: 9.5px; line-height: 1.4; }
+.task-inline-control { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-left: 24px; color: var(--muted); font-size: 10.5px; }
+.task-inline-control > label { white-space: nowrap; }
 .daily-core-card { overflow: hidden; }
 .daily-core-grid {
   display: grid;
@@ -523,6 +525,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
 .daily-stepper { display: flex; align-items: center; gap: 5px; }
 .daily-stepper .input { width: 68px; min-height: 30px; padding: 0 7px; text-align: right; font-variant-numeric: tabular-nums; }
 .daily-stepper > span { min-width: 20px; color: var(--sub); font-size: 10.5px; }
+.recruit-count-select { width: auto; min-width: 158px; min-height: 30px; padding: 0 7px; font-size: 11px; }
 .daily-reward-option { display: flex; align-items: center; gap: 8px; margin-top: 12px; color: var(--sub); font-size: 11px; cursor: pointer; }
 .daily-reward-option input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
 
@@ -956,19 +959,20 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
   .mobile-task-inline-form .input { min-width: 130px; flex: 1; min-height: 30px; }
   .mobile-task-inline-form.arena-goal-mobile { padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); }
   .mobile-task-inline-form.arena-goal-mobile .input { width: 76px; min-width: 76px; flex: 0 0 76px; text-align: right; font-variant-numeric: tabular-nums; }
+  .mobile-task-inline-form.recruit-mobile-control { padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); }
+  .recruit-mobile-control .recruit-count-select { flex: 1; min-width: 0; min-height: 36px; }
   .mobile-check-row {
     display: grid;
-    grid-template-columns: 16px minmax(0, 1fr) auto;
-    align-items: start;
     gap: 7px;
     padding: 8px;
     border: 1px solid var(--line);
     border-radius: 8px;
     background: var(--raised);
-    cursor: pointer;
+    cursor: default;
   }
   .mobile-check-row.selected { border-color: color-mix(in srgb, var(--accent) 32%, var(--line)); background: color-mix(in srgb, var(--accent-soft) 55%, var(--raised)); }
-  .mobile-check-row > span:nth-child(2) { display: grid; min-width: 0; gap: 2px; }
+  .mobile-check-content { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: start; gap: 7px; cursor: pointer; }
+  .mobile-check-content > span:nth-child(2) { display: grid; min-width: 0; gap: 2px; }
   .mobile-check-row strong { color: var(--ink); font-size: 10.5px; line-height: 1.4; }
   .mobile-check-row small { color: var(--muted); font-size: 9px; line-height: 1.4; }
   .mobile-task-body .daily-mode-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }

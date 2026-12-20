@@ -1410,15 +1410,40 @@ export async function runMonthlyActivityFill(agent, role, options = {}) {
   };
 }
 
+// 每日咸王按星期轮换固定 BOSS（周日~周六）；role.bossId 是其他系统字段，不能用于每日挑战。
+export const DAILY_BOSS_BY_WEEKDAY = Object.freeze([9904, 9905, 9901, 9902, 9903, 9904, 9905]);
+
+export function dailyBossIdForRole(role, nowMs = Date.now()) {
+  const dailyTime = Number(role?.dailyTask?.dailyTime || 0);
+  const timestamp = dailyTime > 0 ? dailyTime : Math.floor(nowMs / 1000);
+  // 游戏按北京时间划分自然日。
+  const dayOfWeek = new Date((timestamp + 8 * 3600) * 1000).getUTCDay();
+  return DAILY_BOSS_BY_WEEKDAY[dayOfWeek] || DAILY_BOSS_BY_WEEKDAY[0];
+}
+
 export async function loadDailyBossState(agent, role) {
-  const bossId = Number(role?.bossId || 0);
-  if (!Number.isFinite(bossId) || bossId <= 0) return readDailyBossState(role, null);
+  const bossId = dailyBossIdForRole(role);
   try {
     const state = await sendCommand(agent, 'boss_getstate', { bossId }, 12000);
-    return readDailyBossState(role, state);
+    return {
+      bossId,
+      bossIdKnown: true,
+      stateAvailable: Boolean(state && typeof state === 'object' && Object.keys(state).length > 0),
+      state,
+      readOnly: false,
+      reason: '每日咸王按星期自动匹配当天 BOSS',
+    };
   } catch (error) {
     if (error?.safetyStop) throw error;
-    return { ...readDailyBossState(role, null), error: error.message || String(error) };
+    return {
+      bossId,
+      bossIdKnown: true,
+      stateAvailable: false,
+      state: null,
+      readOnly: false,
+      reason: '每日咸王按星期自动匹配当天 BOSS',
+      error: error.message || String(error),
+    };
   }
 }
 
@@ -1438,19 +1463,6 @@ function validateDailyBossBattle(response, expectedRoleId) {
 export async function runDailyBoss(agent, role, count = 1) {
   const state = await loadDailyBossState(agent, role);
   const requested = Math.max(1, Math.min(3, Math.floor(Number(count) || 1)));
-  if (!state.bossIdKnown) {
-    return {
-      ok: true,
-      skipped: true,
-      completed: 0,
-      requested,
-      bossId: state.bossId,
-      readOnly: false,
-      state,
-      attempts: [],
-      message: '角色状态没有返回 BOSS ID，未发送挑战命令',
-    };
-  }
 
   const attempts = [];
   let latestState = state;
@@ -1496,6 +1508,50 @@ export async function loadBattlePassState(agent) {
   const discovered = discoverActivities(response);
   if (!discovered.ok) throw new Error(discovered.validation?.message || '活动数据结构已变化');
   return { passes: freeBattlePasses(response), discovered, loadedAt: new Date().toISOString() };
+}
+
+function chinaDayStartSeconds(nowMs = Date.now()) {
+  const shifted = nowMs + 8 * 3600 * 1000;
+  const dayStartShifted = Math.floor(shifted / 86400000) * 86400000;
+  return Math.floor((dayStartShifted - 8 * 3600 * 1000) / 1000);
+}
+
+export async function runTreasureFreeReward(agent, role) {
+  const before = await sendCommand(agent, 'collection_goodslist', {}, 12000);
+  const beforeTime = Number(before?.storeInfo?.freeRewardTime || 0);
+  const dailyStart = Number(role?.dailyTask?.dailyTime || 0) || chinaDayStartSeconds();
+  if (beforeTime >= dailyStart) {
+    return {
+      ok: true,
+      skipped: true,
+      label: '珍宝阁珍品福利',
+      message: '今日珍宝阁免费珍品福利已领取',
+    };
+  }
+  try {
+    await sendCommand(agent, 'collection_claimfreereward', {}, 12000);
+  } catch (error) {
+    if (error?.safetyStop) throw error;
+    if (/已领取|已经领取|领取过|已领完|重复领取/.test(String(error?.message || error || ''))) {
+      return {
+        ok: true,
+        skipped: true,
+        label: '珍宝阁珍品福利',
+        message: '今日珍宝阁免费珍品福利已领取',
+      };
+    }
+    throw error;
+  }
+  await sleep(400);
+  const after = await sendCommand(agent, 'collection_goodslist', {}, 12000);
+  const afterTime = Number(after?.storeInfo?.freeRewardTime || 0);
+  const verified = afterTime > beforeTime || afterTime >= dailyStart;
+  return {
+    ok: verified,
+    skipped: false,
+    label: '珍宝阁珍品福利',
+    message: verified ? '已领取珍宝阁免费珍品福利' : '领取请求已发送，但未确认免费福利状态更新',
+  };
 }
 
 export async function claimBattlePassRewards(agent, actIds = null) {
@@ -1767,37 +1823,63 @@ function activitySnapshot(scan) {
   };
 }
 
+export const LEGION_PEARL_GOODS_ID = 6;
+export const LEGION_PEARL_DEFAULT_PRICE = 40;
+
 export async function loadLegionPearlState(agent) {
   const response = await sendCommand(agent, 'legion_storegoodslist', {}, 12000);
-  const discovered = discoverClubGoods(response, DEFAULT_ACTIVITY_REGISTRY);
-  const goods = discovered.matches.length === 1 ? discovered.matches[0] : null;
-  const purchaseCount = goods ? Number(discovered.purchaseCounts[String(goods.id)] || 0) : 0;
+  const purchaseCounts = response?.buyGoods ?? response?.purchaseMap ?? response?.buyMap ?? {};
+  const purchaseCount = Number(purchaseCounts?.[LEGION_PEARL_GOODS_ID] ?? purchaseCounts?.[String(LEGION_PEARL_GOODS_ID)] ?? 0) || 0;
   return {
-    available: Boolean(goods),
-    catalogAvailable: discovered.catalogAvailable,
-    goods,
+    available: true,
+    catalogAvailable: false,
+    goods: {
+      id: LEGION_PEARL_GOODS_ID,
+      name: '四圣宝珠碎片',
+      price: LEGION_PEARL_DEFAULT_PRICE,
+      paid: true,
+    },
     bought: purchaseCount > 0,
     purchaseCount,
-    readOnly: discovered.readOnly,
-    reason: discovered.readOnly ? '俱乐部商店只返回购买数量，商品目录与购买协议尚未验证' : '',
+    readOnly: false,
+    reason: '',
     loadedAt: new Date().toISOString(),
   };
 }
 
-export async function runWeeklyLegionPearl(agent, budget = {}) {
-  const snapshot = await loadLegionPearlState(agent);
-  if (!snapshot.available) {
-    return { ok: true, skipped: true, readOnly: true, snapshot, message: snapshot.reason || '俱乐部商店没有唯一匹配到宝珠碎片' };
+export async function runWeeklyLegionPearl(agent, options = {}) {
+  const enabled = options?.enabled === true || options?.buy === true;
+  if (!enabled) {
+    return {
+      ok: true,
+      skipped: true,
+      readOnly: true,
+      snapshot: null,
+      message: '四圣宝珠碎片默认不买；可在周活动卡片中手动开启购买',
+    };
   }
-  if (snapshot.bought) return { ok: true, skipped: true, readOnly: true, snapshot, message: '本周俱乐部宝珠碎片已经购买' };
-  const decision = clubPurchaseAllowed({ ...snapshot.goods, quantity: 1 }, budget, DEFAULT_ACTIVITY_REGISTRY);
-  if (!decision.allowed) return { ok: true, skipped: true, readOnly: true, snapshot, message: decision.reason };
+  const snapshot = await loadLegionPearlState(agent);
+  if (snapshot.bought) {
+    return { ok: true, skipped: true, snapshot, message: '本周四圣宝珠碎片已经购买' };
+  }
+  try {
+    await sendCommand(agent, 'legion_storebuygoods', { id: LEGION_PEARL_GOODS_ID }, 12000);
+  } catch (error) {
+    if (error?.safetyStop) throw error;
+    const message = error?.message || String(error);
+    if (/购买数量超出上限|超出上限/.test(message)) {
+      return { ok: true, skipped: true, snapshot, message: '本周四圣宝珠碎片已经购买' };
+    }
+    return { ok: false, skipped: false, snapshot, message: `购买四圣宝珠碎片失败：${message}` };
+  }
+  await sleep(350);
+  const after = await loadLegionPearlState(agent);
+  const verified = after.purchaseCount > snapshot.purchaseCount || after.bought;
   return {
-    ok: false,
-    skipped: true,
-    readOnly: true,
-    snapshot,
-    message: '购买协议尚未验证，本次未发送购买命令',
+    ok: verified,
+    skipped: false,
+    snapshot: after,
+    message: verified ? '已购买本周四圣宝珠碎片 ×1' : '购买请求已发送，但未确认购买次数更新',
   };
 }
 
@@ -2314,7 +2396,7 @@ export async function runChallengeActions(agent, role, options = {}) {
 
   if (settings.dailyBoss) {
     try {
-      const result = await runDailyBoss(agent, role, 1);
+      const result = await runDailyBoss(agent, role, 3);
       items.push({
         key: 'dailyBoss',
         label: '每日咸王考验',
@@ -2764,7 +2846,7 @@ export const DAILY_TASKS = Object.freeze([
     unit: '次',
     executable: true,
     cost: '第 1 次免费，第 2 次会消耗招募令',
-    description: '补齐模式也只执行 1 次免费招募；只有主动把自定义次数设为 2，才会尝试消耗自己的招募令。',
+    description: '默认执行 1 次免费招募；主动在下拉框选择 2 次时，第 2 次会消耗招募令。',
     quantityLabel: '招募次数',
     defaultQuantity: 1,
     maxQuantity: 2,
@@ -2865,28 +2947,30 @@ export const BLACK_MARKET_GOODS = Object.freeze([
   { id: 3, name: '铂金宝箱', basePrice: 625, amount: 1 },
   { id: 4, name: '进阶石', basePrice: 300, amount: 200 },
   { id: 5, name: '精铁', basePrice: 250, amount: 300 },
-  { id: 6, name: '普通鱼竿', basePrice: 2500, amount: 10 },
-  { id: 7, name: '商品 #7', basePrice: 0, amount: 1, priceVerified: false },
-  { id: 8, name: '商品 #8', basePrice: 0, amount: 1, priceVerified: false },
-  { id: 9, name: '商品 #9', basePrice: 0, amount: 1, priceVerified: false },
-  { id: 10, name: '商品 #10', basePrice: 0, amount: 1, priceVerified: false },
-  { id: 11, name: '商品 #11', basePrice: 0, amount: 1, priceVerified: false },
+  { id: 6, name: '招募令', basePrice: 2500, amount: 10 },
+  { id: 7, name: '随机红将碎片', basePrice: 400, amount: 1 },
+  { id: 8, name: '随机橙将碎片', basePrice: 300, amount: 1 },
+  { id: 9, name: '随机紫将碎片', basePrice: 200, amount: 1 },
+  { id: 10, name: '梦魇晶石', basePrice: 1000, amount: 1 },
+  { id: 11, name: '普通鱼竿', basePrice: 1000, amount: 1 },
   { id: 12, name: '黄金鱼竿', basePrice: 2500, amount: 5 },
-  { id: 13, name: '商品 #13', basePrice: 0, amount: 1, priceVerified: false },
-  { id: 14, name: '商品 #14', basePrice: 0, amount: 1, priceVerified: false },
-  { id: 15, name: '商品 #15', basePrice: 0, amount: 1, priceVerified: false },
-  { id: 16, name: '商品 #16', basePrice: 0, amount: 1, priceVerified: false },
+  { id: 13, name: '咸神门票', basePrice: 300, amount: 1 },
+  { id: 14, name: '白玉', basePrice: 1600, amount: 1 },
+  { id: 15, name: '彩玉', basePrice: 500, amount: 1 },
+  { id: 16, name: '扳手', basePrice: 800, amount: 1 },
 ]);
 
-const BLACK_MARKET_CATALOG_VERSION = 7;
+const BLACK_MARKET_CATALOG_VERSION = 8;
 const BLACK_MARKET_EXPANDED_CATALOG_VERSION = 5;
 const BLACK_MARKET_PLACEHOLDER_NAME = /^商品\s*#\d+$/;
+const BLACK_MARKET_RULE_DEFAULTS_VERSION = 8;
+const BLACK_MARKET_DEFAULT_RULE_IDS = new Set([1, 2, 3, 12]);
+const BLACK_MARKET_CATALOG_DEFAULTS_8_IDS = new Set([6, 7, 8, 9, 10, 11, 13, 14, 15, 16]);
 
 const BLACK_MARKET_DEFAULT_RULES = Object.freeze({
   1: { mustBuy: true, maxPrice: 0, discountFold: 0 },
-  2: { mustBuy: false, maxPrice: 0, discountFold: 7 },
+  2: { mustBuy: false, maxPrice: 0, discountFold: 6 },
   3: { mustBuy: true, maxPrice: 0, discountFold: 0 },
-  6: { mustBuy: false, maxPrice: 0, discountFold: 0 },
   12: { mustBuy: false, maxPrice: 0, discountFold: 7 },
 });
 
@@ -2941,7 +3025,10 @@ export function createDefaultBlackMarketConfig() {
     refreshAfterPurchase: true,
     refreshTimes: 1,
     catalog: defaultBlackMarketCatalog(),
-    rules: Object.fromEntries(Object.entries(BLACK_MARKET_DEFAULT_RULES).map(([id, rule]) => [id, { ...rule }])),
+    rules: Object.fromEntries(BLACK_MARKET_GOODS.map((goods) => [
+      goods.id,
+      { ...(BLACK_MARKET_DEFAULT_RULES[goods.id] || { mustBuy: false, maxPrice: 0, discountFold: 0 }) },
+    ])),
   };
 }
 
@@ -2950,9 +3037,12 @@ export function normalizeBlackMarketConfig(value) {
   const source = value && typeof value === 'object' ? value : {};
   const sourceVersion = Math.max(0, Math.floor(Number(source.catalogVersion) || 0));
   const hasExpandedCatalog = sourceVersion >= BLACK_MARKET_EXPANDED_CATALOG_VERSION;
+  const migrateCatalogDefaults = sourceVersion > 0 && sourceVersion < BLACK_MARKET_CATALOG_VERSION;
+  const migrateRuleDefaults = sourceVersion < BLACK_MARKET_RULE_DEFAULTS_VERSION;
   const catalog = { ...defaults.catalog };
   for (const [rawId, rawGoods] of Object.entries(source.catalog || {})) {
     const id = Math.floor(Number(rawGoods?.id ?? rawId));
+    if (migrateCatalogDefaults && BLACK_MARKET_CATALOG_DEFAULTS_8_IDS.has(id)) continue;
     if (!hasExpandedCatalog && !defaults.catalog[id] && !Number(source.rules?.[id]?.mustBuy) && !Number(source.rules?.[id]?.maxPrice)) continue;
     const goods = normalizeBlackMarketGoods({ ...rawGoods, id: rawGoods?.id ?? rawId });
     if (!goods) continue;
@@ -2971,7 +3061,8 @@ export function normalizeBlackMarketConfig(value) {
   const rules = {};
   for (const id of Object.keys(catalog).map(Number)) {
     const fallback = defaults.rules[id] || { mustBuy: false, maxPrice: 0, discountFold: 0 };
-    const useResetRule = !hasExpandedCatalog;
+    const useResetRule = !hasExpandedCatalog
+      || (migrateRuleDefaults && BLACK_MARKET_DEFAULT_RULE_IDS.has(id));
     const rawRule = useResetRule ? {} : (source.rules?.[id] || source.rules?.[String(id)] || {});
     const hasSourceRule = !useResetRule && Object.keys(rawRule).length > 0;
     const migrated = hasSourceRule
@@ -3293,6 +3384,7 @@ export const BENEFIT_CLAIM_OPTIONS = Object.freeze([
   { key: 'studyChallenge', label: '咸鱼大冲关自动答题' },
   { key: 'taskRewards', label: '任务奖励（单项任务、日活跃、周活跃）' },
   { key: 'signIn', label: '福利活动签到' },
+  { key: 'collectionFree', label: '珍宝阁珍品福利' },
   { key: 'legionSignIn', label: '俱乐部每日签到' },
   { key: 'dailySpecial', label: '每日特惠免费礼包' },
   { key: 'privilegeCard', label: '尊享特权福利卡' },
@@ -3424,6 +3516,21 @@ export async function runBenefitClaims(agent, role, options = {}) {
     }
   }
 
+  if (settings.collectionFree) {
+    try {
+      const result = await runTreasureFreeReward(agent, role);
+      items.push({
+        key: 'collectionFree',
+        label: '珍宝阁珍品福利',
+        ok: result.ok,
+        message: result.message,
+      });
+    } catch (error) {
+      if (error?.safetyStop) throw error;
+      items.push({ key: 'collectionFree', label: '珍宝阁珍品福利', ok: false, message: error.message });
+    }
+  }
+
   const failed = items.filter((item) => !item.ok);
   const detail = items.length === 1 ? items[0].message : items.map((item) => `${item.label}：${item.message}`).join('；');
   return {
@@ -3465,7 +3572,11 @@ export async function runDailyPlan(agent, role, options = {}) {
       continue;
     }
 
-    if (task.id === 4 && Number(progress.current) >= 1) {
+    // 招募默认只领首次免费次数；用户在下拉框明确选择 2 次时才补第 2 次。
+    const recruitRequested = task.id === 4
+      ? Math.max(1, Math.min(task.maxQuantity || 2, Math.floor(Number(counts[4] ?? task.defaultQuantity ?? 1)) || 1))
+      : 0;
+    if (task.id === 4 && Number(progress.current) >= recruitRequested) {
       items.push({
         id: task.id,
         label: task.label,
@@ -3473,7 +3584,9 @@ export async function runDailyPlan(agent, role, options = {}) {
         skipped: true,
         current: progress.current,
         target: progress.target,
-        message: '已使用首次免费招募，已跳过第二次招募',
+        message: recruitRequested <= 1
+          ? '已使用首次免费招募，已跳过第二次招募'
+          : `已完成 ${progress.current}/${recruitRequested} 次招募`,
       });
       continue;
     }
@@ -3481,6 +3594,8 @@ export async function runDailyPlan(agent, role, options = {}) {
     let quantity;
     if (arenaProgress) {
       quantity = arenaProgress.remaining;
+    } else if (task.id === 4) {
+      quantity = Math.max(1, recruitRequested - Number(progress.current || 0));
     } else if (mode === 'custom') {
       quantity = Math.floor(Number(counts[task.id] ?? task.defaultQuantity));
       quantity = Math.max(1, Math.min(task.maxQuantity || 99, quantity));
