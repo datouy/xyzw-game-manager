@@ -342,7 +342,7 @@ export function createBackgroundSchedulerClient({
     if (started) return boot;
     started = true;
     onSettings = () => { syncSettings().catch(() => refresh()); };
-    onCredentials = () => { syncSettings().catch(() => refresh()); };
+    onCredentials = () => { refresh().catch(() => {}); };
     eventTarget?.addEventListener?.('xyzw:automation-settings', onSettings);
     eventTarget?.addEventListener?.('xyzw:credentials-changed', onCredentials);
     boot = (async () => {
