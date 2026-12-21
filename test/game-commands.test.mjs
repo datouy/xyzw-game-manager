@@ -421,7 +421,7 @@ test('weekly activity claims only explicit zero-price goods and verifies them', 
   assert.deepEqual(calls[1].body, { activityId: 8, goodsIndex: 0, buyNum: 1 });
 });
 
-test('unknown prices and club purchases stay read-only', async () => {
+test('unknown prices stay read-only and explicitly enabled club pearl purchase is verified', async () => {
   const unknownPrice = fakeAgent({
     activity_get: {
       code: 0,
@@ -435,20 +435,23 @@ test('unknown prices and club purchases stay read-only', async () => {
   assert.equal(weekly.skipped, true);
   assert.deepEqual(commandNames(unknownPrice.calls), ['activity_get']);
 
+  let pearlReads = 0;
   const club = fakeAgent({
-    legion_storegoodslist: {
+    legion_storegoodslist: () => ({
       code: 0,
       body: {
-        goodsList: [{ id: 6, name: '宝珠碎片', price: 100 }],
-        buyGoods: { 6: 0 },
+        goodsList: [{ id: 6, name: '四圣宝珠碎片', price: 40 }],
+        buyGoods: { 6: pearlReads++ ? 1 : 0 },
       },
-    },
+    }),
+    legion_storebuygoods: { code: 0, body: {} },
   });
-  const pearl = await runWeeklyLegionPearl(club.agent, { enabled: true, maxQuantity: 1, maxPrice: 100 });
-  assert.equal(pearl.readOnly, true);
-  assert.equal(pearl.skipped, true);
-  assert.match(pearl.message, /购买协议尚未验证/);
-  assert.deepEqual(commandNames(club.calls), ['legion_storegoodslist']);
+  const pearl = await runWeeklyLegionPearl(club.agent, { enabled: true });
+  assert.equal(pearl.ok, true);
+  assert.equal(pearl.skipped, false);
+  assert.match(pearl.message, /已购买本周四圣宝珠碎片/);
+  assert.deepEqual(commandNames(club.calls), ['legion_storegoodslist', 'legion_storebuygoods', 'legion_storegoodslist']);
+  assert.deepEqual(club.calls[1].body, { id: 6 });
 });
 
 test('daily boss challenges with verified response while mainline stays read-only', async () => {
@@ -606,8 +609,8 @@ test('default black market rules follow the configured buying thresholds', () =>
 
   assert.equal(evaluateBlackMarketRule(config.catalog[1], offer(1), config.rules[1]), true);
   assert.equal(evaluateBlackMarketRule(config.catalog[3], offer(1), config.rules[3]), true);
-  assert.equal(evaluateBlackMarketRule(config.catalog[2], offer(0.7), config.rules[2]), true);
-  assert.equal(evaluateBlackMarketRule(config.catalog[2], offer(0.8), config.rules[2]), false);
+  assert.equal(evaluateBlackMarketRule(config.catalog[2], offer(0.6), config.rules[2]), true);
+  assert.equal(evaluateBlackMarketRule(config.catalog[2], offer(0.7), config.rules[2]), false);
   assert.equal(evaluateBlackMarketRule(config.catalog[12], offer(0.7), config.rules[12]), true);
   assert.equal(evaluateBlackMarketRule(config.catalog[12], offer(0.8), config.rules[12]), false);
 });
