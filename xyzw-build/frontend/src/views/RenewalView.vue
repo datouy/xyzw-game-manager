@@ -178,7 +178,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <main class="page">
+  <main class="page tool-page renewal-page">
     <PageHeader
       title="重启盐罐"
       subtitle="盐罐计时重置为 8 小时 · 不领取罐子"
@@ -217,51 +217,19 @@ onMounted(() => {
       <h2 class="card-heading"><span class="dot"></span>任务</h2>
       <div class="task-list">
         <div class="task-item">
-          <div class="task-icon">🏺</div>
+          <div class="task-icon">罐</div>
           <div class="task-copy">
             <div class="task-title">盐罐机器人重启</div>
             <div class="task-description">
-              <code>bottlehelper_stop</code> + <code>bottlehelper_start</code>，把当前计时重置为 8 小时；<b>不领罐</b>
+              停止后重新启动，把计时重置为 8 小时；不领取罐子。
             </div>
           </div>
-          <span class="pill ok task-status">已验证可用</span>
-        </div>
-        <div class="task-item">
-          <div class="task-icon">⏳</div>
-          <div class="task-copy">
-            <div class="task-title">挂机加钟</div>
-            <div class="task-description">
-              <code>system_mysharecallback</code> 本身没有回执——服务器只回一条 <code>syncresp</code>（增量 role），
-              等 <code>…resp</code> 必然超时。发出去就算成功，加没加上要看「挂机加钟位」；
-              4 个位子都还有剩余时，再分享也塞不进去
-            </div>
-          </div>
-          <span class="pill task-status">无回执（非失效）</span>
-        </div>
-        <div class="task-item">
-          <div class="task-icon">🗼</div>
-          <div class="task-copy">
-            <div class="task-title">爬塔 / 怪异塔</div>
-            <div class="task-description">
-              <code>fight_starttower</code> 存在，但只在游戏端停在塔界面时生效，外部连接时好时坏 → 已移除
-            </div>
-          </div>
-          <span class="pill err task-status">场景依赖</span>
-        </div>
-        <div class="task-item">
-          <div class="task-icon">🌙</div>
-          <div class="task-copy">
-            <div class="task-title">梦境购买 / 领钥匙 / 合成 / 竞技场</div>
-            <div class="task-description">
-              原版命令（<code>nightmare_*</code>、<code>evotower_*</code>、<code>arena_*</code>）在本服全部超时 → 已移除
-            </div>
-          </div>
-          <span class="pill err task-status">已失效</span>
+          <span class="pill ok task-status">可用</span>
         </div>
       </div>
       <div class="button-row mt12 no-margin">
         <button class="primary" :disabled="running" @click="runSelected">
-          ⚡ {{ running ? '执行中…' : '对选中账号重启盐罐' }}
+          {{ running ? '执行中…' : '重启选中账号' }}
         </button>
         <button @click="logs = []">清空日志</button>
       </div>
@@ -290,12 +258,9 @@ onMounted(() => {
       <LogPanel :entries="logs" :show-time="true" placeholder="(等待操作…)" />
     </section>
 
-    <section class="card">
-      <h2 class="card-heading"><span class="dot"></span>常驻自动（不用点）</h2>
-      <div class="hint">
-        已经装了 Windows 计划任务 <code>XYZW-Salt-KeepAlive</code>：<b>每 60 分钟</b>静默重启盐罐，把计时重置为 8 小时，开机也在。<br />
-        查看：<code>Get-ScheduledTaskInfo -TaskName 'XYZW-Salt-KeepAlive'</code>　日志：<code>logs\salt-daemon.log</code>
-      </div>
-    </section>
+    <details class="card soft-details auto-card">
+      <summary class="card-heading"><span class="dot"></span>后台自动守护</summary>
+      <p class="hint">每 60 分钟自动重启一次盐罐，开机后也会继续运行。</p>
+    </details>
   </main>
 </template>

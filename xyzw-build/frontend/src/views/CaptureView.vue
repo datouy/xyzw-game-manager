@@ -9,7 +9,7 @@ import { hydrateCredentials, saveCapturedAccount } from '../lib/tokens.js';
 const links = [
   { href: '/admin/dashboard', label: '← 控制台' },
   { href: '/clean-tokens.html', label: 'Token 清理' },
-  { href: '/xyzw-batch.html', label: '批量工具' },
+  { href: '/xyzw-batch.html', label: '重启盐罐' },
 ];
 
 const status = ref({ running: false, proxyPort: 8899, accounts: [], log: [] });
@@ -322,7 +322,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="page">
+  <main class="page tool-page capture-page">
     <PageHeader
       title="微信登录自动抓号"
       subtitle="不用寻找或打开 bin 文件。点击一次，自动读取微信小游戏登录凭据、生成 Token 并保存到本机。"
@@ -330,7 +330,7 @@ onUnmounted(() => {
     />
 
     <section class="card">
-      <h2 class="card-heading"><span class="dot"></span>一键微信登录</h2>
+      <h2 class="card-heading"><span class="dot"></span>微信登录抓取</h2>
       <div class="hero-state">
         <div>
           <p class="state-value" :class="autoFlow === 'success' ? 'on' : autoFlow === 'error' ? 'error' : autoFlow === 'running' ? 'on' : 'off'">
@@ -338,17 +338,17 @@ onUnmounted(() => {
           </p>
           <div class="hint">
             {{ autoFlow === 'running'
-              ? '微信打开后进入《咸鱼之王》。每切换一个账号就抓一个；全部切换完成后点击“完成并保存”。同一角色重复重连只会覆盖，不会重复增加。'
+              ? '在微信里进入《咸鱼之王》并切换账号；结束后点“完成并保存”。'
               : autoFlow === 'success'
                 ? '账号已经写入本机列表，现在可以返回控制台执行任务。'
                 : autoFlow === 'error'
                   ? (autoError || '可以重试，或使用下方高级手动控制。')
-                  : '首次会安装当前 Windows 用户专用的本地证书；之后点击即可启动。' }}
+                  : '首次会安装本机安全证书。' }}
           </div>
         </div>
         <div class="hero-actions">
           <button class="primary" :disabled="autoBusy || serviceError" @click="runAutoLogin">
-            {{ autoFlow === 'starting' ? '正在准备…' : autoFlow === 'running' ? '正在等待登录…' : autoFlow === 'processing' ? '正在保存…' : '💬 微信登录并自动抓取' }}
+            {{ autoFlow === 'starting' ? '正在准备…' : autoFlow === 'running' ? '正在等待登录…' : autoFlow === 'processing' ? '正在保存…' : '微信登录并抓取' }}
           </button>
           <button
             v-if="autoFlow === 'running' && autoFreshAccounts.length"
@@ -363,12 +363,6 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <ol class="steps">
-        <li><b>点击上方按钮</b>，等待微信自动打开。</li>
-        <li>进入《咸鱼之王》后直接在游戏内切换目标角色；只有切号后游戏没有重新发起连接时，才需要退出小游戏再进入。</li>
-        <li>抓号会同步读取游戏内昵称、服务器和真实 roleId；全部切换完成后点击“完成并保存”，旧记录会按 roleId 合并。</li>
-      </ol>
-
       <div v-if="autoSavedAccounts.length" class="notice">
         <strong>已保存 {{ autoSavedAccounts.length }} 个账号：</strong>
         <span v-for="(account, index) in autoSavedAccounts" :key="account.roleId">
@@ -382,43 +376,50 @@ onUnmounted(() => {
           :download="autoAccount.binFile"
         >下载 bin（用于手机导入）</a>
       </div>
-      <div class="notice">
-        <strong>bin 由工具自动处理，不需要手动寻找。</strong>
-        抓到的原始登录请求只会保存在当前电脑的本地临时目录；转换完成后写入你的账号列表，不上传云端。
-      </div>
-    </section>
-
-    <section class="card">
-      <h2 class="card-heading"><span class="dot"></span>高级手动控制</h2>
-      <p class="hint mb8">自动流程失败、需要一次抓多个账号，或正在排错时使用这里。普通用户不需要展开这些步骤。</p>
-      <div class="hero-state">
-        <div>
-          <p class="state-value" :class="serviceError ? 'error' : status.running ? 'on' : 'off'">
-            {{ serviceError ? '服务未响应' : status.running ? '抓号中…' : '未开启' }}
-          </p>
-          <div class="hint">
-            {{
-              status.running
-                ? `系统代理已指向 127.0.0.1:${status.proxyPort}，去游戏里登录或切号吧`
-                : serviceError
-                  ? '无法连接本地服务，请确认 serve.mjs 正在运行'
-                  : '点「开始抓号」后，会自动把系统代理指向本地 MITM，并监听新的登录请求'
-            }}
+      <details class="card-disclosure">
+        <summary>查看登录步骤</summary>
+        <div class="card-disclosure-body">
+          <ol class="steps">
+            <li><b>点击上方按钮</b>，等待微信自动打开。</li>
+            <li>进入《咸鱼之王》后切换目标角色；切号后没有重新连接时，退出小游戏再进入。</li>
+            <li>全部切换完成后点击“完成并保存”，同一角色会按 roleId 合并。</li>
+          </ol>
+          <div class="notice">
+            bin 自动保存到本机并在需要时用于续签；登录请求不会上传云端。
           </div>
         </div>
-        <div class="hero-actions">
-          <button class="primary" :disabled="status.running || starting || serviceError" @click="startCapture">
-            ▶ 开始抓号
-          </button>
-          <button :disabled="!status.running" @click="launchWeChat">💬 打开微信</button>
-          <button class="danger" :disabled="!status.running" @click="stopCapture">■ 停止</button>
-        </div>
-      </div>
-      <div class="notice">
-        <strong>注意</strong>：开启后直接在游戏内切换角色即可；如果目标角色没有产生新的连接，再退出小游戏重新进入。
-        抓完记得点「停止」，系统代理会恢复原样。
-      </div>
+      </details>
     </section>
+
+    <details class="card card-disclosure">
+      <summary><span class="card-heading"><span class="dot"></span>高级手动控制</span></summary>
+      <div class="card-disclosure-body">
+        <div class="hero-state">
+          <div>
+            <p class="state-value" :class="serviceError ? 'error' : status.running ? 'on' : 'off'">
+              {{ serviceError ? '服务未响应' : status.running ? '抓号中…' : '未开启' }}
+            </p>
+            <div class="hint">
+              {{
+                status.running
+                  ? `系统代理已指向 127.0.0.1:${status.proxyPort}，可以继续登录或切号`
+                  : serviceError
+                    ? '无法连接本地服务，请确认 serve.mjs 正在运行'
+                    : '用于自动流程失败或排错'
+              }}
+            </div>
+          </div>
+          <div class="hero-actions">
+            <button class="primary" :disabled="status.running || starting || serviceError" @click="startCapture">
+              开始抓号
+            </button>
+            <button :disabled="!status.running" @click="launchWeChat">打开微信</button>
+            <button class="danger" :disabled="!status.running" @click="stopCapture">停止</button>
+          </div>
+        </div>
+        <div class="notice">抓完后停止服务，系统代理会恢复。</div>
+      </div>
+    </details>
 
     <section class="card">
       <h2 class="card-heading">
@@ -429,7 +430,6 @@ onUnmounted(() => {
         <button class="small" @click="poll">刷新</button>
         <button class="danger small" @click="clearAccounts">清空列表</button>
       </div>
-      <p class="hint mb8">账号数量按游戏返回的真实 roleId 去重；同一微信 UID 下的多个角色会分别保留，并显示游戏内昵称。</p>
       <div v-if="historicalAccounts.length" class="notice mb12">
         列表会保留上次抓号记录；标有「历史」的 {{ historicalAccounts.length }} 个账号不是本次抓到的，请按抓取时间确认。
       </div>
@@ -468,25 +468,27 @@ onUnmounted(() => {
     </section>
 
     <section class="card">
-      <h2 class="card-heading">
-        <span class="dot"></span>本次抓到的游戏命令 <span class="count-pill">{{ commands.length }}</span>
-      </h2>
-      <p class="hint mb8">
-        这些是游戏客户端真实发出的协议命令（已解密）。点「挑战」「领取」「商店购买」等按钮后，
-        这里就会多出对应命令名——用它就能把怪异塔 / 梦境购买的真实接口定死。
-      </p>
-      <div class="table-scroll">
-        <table>
-          <thead><tr><th>命令</th><th>次数</th></tr></thead>
-          <tbody>
-            <tr v-if="!commands.length"><td colspan="2" class="empty-cell">还没有抓到命令</td></tr>
-            <tr v-for="command in sortedCommands" :key="command.cmd">
-              <td><code>{{ command.cmd }}</code></td>
-              <td>{{ command.count }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <details class="card-disclosure">
+        <summary>
+          <span class="card-heading">
+            <span class="dot"></span>游戏命令 <span class="count-pill">{{ commands.length }}</span>
+          </span>
+        </summary>
+        <div class="card-disclosure-body">
+          <div class="table-scroll command-table-scroll">
+            <table>
+              <thead><tr><th>命令</th><th>次数</th></tr></thead>
+              <tbody>
+                <tr v-if="!commands.length"><td colspan="2" class="empty-cell">还没有抓到命令</td></tr>
+                <tr v-for="command in sortedCommands" :key="command.cmd">
+                  <td><code>{{ command.cmd }}</code></td>
+                  <td>{{ command.count }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </details>
     </section>
 
     <section class="card">
@@ -494,17 +496,5 @@ onUnmounted(() => {
       <LogPanel :entries="logEntries" />
     </section>
 
-    <section class="card">
-      <h2 class="card-heading"><span class="dot"></span>怎么用（3 步）</h2>
-      <ol class="steps">
-        <li>点 <b>开始抓号</b>（会自动开系统代理 + 起本地 MITM）</li>
-        <li>微信里 <b>退出小游戏 → 重新打开「咸鱼之王」</b>，或者直接在游戏里 <b>切换账号</b>（切一次 = 抓一个号）</li>
-        <li>看到列表里出现账号后点 <b>全部写入主程序</b>，然后 <b>停止</b>，回主程序 Token 管理就能看到</li>
-      </ol>
-      <div class="notice">
-        游戏内切换角色时，客户端会重新连接 <code>/agent</code>，这里会直接读取真实 roleId 和昵称；
-        同一微信 UID 下的不同角色不会被误合并，同一真实角色重复出现只保留最新 Token。
-      </div>
-    </section>
   </main>
 </template>

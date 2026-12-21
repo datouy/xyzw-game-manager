@@ -214,7 +214,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <main class="page">
+  <main class="page tool-page clean-page">
     <PageHeader
       title="Token 清理"
       subtitle="把抓包时自激产生的垃圾 token 清掉，只保留真实账号"
@@ -230,27 +230,27 @@ onMounted(async () => {
         </div>
         <div class="stat-card real">
           <div class="stat-number">{{ realCount }}</div>
-          <div class="stat-label">真实账号（token 里有 roleToken）</div>
+          <div class="stat-label">真实账号</div>
         </div>
         <div class="stat-card junk">
           <div class="stat-number">{{ junkCount }}</div>
-          <div class="stat-label">垃圾（错误包 / 空 token）</div>
+          <div class="stat-label">无效凭证</div>
         </div>
       </div>
       <div class="button-row">
-        <button class="primary" @click="cleanJunk(false)">一键清理垃圾（只留真实账号）</button>
+        <button class="primary" @click="cleanJunk(false)">清理无效项</button>
         <button @click="saveNames">保存名称修改</button>
         <button @click="reload">重新读取</button>
         <button class="danger small" @click="clearAll">清空全部</button>
       </div>
-      <div class="hint mt8">
-        判定规则：token 能解析成 JSON 且含 <code>roleToken</code> 才算真实账号；
-        <code>{&quot;code&quot;:200020,&quot;error&quot;:&quot;出了点小问题&quot;}</code> 这类错误包一律算垃圾。
-      </div>
+      <details class="soft-details mt8">
+        <summary>判定规则</summary>
+        <p>能解析出 <code>roleToken</code> 的才算真实账号；错误包和空凭证会被清理。</p>
+      </details>
     </section>
 
     <section class="card">
-      <h2 class="card-heading"><span class="dot"></span>账号列表（可改名）</h2>
+      <h2 class="card-heading"><span class="dot"></span>账号</h2>
       <div class="table-scroll clean-table">
         <table>
           <thead><tr><th>判定</th><th>名称</th><th>Token 摘要</th><th>操作</th></tr></thead>

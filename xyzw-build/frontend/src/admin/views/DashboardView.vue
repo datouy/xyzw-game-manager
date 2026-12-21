@@ -108,11 +108,6 @@ const avatarSrc = assetHref('/icons/xiaoyugan.png');
 let captureTimer = null;
 let logId = 0;
 
-const todayLabel = computed(() => new Intl.DateTimeFormat('zh-CN', {
-  month: 'long',
-  day: 'numeric',
-  weekday: 'long',
-}).format(new Date()));
 const filteredAccounts = computed(() => {
   const keyword = accountSearch.value.trim().toLowerCase();
   if (!keyword) return accounts.value;
@@ -1177,10 +1172,6 @@ onUnmounted(() => {
     <section id="account-manager" class="today-hero surface account-hero" aria-labelledby="today-title">
       <div class="today-hero-top">
         <div class="today-hero-copy">
-          <div class="today-eyebrow">
-            <span>{{ todayLabel }}</span>
-            <span class="today-safe-pill"><i aria-hidden="true"></i> 本地安全运行</span>
-          </div>
           <div class="today-hero-name-line">
             <img v-if="selectedAccount" class="account-hero-avatar" :src="avatarSrc" alt="" />
             <div class="today-hero-name-copy">
@@ -1197,7 +1188,7 @@ onUnmounted(() => {
         <div class="today-hero-actions">
           <template v-if="accounts.length">
             <button class="btn primary large" type="button" :disabled="!canRunDailyNow" @click="runHomeActivity('daily')">
-              做日常 <span aria-hidden="true">→</span>
+              做日常
             </button>
             <button class="btn large" type="button" :disabled="!canRunCatchupNow" @click="runCatchupNow">一键收菜</button>
             <button class="btn large" type="button" :disabled="Boolean(runningActivity)" @click="openDailyTaskPicker">任务设置</button>
@@ -1374,7 +1365,6 @@ onUnmounted(() => {
       <div class="section-head">
         <div>
           <h2 id="execution-roles-title" class="section-title">执行角色</h2>
-          <p class="muted">日常和收菜共用这份角色选择；同一微信号内依次执行。</p>
         </div>
         <div class="execution-roles-actions">
           <span class="execution-roles-count">已选 {{ executionSelectedAccounts.length }} / {{ accounts.length }}</span>
@@ -1409,11 +1399,10 @@ onUnmounted(() => {
       <div v-if="!accounts.length" class="catchup-empty-inline">还没有角色，添加游戏角色后即可在这里勾选执行。</div>
     </section>
 
-    <section class="scene-section" aria-label="活动与任务入口">
+    <section v-if="!STANDALONE_MOBILE" class="scene-section" aria-label="活动与任务入口">
       <div class="section-head">
         <div>
-          <h2 class="section-title">活动任务</h2>
-          <p class="muted">使用上方已勾选的执行角色。日常、周常和月度会直接在当前页执行任务页里勾选的项目；一键收菜可在下方配置收菜内容后执行。</p>
+          <h2 class="section-title">快捷执行</h2>
         </div>
       </div>
       <div class="scene-grid activity-scene-grid">
@@ -1430,7 +1419,7 @@ onUnmounted(() => {
             <strong>{{ group.label }}</strong>
             <small>{{ group.selectedTasks.length ? `已选 ${group.selectedTasks.length} 项 · ${executionSelectedAccounts.length} 个角色` : '还没有勾选任务，去任务页勾选' }}</small>
           </span>
-          <span class="scene-arrow">{{ runningActivity === group.key ? '执行中…' : '立即执行 →' }}</span>
+          <span class="scene-arrow">{{ runningActivity === group.key ? '执行中…' : '执行' }}</span>
         </button>
         <button class="scene-card" type="button" @click="openCatchupWorkspace">
           <span class="scene-icon ok">收</span>
@@ -1438,7 +1427,7 @@ onUnmounted(() => {
             <strong>一键收菜</strong>
             <small>{{ catchupRecipeLabel }} · {{ catchupSteps.length }} 项步骤 · {{ executionSelectedAccounts.length }} 个角色</small>
           </span>
-          <span class="scene-arrow">配置并执行 →</span>
+          <span class="scene-arrow">配置</span>
         </button>
       </div>
     </section>
@@ -1714,7 +1703,6 @@ onUnmounted(() => {
           <div class="section-head">
             <div>
               <h2 class="section-title">最近执行</h2>
-              <p class="muted">自动记录手动任务和快捷操作的结果，只保存在本机。</p>
             </div>
             <button class="btn small" type="button" @click="router.push({ path: '/admin/daily-tasks', query: { panel: 'history' } })">查看全部</button>
           </div>

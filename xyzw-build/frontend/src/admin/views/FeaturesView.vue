@@ -272,22 +272,20 @@ onUnmounted(() => {
   <div class="page-stack feature-center">
     <div class="page-heading">
       <div>
-        <div class="page-kicker">只读状态中心</div>
-        <h1 class="page-title">状态中心</h1>
-        <p class="page-desc">查看账号安全、活动、资源和运行状态。本页只读取信息，不会消费资源或发起战斗。</p>
+        <h1 class="page-title">状态</h1>
       </div>
       <div class="button-row">
         <select class="select" :value="selectedKey" @change="select(accounts.find((row) => accountKey(row) === $event.target.value))">
           <option v-for="account in accounts" :key="accountKey(account)" :value="accountKey(account)">{{ account.name || '未命名角色' }}</option>
         </select>
-        <button class="btn primary" :disabled="loading || !selectedAccount" @click="load">{{ loading ? '读取中…' : '读取真实状态' }}</button>
+        <button class="btn primary" :disabled="loading || !selectedAccount" @click="load">{{ loading ? '读取中…' : '读取状态' }}</button>
       </div>
     </div>
 
     <div v-if="message" class="status-bar"><span class="status-dot"></span>{{ message }}</div>
 
-    <section class="surface card">
-      <div class="section-head"><h2 class="section-title">安全边界</h2><span class="pill" :class="credential.secure ? 'ok' : 'warn'">{{ credential.kind }}</span></div>
+    <section class="surface card feature-overview">
+      <div class="section-head"><h2 class="section-title">运行状态</h2><span class="pill" :class="credential.secure ? 'ok' : 'warn'">{{ credential.kind }}</span></div>
       <div class="feature-status-grid">
         <div><strong>凭证仓库</strong><span>{{ credential.secure ? '本机加密' : '内存降级' }}</span><small>{{ credential.error || credential.phase }}</small></div>
         <div><strong>后台常驻</strong><span>{{ serviceLabel }}</span><small>{{ serviceDetail }}</small></div>
@@ -465,10 +463,10 @@ onUnmounted(() => {
       </section>
     </template>
 
-    <section v-else class="surface card empty">读取真实状态后显示结果。</section>
+    <section v-else class="surface card empty">暂无状态</section>
 
-    <section class="surface card">
-      <div class="section-head"><h2 class="section-title">账号健康与运行历史</h2><span class="pill" :class="health && servicePhase === 'ready' ? 'ok' : 'warn'">{{ health && servicePhase === 'ready' ? '后台数据' : '未连接' }}</span></div>
+    <section class="surface card feature-history">
+      <div class="section-head"><h2 class="section-title">运行记录</h2><span class="pill" :class="health && servicePhase === 'ready' ? 'ok' : 'warn'">{{ health && servicePhase === 'ready' ? '后台数据' : '未连接' }}</span></div>
       <div v-if="health?.accounts?.length" class="feature-list">
         <div v-for="row in health.accounts" :key="row.key" class="feature-row">
           <strong>{{ row.name }}</strong>
@@ -478,7 +476,7 @@ onUnmounted(() => {
           <span>续签 {{ formatTime(row.summary.lastTokenRefreshAt) }}</span>
         </div>
       </div>
-      <p v-else class="hint">后台服务运行后会显示跨天成功、失败、重连和续签时间。</p>
+      <p v-else class="hint">暂无后台记录</p>
     </section>
   </div>
 </template>

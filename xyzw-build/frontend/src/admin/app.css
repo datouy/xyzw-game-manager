@@ -1,6 +1,7 @@
 @import './styles.css';
 @import './polish.css';
 @import '../mobile-clean.css';
+@import '../clean.css';
 
 .invisible-input {
   position: absolute;

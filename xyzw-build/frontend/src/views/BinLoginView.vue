@@ -18,7 +18,7 @@ const links = STANDALONE_MOBILE
   ? [{ href: `${pageHref('/console.html')}#/admin/dashboard`, label: '← 返回控制台' }]
   : [
       { href: '/admin/dashboard', label: '← 返回控制台' },
-      { href: '/xyzw-batch.html', label: '批量工具 →' },
+      { href: '/xyzw-batch.html', label: '重启盐罐' },
       { href: '/clean-tokens.html', label: 'Token 清理' },
     ];
 
@@ -497,12 +497,8 @@ onMounted(() => {
           <span class="dropzone-title">{{ batchBusy ? batchProgress : '选择 bin 文件' }}</span>
           <span class="dropzone-hint">支持一次选择多个文件</span>
         </button>
-        <div v-if="STANDALONE_MOBILE" class="hint mt8">
-          没有 bin 时，可在电脑端自动抓号后传回手机，或直接粘贴 Token。
-        </div>
-        <div v-else class="hint mt8">
-          没有 bin 时，使用“微信登录自动抓号”即可自动生成并保存在本机。
-        </div>
+        <p v-if="STANDALONE_MOBILE" class="inline-help">没有 bin？可直接粘贴 Token。</p>
+        <p v-else class="inline-help">没有 bin？<a href="/capture.html">微信自动抓号</a></p>
       </div>
 
       <div v-else role="tabpanel">
@@ -543,7 +539,7 @@ onMounted(() => {
       </div>
       <div class="button-row mt12 no-margin">
         <button class="primary" :disabled="regeneratingAll || !rows.length" @click="regenerateAllTokens">
-          {{ regeneratingAll ? '正在全部重新生成…' : '全部一键重新生成 Token' }}
+          {{ regeneratingAll ? '正在重新生成…' : '重新生成全部 Token' }}
         </button>
         <a class="nav-link" :href="`${pageHref('/console.html')}#/admin/dashboard`">打开 Token 管理 →</a>
         <button @click="reloadSaved">重新读取已保存账号</button>

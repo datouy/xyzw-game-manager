@@ -2373,14 +2373,13 @@ async function consumeRequestedGroupRun() {
     <section class="surface card task-quick-launcher" aria-labelledby="task-quick-launch-title">
       <div class="task-quick-launch-head">
         <div>
-          <span class="task-quick-launch-kicker">DIY 任务</span>
-          <h2 id="task-quick-launch-title">我勾选的活动，点一下就开始</h2>
-          <p>在下方按自己的需要勾选任务。点对应活动后，只执行这个分组里已经勾选的项目；取消勾选的任务不会执行。</p>
+          <h2 id="task-quick-launch-title">快捷执行</h2>
+          <p>只执行当前分组里已勾选的任务。</p>
         </div>
         <div class="task-quick-launch-account">
           <span>本次执行账号</span>
           <strong>{{ selected.length }} / {{ accounts.length }} 个角色</strong>
-          <small>与首页“执行角色”共享同一份勾选，也可在下方“当前阵容”修改</small>
+          <small>与首页同步</small>
         </div>
       </div>
       <div class="task-quick-launch-grid">
@@ -2394,11 +2393,7 @@ async function consumeRequestedGroupRun() {
             <span class="task-quick-launch-icon" aria-hidden="true">{{ group.icon }}</span>
             <div>
               <strong>{{ group.label }}</strong>
-              <small>{{ group.hint }}</small>
-              <em>
-                已勾选 {{ group.selectedKeys.length }} / {{ group.totalCount }} 项
-                <template v-if="!group.selectedKeys.length"> · 还没有选择</template>
-              </em>
+              <em>已选 {{ group.selectedKeys.length }} / {{ group.totalCount }} 项</em>
             </div>
           </div>
           <button
@@ -2407,7 +2402,7 @@ async function consumeRequestedGroupRun() {
             :disabled="running"
             @click="runSelectedGroup(group.key)"
           >
-            {{ running && activeRunGroup === group.key ? '正在执行…' : group.selectedKeys.length ? group.label : `先勾选${group.label.slice(0, 2)}任务` }}
+            {{ running && activeRunGroup === group.key ? '正在执行…' : group.selectedKeys.length ? '执行' : '先勾选任务' }}
           </button>
         </article>
       </div>
@@ -3199,9 +3194,7 @@ async function consumeRequestedGroupRun() {
     <div class="tasks-desktop">
     <div class="page-heading">
       <div>
-        <div class="page-kicker">任务中心</div>
-        <h1 class="page-title">任务管理</h1>
-        <p class="page-desc">在这里自己勾选想做的任务。点上方“日常活动 / 周常活动 / 月度活动”只执行对应分组里的已勾选项；右侧按钮会一次执行全部已勾选任务。</p>
+        <h1 class="page-title">任务设置</h1>
       </div>
       <RouterLink class="btn" to="/admin/dashboard">返回控制台</RouterLink>
     </div>
@@ -3530,7 +3523,7 @@ async function consumeRequestedGroupRun() {
     </section>
 
     <div class="daily-safety-note">
-      任务按微信 UID 分组：不同微信号最多各同时连接 1 个角色，同一微信号下的多个角色严格串行。月度长任务每推进一段会主动切换新连接，并从游戏中的真实进度继续；出现限速仍会立即停止当前角色。
+      不同微信号并行，同一微信号串行。出现限速时立即停止当前角色。
     </div>
 
     <section id="automation" class="surface card automation-card" @change="persistAutomationSettings">
@@ -3740,6 +3733,8 @@ async function consumeRequestedGroupRun() {
           <button class="btn small danger" :disabled="running" @click="setTaskGroupSelection(WEEKLY_TASK_GROUP, false)">取消本组执行</button>
         </div>
       </div>
+      <details class="inner-collapse">
+        <summary><strong>展开周活动设置</strong><span>{{ selectedWeeklyTasks.length }} 项</span></summary>
       <div class="daily-safety-note">免费宝箱、免费金砖、免费招募等物品只领取 price=0 的条目；四圣宝珠碎片默认不买，只有手动开启后才会用盐锭购买 1 次。</div>
       <div class="market-refresh-config">
         <label>
@@ -3769,6 +3764,7 @@ async function consumeRequestedGroupRun() {
           </div>
         </div>
       </div>
+      </details>
     </section>
 
     <section v-if="isTaskSelected('trivia') || studyAnswerFeedback.length" class="surface card daily-picker study-feedback-card">
@@ -3926,7 +3922,6 @@ async function consumeRequestedGroupRun() {
       <div class="section-head">
         <div>
           <h2 class="section-title">执行历史</h2>
-          <p class="muted">最近 20 次任务与快捷操作会保存在本机，可展开查看每个角色的结果。</p>
         </div>
         <button class="btn small" type="button" :disabled="!runHistory.length" @click="clearHistory">清空历史</button>
       </div>

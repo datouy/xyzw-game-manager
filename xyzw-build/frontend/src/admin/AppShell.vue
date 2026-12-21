@@ -9,10 +9,10 @@ const theme = ref('light');
 const username = ref('我的游戏账号');
 
 const navItems = [
-  { to: '/admin/dashboard', icon: '⌂', label: '首页', active: ['dashboard', 'home'] },
-  { to: '/admin/daily-tasks', icon: '✓', label: '任务', active: ['tasks'] },
-  { to: '/admin/features', icon: '◈', label: '状态', active: ['features'] },
-  { to: '/admin/profile', icon: '⚙', label: '个人设置', active: ['profile'] },
+  { to: '/admin/dashboard', label: '首页', active: ['dashboard', 'home'] },
+  { to: '/admin/daily-tasks', label: '任务', active: ['tasks'] },
+  { to: '/admin/features', label: '状态', active: ['features'] },
+  { to: '/admin/profile', label: '我的', active: ['profile'] },
 ];
 const mobileNavItems = [
   { to: '/admin/dashboard', icon: 'home', label: '首页' },
@@ -26,7 +26,7 @@ const mobilePageTitle = computed(() => {
   if (route.name === 'tasks') return '任务';
   if (route.name === 'features') return '状态';
   if (route.name === 'profile') return '我的';
-  return 'XYZW';
+  return '首页';
 });
 
 function applyTheme(next) {
@@ -52,9 +52,9 @@ onMounted(() => {
   <div class="admin-shell">
     <header class="dashboard-nav">
       <div class="nav-inner">
-        <RouterLink class="brand" to="/admin/dashboard" aria-label="大头 · XYZW 控制台首页">
+        <RouterLink class="brand" to="/admin/dashboard" aria-label="咸鱼之王管理首页">
           <img :src="brandIcon" alt="大头" />
-          <span class="brand-text">大头 · XYZW 控制台</span>
+          <span class="brand-text">咸鱼之王</span>
         </RouterLink>
         <nav class="nav-list" aria-label="主导航">
           <RouterLink
@@ -64,7 +64,7 @@ onMounted(() => {
             class="nav-item"
             active-class="active"
           >
-            <span class="nav-icon" aria-hidden="true">{{ item.icon }}</span>{{ item.label }}
+            {{ item.label }}
           </RouterLink>
         </nav>
         <div class="nav-right">
@@ -85,7 +85,6 @@ onMounted(() => {
           </button>
           <div class="user-info" title="当前本地用户">
             <span class="user-avatar" aria-hidden="true">{{ username.slice(0, 1) }}</span>
-            <span class="username">{{ username }}</span>
           </div>
         </div>
       </div>

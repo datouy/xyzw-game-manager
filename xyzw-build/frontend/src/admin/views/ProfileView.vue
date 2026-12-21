@@ -216,32 +216,29 @@ onUnmounted(() => {
   <div class="page-stack profile-page">
     <div class="page-heading">
       <div>
-        <div class="page-kicker">账号与安全</div>
-        <h1 class="page-title">个人设置</h1>
-        <p class="page-desc">管理主题、本机数据、安全证书和工具入口。</p>
+        <h1 class="page-title">我的</h1>
       </div>
-      <button v-if="!STANDALONE_MOBILE" class="btn" @click="refreshSystem">刷新状态</button>
+      <button v-if="!STANDALONE_MOBILE" class="btn" @click="refreshSystem">刷新</button>
     </div>
 
     <section class="surface id-card">
-      <div class="user-avatar" style="width: 58px; height: 58px; font-size: 18px">{{ user.name.slice(0, 1) }}</div>
+      <div class="user-avatar profile-avatar">{{ user.name.slice(0, 1) }}</div>
       <div class="id-main"><div class="id-name">{{ user.name }}</div><div class="id-meta">{{ user.email }}</div></div>
-      <span class="pill ok">本地账号</span>
     </section>
 
     <section class="split-grid">
       <div class="surface card">
         <h2 class="section-title">外观与偏好</h2>
         <div class="profile-row">
-          <div><div class="profile-label">界面主题</div><div class="profile-value">浅色米白或深色主题</div></div>
+          <div><div class="profile-label">界面主题</div></div>
           <div class="button-row"><button class="btn small" :class="{ primary: theme === 'light' }" @click="setTheme('light')">浅色</button><button class="btn small" :class="{ primary: theme === 'dark' }" @click="setTheme('dark')">深色</button></div>
         </div>
         <div class="profile-row">
-          <div><div class="profile-label">已保存角色</div><div class="profile-value">Token 与角色信息</div></div>
+          <div><div class="profile-label">已保存角色</div></div>
           <strong>{{ accounts.length }} 个</strong>
         </div>
         <div class="profile-row">
-          <div><div class="profile-label">凭证存储</div><div class="profile-value">{{ credentialLabel }}；不上传云端</div></div>
+          <div><div class="profile-label">凭证存储</div><div class="profile-value">{{ credentialLabel }}</div></div>
           <span class="pill" :class="credentialTone">本机</span>
         </div>
       </div>
@@ -251,8 +248,10 @@ onUnmounted(() => {
         <div class="profile-row"><span class="profile-label">本地服务</span><span class="pill ok">正常</span></div>
         <div class="profile-row"><span class="profile-label">安全证书</span><span class="pill" :class="system.certTrusted ? 'ok' : 'err'">{{ system.certTrusted ? '已安装' : '未安装' }}</span></div>
         <div class="profile-row"><span class="profile-label">网络代理</span><span class="pill" :class="system.running ? 'warn' : 'ok'">{{ system.running ? '抓号中' : '已关闭' }}</span></div>
-        <button class="btn" style="width: 100%; margin-top: 10px" :disabled="system.certTrusted" @click="installCertificate">安装或修复安全证书</button>
-        <button v-if="system.certTrusted" class="btn danger" style="width: 100%; margin-top: 8px" @click="uninstallCertificate">卸载安全证书</button>
+        <div class="button-row environment-actions">
+          <button class="btn" :disabled="system.certTrusted" @click="installCertificate">安装或修复安全证书</button>
+          <button v-if="system.certTrusted" class="btn danger" @click="uninstallCertificate">卸载安全证书</button>
+        </div>
       </div>
       <div v-else class="surface card">
         <h2 class="section-title">Android 本机安全与后台</h2>
@@ -273,16 +272,16 @@ onUnmounted(() => {
     <section class="surface card">
       <h2 class="section-title">工具与数据</h2>
       <div class="feature-grid">
-        <a v-if="!STANDALONE_MOBILE" class="feature-card" href="/capture.html"><span class="feature-icon">⌁</span><span class="feature-title">微信登录抓号</span><span class="feature-desc">打开抓号向导，为当前游戏角色获取登录 Token。</span><span class="feature-arrow">打开 →</span></a>
-        <a class="feature-card" :href="pageHref('/bin-login.html')"><span class="feature-icon">◇</span><span class="feature-title">导入账号</span><span class="feature-desc">上传 bin 文件，转换 Token 并验证连接。</span><span class="feature-arrow">打开 →</span></a>
-        <a v-if="!STANDALONE_MOBILE" class="feature-card" href="/clean-tokens.html"><span class="feature-icon">✓</span><span class="feature-title">清理无效账号</span><span class="feature-desc">删除错误包、空 Token 和重复角色。</span><span class="feature-arrow">打开 →</span></a>
-        <a v-if="!STANDALONE_MOBILE" class="feature-card" href="/xyzw-batch.html"><span class="feature-icon">↻</span><span class="feature-title">批量续签</span><span class="feature-desc">批量检查并续期盐罐机器人。</span><span class="feature-arrow">打开 →</span></a>
-        <button class="feature-card" type="button" :disabled="backupBusy" @click="exportData"><span class="feature-icon">⇩</span><span class="feature-title">导出备份</span><span class="feature-desc">导出角色、Token、续签 bin 和设置。文件包含登录凭证。</span><span class="feature-arrow">导出 →</span></button>
-        <button class="feature-card" type="button" :disabled="backupBusy" @click="chooseBackup"><span class="feature-icon">⇧</span><span class="feature-title">恢复备份</span><span class="feature-desc">校验 JSON 备份，按角色去重；导入前自动生成可回滚快照。</span><span class="feature-arrow">选择文件 →</span></button>
+        <a v-if="!STANDALONE_MOBILE" class="feature-card" href="/capture.html"><span class="feature-icon">⌁</span><span class="feature-title">微信登录抓号</span><span class="feature-arrow">打开</span></a>
+        <a class="feature-card" :href="pageHref('/bin-login.html')"><span class="feature-icon">◇</span><span class="feature-title">导入账号</span><span class="feature-arrow">打开</span></a>
+        <a v-if="!STANDALONE_MOBILE" class="feature-card" href="/clean-tokens.html"><span class="feature-icon">✓</span><span class="feature-title">清理无效账号</span><span class="feature-arrow">打开</span></a>
+        <a v-if="!STANDALONE_MOBILE" class="feature-card" href="/xyzw-batch.html"><span class="feature-icon">↻</span><span class="feature-title">重启盐罐</span><span class="feature-arrow">打开</span></a>
+        <button class="feature-card" type="button" :disabled="backupBusy" @click="exportData"><span class="feature-icon">⇩</span><span class="feature-title">导出备份</span><span class="feature-arrow">导出</span></button>
+        <button class="feature-card" type="button" :disabled="backupBusy" @click="chooseBackup"><span class="feature-icon">⇧</span><span class="feature-title">恢复备份</span><span class="feature-arrow">选择文件</span></button>
       </div>
       <input ref="backupInput" class="invisible-input" type="file" accept="application/json,.json" @change="importData" />
       <div class="profile-row" style="margin-top: 12px">
-        <div><div class="profile-label">导入方式</div><div class="profile-value">合并保留现有账号；覆盖替换当前账号、bin 和设置。</div></div>
+        <div><div class="profile-label">导入方式</div></div>
         <div class="button-row">
           <button class="btn small" :class="{ primary: importMode === 'merge' }" type="button" @click="importMode = 'merge'">合并</button>
           <button class="btn small" :class="{ primary: importMode === 'overwrite' }" type="button" @click="importMode = 'overwrite'">覆盖</button>
@@ -296,15 +295,14 @@ onUnmounted(() => {
 
     <section class="surface card">
       <h2 class="section-title">重置与清理</h2>
-      <p class="hint">清空账号只删除本机保存的角色、Token 和抓号缓存，不会删除微信或游戏内的真实角色。</p>
+      <p class="hint">仅删除本机数据，不影响游戏账号。</p>
       <button class="btn danger" style="margin-top: 10px" @click="clearAccounts">清空所有账号</button>
     </section>
 
     <section class="surface card help-section" :class="{ 'mobile-open': helpOpen }">
       <div class="section-head">
         <div>
-          <h2 class="section-title">常见问题与使用帮助</h2>
-          <p class="muted">遇到角色连不上、Token 过期或不知道选哪个入口时，可以先看这里。</p>
+          <h2 class="section-title">常见问题</h2>
         </div>
         <button class="btn small mobile-help-toggle" type="button" aria-controls="profile-help-list" :aria-expanded="helpOpen" @click="helpOpen = !helpOpen">
           {{ helpOpen ? '收起' : '查看' }}
