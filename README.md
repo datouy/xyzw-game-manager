@@ -2,14 +2,14 @@
 
 ![Latest Release](https://img.shields.io/github/v/release/datouy/xyzw-game-manager)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Android-0078D4)
-![Version](https://img.shields.io/badge/version-v1.6.0-3f6657)
+![Version](https://img.shields.io/badge/version-v1.6.1-3f6657)
 ![License](https://img.shields.io/badge/license-MIT-3f6657)
 
-XYZW 游戏管理系统是一款面向《咸鱼之王》的本地优先多账号自动化工具，支持 Windows 网页控制台、单文件 EXE 和 Android APK。
+XYZW 游戏管理系统是一款面向《咸鱼之王》的本地优先多账号自动化工具，支持 Windows 网页控制台、单文件 EXE 和 Android APK。移动端源码是 `mobile/uni-app`，APK 将编译后的 uni-app H5 离线资源装入与 v1.5.0 参考包相同的轻量 WebView 壳。
 
 它把微信登录自动抓号、bin/Token 管理、日常任务补全、免费活动领取、周常答题、挂机与盐罐守护、功法探索、俱乐部、爬塔和月度活动集中在同一个中文控制台里。账号、Token、续签 bin、任务方案和执行记录都保存在当前设备，不依赖云端账号系统。
 
-> 当前仓库默认分支为 `main`。正式安装包以 [Releases](https://github.com/datouy/xyzw-game-manager/releases/latest) 中的 `v1.6.0` 为准；`main` 分支已经包含下文所述的首页一键收菜工作台和动态通行证领取修复，下一次打包时会进入安装包。
+> 当前仓库默认分支为 `main`。正式安装包以 [Releases](https://github.com/datouy/xyzw-game-manager/releases/latest) 中的 `v1.6.1` 为准，包含首页一键收菜、动态通行证领取修复和全面精简后的桌面端与移动端界面。
 
 ## 目录
 
@@ -103,27 +103,36 @@ XYZW 游戏管理系统是一款面向《咸鱼之王》的本地优先多账号
 
 </details>
 
+## v1.6.1 更新
+
+- 全面精简桌面端与移动端界面：统一首页、任务、状态、我的和账号工具页面的信息层级，减少重复说明与装饰图标，并将抓号命令、清理规则、后台守护和周活动高级设置改为按需展开。
+- 新增首页“一键收菜”工作台和可复用配方，整合挂机奖励与好友加钟、盐罐策略、功法探索；支持按角色展示进度、单项失败后重试，以及按微信 UID 安全并发。
+- 首页活动入口直接执行任务页中已勾选的项目，任务页新增活动分组快捷启动、数量提示和筛选，减少重复跳转与设置。
+- 修复动态免费通行证领取：过滤空占位记录、连续领取全部有效档位，并区分“暂无可领取”与真实失败；前台与后台共用同一策略。
+- 后台任务、Token 自动续签和限速停止逻辑进一步完善，盐罐重启间隔支持最长 12 小时，并保留真实进度与失败原因。
+- 重新构建 Windows ZIP、单文件 EXE 与 Android APK。APK 继续采用 `uni-app` H5 离线资源加轻量 WebView 壳的打包结构，与 v1.5.0 参考包一致；包名和签名沿用 v1.6.0，`versionCode` 升级到 `161`，可直接覆盖安装 v1.6.0 并保留本机数据。
+
 ## 下载与安装
 
 前往 [GitHub Releases](https://github.com/datouy/xyzw-game-manager/releases/latest) 或 [Gitee Releases](https://gitee.com/tokyi/xyzw-game-manager/releases) 下载正式版本。
 
 | 文件 | 适用平台 | 说明 |
 | --- | --- | --- |
-| `xyzw-game-manager-v1.6.0-windows.exe` | Windows 10 / 11 64 位 | 推荐使用，单文件启动并内置运行环境。 |
-| `xyzw-game-manager-v1.6.0-windows.zip` | Windows 10 / 11 64 位 | 完整便携目录，解压后运行 `启动服务.bat`。 |
-| `xyzw-game-manager-v1.6.0-android.apk` | Android 6.0 及以上 | 本机 Keystore 凭证仓库、前台服务和离线控制台。 |
+| `xyzw-game-manager-v1.6.1-windows.exe` | Windows 10 / 11 64 位 | 推荐使用，单文件启动并内置运行环境。 |
+| `xyzw-game-manager-v1.6.1-windows.zip` | Windows 10 / 11 64 位 | 完整便携目录，解压后运行 `启动服务.bat`。 |
+| `xyzw-game-manager-v1.6.1-android.apk` | Android 6.0 及以上 | uni-app H5 离线资源 + 轻量 WebView 壳，与参考 APK 结构一致。 |
 
-> **Android 升级提示**：v1.6.0 的 release 签名与 v1.4.5、v1.4.6、v1.5.0 不同，无法直接覆盖安装。请先在旧版中导出并确认备份可读，同时保留原始 bin，再卸载旧版、安装 v1.6.0，并通过“个人设置 → 导入并恢复”恢复数据。清除应用数据或卸载会删除应用私有目录中的本地内容。
-
-> **Android 6.0 说明**：安装包按最低 API 23 构建并通过静态检查，但当前没有 Android 6.0 真机或模拟器运行记录。
+> **Android 升级提示**：v1.6.1 与 v1.6.0 使用同一 release 签名证书和包名，`versionCode` 从 `160` 提升到 `161`，可直接覆盖安装 v1.6.0，并保留本机账号、bin、设置和执行记录。附件参考包 v1.5.0 使用的是更早的证书，因此 v1.6.1 不能直接覆盖 v1.5.0；该限制从 v1.6.0 变更签名时已经存在。
 
 ### Windows EXE
 
-1. 双击 `xyzw-game-manager-v1.6.0-windows.exe`。
+1. 双击 `xyzw-game-manager-v1.6.1-windows.exe`。
 2. 等待本地服务就绪，浏览器通常会自动打开 `http://127.0.0.1:8123/`。
 3. 使用结束后关闭程序窗口即可停止网页服务。
 
 首次启动需要解压内置运行环境，可能比后续启动稍慢。
+
+升级时可先关闭旧程序，再用新 EXE 覆盖旧文件；程序数据保存在 `%LocalAppData%\XYZWGameManager`，覆盖程序不会删除本机账号与配置。
 
 ### Windows 便携 ZIP
 
@@ -131,7 +140,15 @@ XYZW 游戏管理系统是一款面向《咸鱼之王》的本地优先多账号
 2. 双击 `启动服务.bat`。
 3. 浏览器访问 `http://127.0.0.1:8123/`。
 
+覆盖升级便携版时请解压到原程序目录，并保留其中的 `_runtime` 与 `_capture` 数据目录。
+
 ### Android APK
+
+移动端页面由 `mobile/uni-app` 工程提供，`npm run build:mobile-web` 会生成 `mobile/uni-app/hybrid/html`。随后 `npm run package:android` 将这些离线资源放入轻量 WebView 壳并签名：
+
+1. APK 的 `assets/` 根目录包含 `console.html`、`bin-login.html` 和 `scheduler.html`。
+2. 编译资源位于 `assets/assets/`，图片位于 `assets/icons/` 和 `assets/team/`。
+3. 该结构与 v1.5.0 参考 APK 一致，不包含 HBuilderX 或 DCloud 运行时。
 
 Android 系统不允许普通应用静默修改系统代理和安装本机证书，因此 APK 不直接抓取微信登录流量。推荐流程：
 
@@ -448,7 +465,7 @@ Android 后台任务由原生前台服务和独立调度页面执行，不依赖
 
 当前版本要点：
 
-- **未发布（main）**：修复动态通行证领取，过滤空占位，连续领取全部有效档位，区分无奖励与真实失败，并同步前台与后台流程。
+- **v1.6.1**：新增首页一键收菜与活动分组执行，修复动态通行证领取，全面精简桌面端和移动端界面；Android 可直接覆盖升级 v1.6.0。
 - **v1.6.0**：修复 Android Keystore、凭证关联和断线恢复，新增逐角色每日补全、任务方案、执行历史、诊断与移动端布局优化。
 - 完整历史记录见 [docs/CHANGELOG.md](docs/CHANGELOG.md)。
 
