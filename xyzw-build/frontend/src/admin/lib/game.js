@@ -1,5 +1,5 @@
 import { Agent, CLIENT_VERSION, normalizeToken } from '../../../../xyzw-proto.js';
-import ANSWER_BANK from '../../../../answer.json' with { type: 'json' };
+import ANSWER_BANK from '../../../../answer-bank.js';
 import { accountIdentity } from '../../../../../account-identity.js';
 import { STANDALONE_MOBILE } from '../../lib/buildMode.js';
 import { refreshAccountTokenFromBin } from '../../lib/tokens.js';

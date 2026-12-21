@@ -5,8 +5,9 @@
   "type": "module",
   "description": "XYZW 前端构建产物 + Vue 工具页源码 + 批量工具脚本",
   "scripts": {
-    "build": "vite build --config vite.config.mjs && node scripts/deploy-vue.mjs",
-    "build:mobile": "vite build --config vite.mobile.config.mjs && node scripts/prepare-mobile-web.mjs",
+    "build": "node scripts/sync-answer-bank.mjs && vite build --config vite.config.mjs && node scripts/deploy-vue.mjs",
+    "build:mobile": "node scripts/sync-answer-bank.mjs && vite build --config vite.mobile.config.mjs && node scripts/prepare-mobile-web.mjs",
+    "check:answers": "node scripts/sync-answer-bank.mjs --check",
     "dev": "vite --config vite.config.mjs"
   },
   "dependencies": {

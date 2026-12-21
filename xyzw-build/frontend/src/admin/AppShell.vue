@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { RouterLink, RouterView, useRoute } from 'vue-router';
 import { startBackgroundScheduler } from './lib/backgroundScheduler.js';
+import { readStorage, writeStorage } from '../shared/safe-storage.js';
 
 const brandIcon = new URL('../../../icons/datou.svg', import.meta.url).href;
 const route = useRoute();
@@ -32,15 +33,15 @@ const mobilePageTitle = computed(() => {
 function applyTheme(next) {
   theme.value = next;
   document.documentElement.dataset.theme = next;
-  localStorage.setItem('theme', next);
+  writeStorage('theme', next);
 }
 
 onMounted(() => {
   startBackgroundScheduler();
-  theme.value = localStorage.getItem('theme') === 'dark' ? 'dark' : 'light';
+  theme.value = readStorage('theme', 'light') === 'dark' ? 'dark' : 'light';
   document.documentElement.dataset.theme = theme.value;
   try {
-    const user = JSON.parse(localStorage.getItem('user') || '{}');
+    const user = JSON.parse(readStorage('user', '{}'));
     username.value = user.username || user.name || '我的游戏账号';
   } catch {
     username.value = '我的游戏账号';

@@ -1,6 +1,6 @@
 param(
     [string]$Version = '',
-    [string]$NodeExe = 'C:\Users\Dtou\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
+    [string]$NodeExe = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,7 +11,14 @@ $releaseDir = Join-Path $root 'release'
 $stage = Join-Path $releaseDir "xyzw-game-manager-v$Version-windows"
 $archive = Join-Path $releaseDir "xyzw-game-manager-v$Version-windows.zip"
 
-if (-not (Test-Path -LiteralPath $NodeExe)) { throw "node.exe not found: $NodeExe" }
+if (-not $NodeExe) {
+    $nodeCommand = Get-Command node -ErrorAction SilentlyContinue
+    if ($nodeCommand) { $NodeExe = $nodeCommand.Source }
+}
+if (-not $NodeExe -or -not (Test-Path -LiteralPath $NodeExe)) {
+    throw 'node.exe not found. Install Node.js 18+ or pass -NodeExe with the full node.exe path.'
+}
+$NodeExe = (Resolve-Path -LiteralPath $NodeExe).Path
 
 Push-Location $root
 try {

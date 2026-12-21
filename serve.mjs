@@ -18,6 +18,16 @@ import { acquireAccountLock, forceReleaseAccountLock, getAccountLockStatus, rele
 import { createBackgroundProxy } from './background/proxy.mjs';
 import { startBackgroundWorker } from './background/lifecycle.mjs';
 import { BON, decryptAny } from './xyzw-build/xyzw-proto.js';
+import {
+  LOCAL_HTML_CSP,
+  LOCAL_RESPONSE_HEADERS,
+  cacheControlForPath,
+  ifNoneMatchMatches,
+  isLoopbackHostname,
+  isTrustedLocalRequest,
+  resolveContainedPath,
+  weakEtag,
+} from './local-http.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -54,7 +64,12 @@ const MIME = {
 const log = (...a) => console.log(`[${new Date().toTimeString().slice(0, 8)}]`, ...a);
 const j = (res, code, obj) => {
   const s = JSON.stringify(obj);
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(s) });
+  res.writeHead(code, {
+    ...LOCAL_RESPONSE_HEADERS,
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(s),
+    'Cache-Control': 'no-store',
+  });
   res.end(s);
 };
 
@@ -628,20 +643,6 @@ function launchWeChat(cb) {
   });
 }
 
-function isLoopbackHostname(hostname) {
-  return new Set(['127.0.0.1', 'localhost', '::1', '[::1]']).has(String(hostname || '').toLowerCase());
-}
-
-function isTrustedLocalRequest(req) {
-  let requestUrl;
-  try { requestUrl = new URL(`http://${req.headers.host || ''}`); } catch (_) { return false; }
-  if (!isLoopbackHostname(requestUrl.hostname)) return false;
-
-  const origin = req.headers.origin;
-  if (!origin) return true;
-  try { return isLoopbackHostname(new URL(origin).hostname); } catch (_) { return false; }
-}
-
 /* ==========================================================================
  * HTTP
  * ========================================================================== */
@@ -687,6 +688,7 @@ const server = http.createServer(async (req, res) => {
       try { stat = fs.statSync(binPath); } catch (_) {}
       if (!stat || !stat.isFile()) return j(res, 404, { ok: false, error: 'bin 文件不存在' });
       res.writeHead(200, {
+        ...LOCAL_RESPONSE_HEADERS,
         'Content-Type': 'application/octet-stream',
         'Content-Length': stat.size,
         'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file)}`,
@@ -731,16 +733,19 @@ const server = http.createServer(async (req, res) => {
       return j(res, 200, { ok: true });
     }
     if (pathname === '/api/capture/delete' && req.method === 'POST') {
-      let body = '';
-      req.on('data', (c) => { body += c; });
-      req.on('end', () => {
-        let roleId = '';
-        try { roleId = JSON.parse(body || '{}').roleId || ''; } catch (_) {}
-        saveAccounts(loadAccounts().filter((x) => String(x.roleId) !== String(roleId)));
-        removeLiveAccountSource(roleId);
-        j(res, 200, { ok: true });
-      });
-      return;
+      let body;
+      try {
+        body = await readJsonBody(req, 8 * 1024);
+      } catch (error) {
+        return j(res, 400, { ok: false, error: error.message });
+      }
+      const roleId = typeof body?.roleId === 'string' || typeof body?.roleId === 'number'
+        ? String(body.roleId).trim()
+        : '';
+      if (!roleId) return j(res, 400, { ok: false, error: '缺少角色编号' });
+      saveAccounts(loadAccounts().filter((x) => String(x.roleId) !== roleId));
+      removeLiveAccountSource(roleId);
+      return j(res, 200, { ok: true });
     }
     if (pathname.startsWith('/api/account-lock/')) {
       if (req.method === 'GET' && pathname === '/api/account-lock/status') {
@@ -799,6 +804,12 @@ const server = http.createServer(async (req, res) => {
     }
   };
 
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { ...LOCAL_RESPONSE_HEADERS, Allow: 'GET, HEAD', 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('405 Method Not Allowed');
+    return finish(405);
+  }
+
   if (pathname === '/favicon.ico') { res.writeHead(204); res.end(); return finish(204); }
   if (pathname.startsWith('/_bins/saved') || pathname.startsWith('/_bins/state') || pathname.startsWith('/_bins/cleaned')) {
     res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('ok'); return finish(200);
@@ -813,19 +824,19 @@ const server = http.createServer(async (req, res) => {
   ];
   const standaloneConsole = consoleRoutes.includes(normalizedPath);
   let rel = standaloneConsole ? '/console.html' : pathname;
-  let file = path.join(ROOT, rel);
-  if (!file.startsWith(ROOT)) { res.writeHead(403); res.end('forbidden'); return finish(403); }
+  let file = resolveContainedPath(ROOT, rel);
+  if (!file) { res.writeHead(403, LOCAL_RESPONSE_HEADERS); res.end('forbidden'); return finish(403); }
 
   let stat = null;
   try { stat = await fsp.stat(file); } catch (_) {}
   if (!stat || !stat.isFile()) {
     if (stat && stat.isDirectory()) {
-      const idx = path.join(file, 'index.html');
+      const idx = resolveContainedPath(file, 'index.html');
       try { const s = await fsp.stat(idx); if (s.isFile()) { file = idx; stat = s; } } catch (_) {}
     }
     if (!stat || !stat.isFile()) {
       if (!path.extname(pathname)) {
-        file = path.join(ROOT, 'console.html');
+        file = resolveContainedPath(ROOT, 'console.html');
         try { stat = await fsp.stat(file); } catch (_) { stat = null; }
       }
       if (!stat || !stat.isFile()) {
@@ -838,12 +849,24 @@ const server = http.createServer(async (req, res) => {
 
   const ext = path.extname(file).toLowerCase();
   const dynamicRootFile = pathname === '/xyzw-inject.js' || pathname === '/xyzw-proto.js';
+  const etag = weakEtag(stat);
   const headers = {
+    ...LOCAL_RESPONSE_HEADERS,
     'Content-Type': MIME[ext] || 'application/octet-stream',
-    'Cache-Control': ext === '.html' || dynamicRootFile ? 'no-cache' : 'public, max-age=3600',
+    'Cache-Control': dynamicRootFile ? 'no-cache' : cacheControlForPath(pathname, ext),
     'Accept-Ranges': 'bytes',
     'Content-Length': stat.size,
+    'ETag': etag,
+    'Last-Modified': new Date(stat.mtimeMs).toUTCString(),
   };
+  if (ext === '.html') headers['Content-Security-Policy'] = LOCAL_HTML_CSP;
+
+  if (ifNoneMatchMatches(req.headers['if-none-match'], etag)) {
+    delete headers['Content-Length'];
+    res.writeHead(304, headers);
+    res.end();
+    return finish(304);
+  }
 
   const range = req.headers.range;
   if (range && /^bytes=/.test(range)) {
@@ -870,6 +893,15 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.on('clientError', (err, socket) => { try { socket.destroy(); } catch (_) {} });
+server.on('error', (error) => {
+  if (error?.code === 'EADDRINUSE') {
+    log(`启动失败：端口 ${PORT} 已被占用，请关闭占用该端口的程序，或使用 --port 指定其他端口`);
+  } else {
+    log(`启动失败：${error?.message || '未知错误'}`);
+  }
+  try { capture.proxy && capture.proxy.kill(); } catch (_) {}
+  process.exit(1);
+});
 process.on('uncaughtException', (e) => log('uncaught:', e.message));
 process.on('unhandledRejection', (e) => log('unhandled:', e && e.message));
 process.on('SIGINT', () => { stopCapture(); process.exit(0); });

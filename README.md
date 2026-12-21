@@ -218,7 +218,7 @@ Android 系统不允许普通应用静默修改系统代理和安装本机证书
 
 ### 咸鱼大冲关与周活动
 
-- 从 `studyresp` 读取题目并与本地 `answer.json` 题库匹配，逐题提交。
+- 从 `studyresp` 读取题目并与本地 `answer.json` 题库匹配，逐题提交；构建前会自动同步为跨 Node.js / 浏览器可加载的 `answer-bank.js`。
 - 遇到未收录题目时，在提交答案和领取奖励前安全暂停，展示题目和选项；补录答案保存到本机并优先用于后续答题。
 - 周活动只处理名称/进度明确且 `price=0` 的商品，不购买付费礼包。
 - 俱乐部宝珠碎片当前为只读识别，不发送购买命令。
@@ -389,6 +389,8 @@ npm run package:android
 npm run pack:dry
 ```
 
+题库内容维护在 `xyzw-build/answer.json`。桌面端和移动端构建命令都会先运行 `xyzw-build/scripts/sync-answer-bank.mjs` 生成 `answer-bank.js`；也可以单独运行该脚本或使用 `npm --prefix xyzw-build run check:answers` 检查生成文件是否与 JSON 源同步。
+
 Android 正式签名需要以下环境变量，请只在本机安全环境设置，不要把真实值写入仓库：
 
 - `XYZW_ANDROID_KEYSTORE`
@@ -415,6 +417,10 @@ npm run test:game
 - 前后台代理、账号锁、请求安全与凭据迁移；
 - Windows 生命周期与 Android 原生契约；
 - 执行历史、备份恢复、健康记录和诊断脱敏。
+- Node.js 18 兼容性、题库生成一致性与本地 HTTP 同源、目录边界、缓存条件请求；
+- 端口占用等启动失败场景会返回明确中文原因和非零退出码。
+
+GitHub Actions 会在 Node.js 18 与 20 上运行测试，并在 Node.js 20 上验证桌面端、移动端构建产物与仓库记录一致。
 
 ## 数据与隐私
 
