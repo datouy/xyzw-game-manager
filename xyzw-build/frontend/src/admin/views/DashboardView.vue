@@ -6,9 +6,17 @@ import SetupGuide from '../components/SetupGuide.vue';
 import { useAccounts } from '../composables/useAccounts.js';
 import { clearAccountStorage } from '../lib/resetStorage.js';
 import { STANDALONE_MOBILE, assetHref, pageHref } from '../../lib/buildMode.js';
-import { requestJson, nowTime } from '../../lib/api.js';
+import { requestJson } from '../../lib/api.js';
 import { renameAccount, roleIdFromAccount, saveCapturedAccount, uidFromAccount, updateAccountIdentity } from '../../lib/tokens.js';
 import { RUN_HISTORY_EVENT, loadRunHistory, recordRunHistory } from '../../shared/run-history.js';
+import {
+  EXECUTION_LOGS_EVENT,
+  EXECUTION_LOGS_KEY,
+  appendExecutionLog,
+  clearExecutionLogs,
+  loadExecutionLogs,
+  taskCompletionMessage,
+} from '../../shared/execution-logs.js';
 import {
   CATCHUP_PRESETS,
   CATCHUP_SALT_MODES,
@@ -71,7 +79,8 @@ const router = useRouter();
 const role = ref(null);
 const loading = ref(false);
 const action = ref('');
-const logs = ref([]);
+const executionLogs = ref(loadExecutionLogs());
+const logs = computed(() => [...executionLogs.value].reverse());
 const showTokenForm = ref(false);
 const tokenName = ref('');
 const tokenServer = ref('');
@@ -100,13 +109,12 @@ const catchupRecipeName = ref('');
 const activeActivity = ref('catchup');
 const runningActivity = ref('');
 const activityRuns = ref({ daily: null, weekly: null, monthly: null, catchup: null });
-const activityLogs = ref([]);
+const activityLogs = computed(() => executionLogs.value.slice(-200));
 let activityAbort = null;
 const activityProgressLogAt = new Map();
 const importHref = pageHref('/bin-login.html');
 const avatarSrc = assetHref('/icons/xiaoyugan.png');
 let captureTimer = null;
-let logId = 0;
 
 const filteredAccounts = computed(() => {
   const keyword = accountSearch.value.trim().toLowerCase();
@@ -245,11 +253,22 @@ const dailySummary = computed(() => {
 });
 
 function log(level, message) {
-  const entry = { id: ++logId, level, message: `${nowTime()}  ${message}` };
-  logs.value.push(entry);
-  if (logs.value.length > 200) logs.value.splice(0, logs.value.length - 200);
-  activityLogs.value.push({ ...entry });
-  if (activityLogs.value.length > 200) activityLogs.value.splice(0, activityLogs.value.length - 200);
+  const entry = appendExecutionLog(level, message);
+  if (!entry) return;
+  executionLogs.value = loadExecutionLogs();
+}
+
+function refreshExecutionLogs() {
+  executionLogs.value = loadExecutionLogs();
+}
+
+function handleExecutionLogStorage(event) {
+  if (!event?.key || event.key === EXECUTION_LOGS_KEY) refreshExecutionLogs();
+}
+
+function clearLogs() {
+  clearExecutionLogs();
+  executionLogs.value = [];
 }
 
 function formatNumber(value) {
@@ -651,11 +670,24 @@ function markCatchupStep(accountKeyValue, update) {
   if (update.status === 'running') {
     log('info', `${row.name} · ${step.label}：${step.message}`);
   } else if (update.status === 'success') {
-    log('ok', `${row.name} · ${step.label}：${step.message}`);
+    log('ok', taskCompletionMessage({
+      accountName: row.name,
+      taskLabel: step.label,
+      detail: step.message,
+    }));
   } else if (update.status === 'error') {
-    log('err', `${row.name} · ${step.label}：${step.message}`);
+    log('err', taskCompletionMessage({
+      accountName: row.name,
+      taskLabel: step.label,
+      detail: step.message,
+      ok: false,
+    }));
   } else if (update.status === 'skipped') {
-    log('info', `${row.name} · ${step.label}：${step.message}`);
+    log('info', taskCompletionMessage({
+      accountName: row.name,
+      taskLabel: step.label,
+      detail: step.message,
+    }));
   }
 }
 
@@ -670,15 +702,29 @@ function finishCatchupAccount(accountKeyValue, verificationError = '') {
     row.detail = row.steps.length === 1
       ? row.steps[0].message
       : `${completed.length} 项已完成`;
-    log('ok', `${row.name} 收菜完成`);
+    log('ok', taskCompletionMessage({
+      accountName: row.name,
+      taskLabel: '一键收菜',
+      detail: row.detail,
+    }));
   } else if (completed.length) {
     row.status = 'partial';
     row.detail = `完成 ${completed.length} 项，失败 ${failed.length} 项：${failed.map((step) => step.label).join('、')}`;
-    log('warn', `${row.name} 部分完成，${failed.length} 项可单独重试`);
+    log('warn', taskCompletionMessage({
+      accountName: row.name,
+      taskLabel: '一键收菜',
+      detail: `${failed.length} 项可单独重试`,
+      ok: false,
+    }));
   } else {
     row.status = 'error';
     row.detail = failed.map((step) => `${step.label}：${step.message}`).join('；');
-    log('err', `${row.name} 收菜失败`);
+    log('err', taskCompletionMessage({
+      accountName: row.name,
+      taskLabel: '一键收菜',
+      detail: row.detail,
+      ok: false,
+    }));
   }
   if (verificationError) {
     if (row.status === 'success') {
@@ -789,7 +835,10 @@ async function executeCatchup({ retry = false } = {}) {
     }
     runningActivity.value = '';
     const summary = summarizeCatchupRun();
-    log(summary.failed ? 'warn' : 'ok', `一键收菜完成：完成 ${summary.success}，部分完成 ${summary.partial}，失败 ${summary.failed}`);
+    const summaryDetail = `完成 ${summary.success}，部分完成 ${summary.partial}，失败 ${summary.failed}`;
+    log(summary.failed || summary.partial ? 'warn' : 'ok', summary.failed || summary.partial
+      ? `任务批次结束：一键收菜 — ${summaryDetail}`
+      : `任务完成：一键收菜 — ${summaryDetail}`);
     recordRunHistory({
       kind: 'catchup-workflow',
       title: retry ? '收菜失败项重试' : `一键收菜 · ${catchupRecipeLabel.value}`,
@@ -989,7 +1038,10 @@ async function runHomeActivity(groupKey) {
     const successCount = rows.filter((row) => row.status === 'success').length;
     const partialCount = rows.filter((row) => row.status === 'partial').length;
     const failedCount = rows.filter((row) => ['error', 'stopped'].includes(row.status)).length;
-    log(failedCount ? 'warn' : 'ok', `${group.label}执行完成：完成 ${successCount}，部分完成 ${partialCount}，失败 ${failedCount}`);
+    const summaryDetail = `完成 ${successCount}，部分完成 ${partialCount}，失败 ${failedCount}`;
+    log(failedCount || partialCount ? 'warn' : 'ok', failedCount || partialCount
+      ? `任务批次结束：${group.label} — ${summaryDetail}`
+      : `任务完成：${group.label} — ${summaryDetail}`);
     recordRunHistory({
       kind: 'task-batch',
       title: `${group.label} · 我勾选的任务`,
@@ -1133,6 +1185,9 @@ watch(() => activityLogs.value[activityLogs.value.length - 1]?.id || 0, () => {
 });
 
 onMounted(() => {
+  refreshExecutionLogs();
+  window.addEventListener(EXECUTION_LOGS_EVENT, refreshExecutionLogs);
+  window.addEventListener('storage', handleExecutionLogStorage);
   refreshAccounts();
   refreshSavedTaskSelection();
   loadRole();
@@ -1148,6 +1203,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (captureTimer) window.clearInterval(captureTimer);
+  window.removeEventListener(EXECUTION_LOGS_EVENT, refreshExecutionLogs);
+  window.removeEventListener('storage', handleExecutionLogStorage);
   window.removeEventListener('xyzw:token-refreshed', handleTokenRefreshed);
   window.removeEventListener('xyzw:credentials-changed', refreshAccounts);
   window.removeEventListener(RUN_HISTORY_EVENT, refreshRunHistory);
@@ -1683,9 +1740,9 @@ onUnmounted(() => {
             <div class="catchup-live-log-head">
               <div>
                 <h3>执行日志</h3>
-                <span>同时写入首页完整日志</span>
+                <span>同步显示首页与任务页完整日志</span>
               </div>
-              <button type="button" @click="activityLogs = []">清空</button>
+              <button type="button" @click="clearLogs">清空</button>
             </div>
             <div class="catchup-live-log" role="log" aria-live="polite">
               <div v-if="!activityLogs.length" class="catchup-log-line muted">等待操作…</div>
@@ -1713,14 +1770,14 @@ onUnmounted(() => {
           <div class="section-head">
             <h2 class="section-title">日志</h2>
             <span class="muted">{{ loading ? '正在读取角色…' : '' }}</span>
-            <button class="btn small desktop-log-clear" type="button" @click="logs = []">清空</button>
+            <button class="btn small desktop-log-clear" type="button" @click="clearLogs">清空</button>
             <button class="btn small mobile-log-toggle" type="button" aria-controls="dashboard-log-body" :aria-expanded="mobileLogsOpen" @click="mobileLogsOpen = !mobileLogsOpen">
               {{ mobileLogsOpen ? '收起' : `${logs.length} 条` }}
             </button>
           </div>
           <div id="dashboard-log-body" class="dashboard-log-body">
             <div class="button-row mobile-log-actions">
-              <button class="btn small" type="button" @click="logs = []">清空日志</button>
+              <button class="btn small" type="button" @click="clearLogs">清空日志</button>
             </div>
             <div class="log" role="log" aria-live="polite">
               <div v-if="!logs.length" class="log-line muted">等待操作…</div>

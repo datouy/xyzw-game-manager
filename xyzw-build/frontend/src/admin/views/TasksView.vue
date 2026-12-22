@@ -73,6 +73,14 @@ import {
   recordRunHistory,
 } from '../../shared/run-history.js';
 import {
+  EXECUTION_LOGS_EVENT,
+  EXECUTION_LOGS_KEY,
+  appendExecutionLog,
+  clearExecutionLogs,
+  loadExecutionLogs,
+  taskCompletionMessage,
+} from '../../shared/execution-logs.js';
+import {
   ACTIVE_TASK_PLAN_STORAGE_KEY,
   ARENA_COUNT_STORAGE_KEY,
   BLACK_MARKET_STORAGE_KEY,
@@ -174,7 +182,8 @@ const hasCurrentStandardRevision = localStorage.getItem(STANDARD_PLAN_REVISION_K
 const storedTaskSelection = hasTaskQuery || !hasCurrentStandardRevision ? null : loadTaskSelection();
 const selectedTaskTypes = ref(hasTaskQuery ? requestedTaskSelection : (storedTaskSelection ?? [...DEFAULT_TASK_TYPES]));
 const results = reactive([]);
-const logs = ref([]);
+const executionLogs = ref(loadExecutionLogs());
+const logs = computed(() => [...executionLogs.value].reverse());
 const taskSearch = ref('');
 const taskFilter = ref('all');
 const dailyMode = ref('fill');
@@ -1260,6 +1269,9 @@ async function checkAllAutomation() {
 }
 
 onMounted(() => {
+  refreshExecutionLogs();
+  window.addEventListener(EXECUTION_LOGS_EVENT, refreshExecutionLogs);
+  window.addEventListener('storage', handleExecutionLogStorage);
   refreshAccounts();
   refreshStudyAnswerFeedback();
   unsubscribeHangupSchedule = subscribeHangupSchedule((value) => {
@@ -1301,6 +1313,8 @@ onMounted(() => {
 onUnmounted(() => {
   if (connectionTimer) window.clearInterval(connectionTimer);
   if (dailyStatusTimer) window.clearTimeout(dailyStatusTimer);
+  window.removeEventListener(EXECUTION_LOGS_EVENT, refreshExecutionLogs);
+  window.removeEventListener('storage', handleExecutionLogStorage);
   window.removeEventListener('xyzw:credentials-changed', handleAccountStorage);
   window.removeEventListener('xyzw:token-refreshed', handleTokenRefreshed);
   window.removeEventListener(RUN_HISTORY_EVENT, refreshRunHistory);
@@ -1314,8 +1328,21 @@ onUnmounted(() => {
 });
 
 function log(level, message) {
-  logs.value.unshift({ level, message: `${new Date().toLocaleTimeString('zh-CN', { hour12: false })}  ${message}` });
-  if (logs.value.length > 400) logs.value.splice(400);
+  const entry = appendExecutionLog(level, message);
+  if (entry) executionLogs.value = loadExecutionLogs();
+}
+
+function refreshExecutionLogs() {
+  executionLogs.value = loadExecutionLogs();
+}
+
+function handleExecutionLogStorage(event) {
+  if (!event?.key || event.key === EXECUTION_LOGS_KEY) refreshExecutionLogs();
+}
+
+function clearLogs() {
+  clearExecutionLogs();
+  executionLogs.value = [];
 }
 
 function updateResult(account, patch) {
@@ -1662,8 +1689,10 @@ async function executeBenefitAction(account, agent, role, task) {
     ...singleActionOptions(BENEFIT_CLAIM_OPTIONS, task.actions),
     arenaCount: arenaCount.value,
   });
-  for (const item of report.items) {
-    log(item.ok ? 'ok' : 'warn', `${account.name} · ${item.label}：${item.message}`);
+  if (report.items.length > 1) {
+    for (const item of report.items) {
+      log(item.ok ? 'ok' : 'warn', `${account.name} · ${item.label}：${item.message}`);
+    }
   }
   return { status: report.status, detail: report.detail, role: report.role };
 }
@@ -1677,8 +1706,10 @@ async function executeChallengeAction(account, agent, role, task) {
     onPaused: taskRunControl?.onPaused,
     onResumed: taskRunControl?.onResumed,
   });
-  for (const item of report.items) {
-    log(item.ok ? 'ok' : 'warn', `${account.name} · ${item.label}：${item.message}`);
+  if (report.items.length > 1) {
+    for (const item of report.items) {
+      log(item.ok ? 'ok' : 'warn', `${account.name} · ${item.label}：${item.message}`);
+    }
   }
   return { status: report.status, detail: report.detail, role: report.role };
 }
@@ -1710,8 +1741,10 @@ async function executeMonthlyAction(account, agent, role, task) {
     },
   });
   monthlySnapshots[key] = { ...(report.progress || monthlySnapshots[key] || {}), loadedAt: new Date().toISOString() };
-  for (const item of report.items.filter((entry) => !entry.ok)) {
-    log('warn', `${account.name} · ${item.label}：${item.message}`);
+  if (report.items.length > 1) {
+    for (const item of report.items.filter((entry) => !entry.ok)) {
+      log('warn', `${account.name} · ${item.label}：${item.message}`);
+    }
   }
   return { status: report.status, detail: report.detail, role: report.role };
 }
@@ -1833,8 +1866,10 @@ async function executeDailyAction(account, agent, role, task) {
 
   syncDailySnapshot(account, report.role);
 
-  for (const item of report.items.filter((entry) => !entry.ok)) {
-    log('warn', `${account.name} · ${item.label}：${item.message}`);
+  if (report.items.length > 1) {
+    for (const item of report.items.filter((entry) => !entry.ok)) {
+      log('warn', `${account.name} · ${item.label}：${item.message}`);
+    }
   }
   return { status: report.status, detail: report.detail, role: report.role };
 }
@@ -1895,7 +1930,11 @@ async function execute(account, tasks) {
           if (skipReason) {
             skipped += 1;
             completed.push(`${definition.label}：${skipReason}`);
-            log('info', `${account.name} · 跳过 ${definition.label}：${skipReason}`);
+            log('info', taskCompletionMessage({
+              accountName: account.name,
+              taskLabel: definition.label,
+              detail: skipReason,
+            }));
             startIndex = index + 1;
             continue;
           }
@@ -1911,7 +1950,12 @@ async function execute(account, tasks) {
           } catch (error) {
             if (error?.cancelled) {
               await updateResult(account, { status: '已停止', detail: '已按用户请求停止，不会继续发送后续命令' });
-              log('warn', `${account.name} · 任务已停止`);
+              log('warn', taskCompletionMessage({
+                accountName: account.name,
+                taskLabel: definition.label,
+                detail: '已按用户请求停止',
+                ok: false,
+              }));
               return;
             }
             if (error?.safetyStop) throw error;
@@ -1921,7 +1965,12 @@ async function execute(account, tasks) {
               }
               failed += 1;
               completed.push(`${definition.label}：连接中断，未确认完成`);
-              log('err', `${account.name} · ${definition.label}：${error.message}`);
+              log('err', taskCompletionMessage({
+                accountName: account.name,
+                taskLabel: definition.label,
+                detail: `${error.message}，未确认完成`,
+                ok: false,
+              }));
               startIndex = index + 1;
               if (startIndex < tasks.length) {
                 throw connectionRecoveryError('连接中断，重新建立连接后继续后续任务', error);
@@ -1930,7 +1979,12 @@ async function execute(account, tasks) {
             }
             failed += 1;
             completed.push(`${definition.label}：失败，${error.message}`);
-            log('err', `${account.name} · ${definition.label}：${error.message}`);
+            log('err', taskCompletionMessage({
+              accountName: account.name,
+              taskLabel: definition.label,
+              detail: error.message,
+              ok: false,
+            }));
             startIndex = index + 1;
             continue;
           }
@@ -1946,6 +2000,12 @@ async function execute(account, tasks) {
             }
             failed += 1;
             completed.push(`${definition.label}：连接中断，未确认完成`);
+            log('err', taskCompletionMessage({
+              accountName: account.name,
+              taskLabel: definition.label,
+              detail: `${result.detail}；连接中断，未确认完成`,
+              ok: false,
+            }));
             startIndex = index + 1;
             if (startIndex < tasks.length) {
               throw connectionRecoveryError('连接中断，重新建立连接后继续后续任务');
@@ -1957,7 +2017,12 @@ async function execute(account, tasks) {
           if (result.role) role = result.role;
           if (role?.dailyTask) syncDailySnapshot(account, role);
           if (!taskSucceeded) failed += 1;
-          log(taskSucceeded ? 'ok' : 'warn', `${account.name} · ${definition.label}：${result.detail}`);
+          log(taskSucceeded ? 'ok' : 'warn', taskCompletionMessage({
+            accountName: account.name,
+            taskLabel: definition.label,
+            detail: result.detail,
+            ok: taskSucceeded,
+          }));
           startIndex = index + 1;
 
           if (connectionLost && startIndex < tasks.length) {
@@ -1976,19 +2041,34 @@ async function execute(account, tasks) {
     } catch (error) {
       if (error?.cancelled) {
         await updateResult(account, { status: '已停止', detail: '已按用户请求停止，不会继续发送后续命令' });
-        log('warn', `${account.name} · 任务已停止`);
+        log('warn', taskCompletionMessage({
+          accountName: account.name,
+          taskLabel: tasks[Math.min(startIndex, tasks.length - 1)]?.label || '任务批次',
+          detail: '已按用户请求停止',
+          ok: false,
+        }));
         return;
       }
       if (error?.needsAnswerReview) refreshStudyAnswerFeedback();
       if (error?.safetyStop) {
         await updateResult(account, { status: '失败', detail: error.message });
-        log('err', `${account.name}：${error.message}`);
+        log('err', taskCompletionMessage({
+          accountName: account.name,
+          taskLabel: tasks[Math.min(startIndex, tasks.length - 1)]?.label || '任务批次',
+          detail: error.message,
+          ok: false,
+        }));
         return;
       }
 
       if (!isConnectionFailure(error)) {
         await updateResult(account, { status: '失败', detail: error.message });
-        log('err', `${account.name}：${error.message}`);
+        log('err', taskCompletionMessage({
+          accountName: account.name,
+          taskLabel: tasks[Math.min(startIndex, tasks.length - 1)]?.label || '任务批次',
+          detail: error.message,
+          ok: false,
+        }));
         return;
       }
 
@@ -2000,7 +2080,12 @@ async function execute(account, tasks) {
           status: '失败',
           detail: `${error.message}；已自动重连 ${connectionSessions} 次，停止本角色任务`,
         });
-        log('err', `${account.name}：多次重连仍失败，已停止避免循环：${error.message}`);
+        log('err', taskCompletionMessage({
+          accountName: account.name,
+          taskLabel: tasks[Math.min(startIndex, tasks.length - 1)]?.label || '任务批次',
+          detail: `多次重连仍失败，已停止避免循环：${error.message}`,
+          ok: false,
+        }));
         return;
       }
 
@@ -2138,12 +2223,22 @@ async function executeDailyMakeup(account, taskIds) {
       lastError = error;
       if (error?.cancelled) {
         await updateResult(account, { status: '已停止', detail: '已按用户请求停止，当前命令之后的项目未执行' });
-        log('warn', `${account.name} · 每日补全已停止`);
+        log('warn', taskCompletionMessage({
+          accountName: account.name,
+          taskLabel: '每日补全',
+          detail: '已按用户请求停止，当前命令之后的项目未执行',
+          ok: false,
+        }));
         return;
       }
       if (error?.safetyStop || !isConnectionFailure(error) || sessionCount >= 3) {
         await updateResult(account, { status: '失败', detail: error.message });
-        log('err', `${account.name} · 每日补全：${error.message}`);
+        log('err', taskCompletionMessage({
+          accountName: account.name,
+          taskLabel: '每日补全',
+          detail: error.message,
+          ok: false,
+        }));
         return;
       }
       log('warn', `${account.name} · 每日补全连接中断，正在换新连接继续`);
@@ -2152,7 +2247,14 @@ async function executeDailyMakeup(account, taskIds) {
   }
 
   if (!lastReport) {
-    await updateResult(account, { status: '失败', detail: lastError?.message || '未取得补全结果' });
+    const detail = lastError?.message || '未取得补全结果';
+    await updateResult(account, { status: '失败', detail });
+    log('err', taskCompletionMessage({
+      accountName: account.name,
+      taskLabel: '每日补全',
+      detail,
+      ok: false,
+    }));
     return;
   }
 
@@ -2174,7 +2276,12 @@ async function executeDailyMakeup(account, taskIds) {
   ].filter(Boolean).join('，');
   const status = failed.length ? '部分完成' : '成功';
   await updateResult(account, { status, detail });
-  log(status === '成功' ? 'ok' : 'warn', `${account.name} · 每日补全：${detail}`);
+  log(status === '成功' ? 'ok' : 'warn', taskCompletionMessage({
+    accountName: account.name,
+    taskLabel: '每日补全',
+    detail,
+    ok: status === '成功',
+  }));
 }
 
 async function runDailyMakeup() {
@@ -2228,7 +2335,12 @@ async function runDailyMakeup() {
         await executeDailyMakeup(account, entryByKey.get(accountKey(account))?.taskIds || []);
       } catch (error) {
         await updateResult(account, { status: '失败', detail: error.message });
-        log('err', `${account.name} · 每日补全：${error.message}`);
+        log('err', taskCompletionMessage({
+          accountName: account.name,
+          taskLabel: '每日补全',
+          detail: error.message,
+          ok: false,
+        }));
       }
     });
   } finally {
@@ -2238,6 +2350,17 @@ async function runDailyMakeup() {
       status: row.status,
       detail: row.detail,
     }));
+    const successCount = snapshot.filter((row) => row.status === '成功').length;
+    const partialCount = snapshot.filter((row) => row.status === '部分完成').length;
+    const failedCount = snapshot.filter((row) => ['失败', '已停止'].includes(row.status)).length;
+    const pendingCount = Math.max(0, snapshot.length - successCount - partialCount - failedCount);
+    const batchSucceeded = snapshot.length > 0
+      && successCount === snapshot.length
+      && partialCount === 0
+      && failedCount === 0;
+    log(batchSucceeded ? 'ok' : 'warn', batchSucceeded
+      ? `任务完成：每日未完成项补全 — 成功 ${successCount} 个角色`
+      : `任务批次结束：每日未完成项补全 — 成功 ${successCount}，部分完成 ${partialCount}，失败 ${failedCount}${pendingCount ? `，未完成 ${pendingCount}` : ''}`);
     recordRunHistory({
       kind: 'daily-makeup',
       title: '每日未完成项补全',
@@ -2246,9 +2369,9 @@ async function runDailyMakeup() {
       durationMs: finishedAt - startedAt,
       accountCount: targets.length,
       taskCount: uniqueTaskCount,
-      successCount: snapshot.filter((row) => row.status === '成功').length,
-      partialCount: snapshot.filter((row) => row.status === '部分完成').length,
-      failedCount: snapshot.filter((row) => ['失败', '已停止'].includes(row.status)).length,
+      successCount,
+      partialCount,
+      failedCount,
       items: snapshot,
     });
     refreshRunHistory();
@@ -2302,7 +2425,12 @@ async function run(options = {}) {
         await execute(account, tasks);
       } catch (error) {
         await updateResult(account, { status: '失败', detail: error.message });
-        log('err', `${account.name}：${error.message}`);
+        log('err', taskCompletionMessage({
+          accountName: account.name,
+          taskLabel: '任务批次',
+          detail: error.message,
+          ok: false,
+        }));
       }
     });
   } finally {
@@ -2312,17 +2440,29 @@ async function run(options = {}) {
       detail: row.detail,
     }));
     const preset = TASK_PRESET_BY_KEY.get(activePresetKey.value);
+    const title = options.title || (preset ? `${preset.label}任务` : '自定义任务');
+    const successCount = snapshot.filter((row) => row.status === '成功').length;
+    const partialCount = snapshot.filter((row) => row.status === '部分完成').length;
+    const failedCount = snapshot.filter((row) => ['失败', '已停止'].includes(row.status)).length;
+    const pendingCount = Math.max(0, snapshot.length - successCount - partialCount - failedCount);
+    const batchSucceeded = snapshot.length > 0
+      && successCount === snapshot.length
+      && partialCount === 0
+      && failedCount === 0;
+    log(batchSucceeded ? 'ok' : 'warn', batchSucceeded
+      ? `任务完成：${title} — 成功 ${successCount} 个角色`
+      : `任务批次结束：${title} — 成功 ${successCount}，部分完成 ${partialCount}，失败 ${failedCount}${pendingCount ? `，未完成 ${pendingCount}` : ''}`);
     recordRunHistory({
       kind: 'task-batch',
-      title: options.title || (preset ? `${preset.label}任务` : '自定义任务'),
+      title,
       startedAt,
       finishedAt: Date.now(),
       durationMs: Date.now() - startedAt,
       accountCount: targets.length,
       taskCount: plannedTaskTypeCount,
-      successCount: snapshot.filter((row) => row.status === '成功').length,
-      partialCount: snapshot.filter((row) => row.status === '部分完成').length,
-      failedCount: snapshot.filter((row) => ['失败', '已停止'].includes(row.status)).length,
+      successCount,
+      partialCount,
+      failedCount,
       items: snapshot,
     });
     refreshRunHistory();
@@ -3160,9 +3300,9 @@ async function consumeRequestedGroupRun() {
             </summary>
             <div class="mobile-task-body">
               <div class="button-row mobile-task-actions">
-                <button class="btn small" type="button" @click="logs = []">清空日志</button>
+                <button class="btn small" type="button" @click="clearLogs">清空日志</button>
               </div>
-              <div class="log"><div v-if="!logs.length" class="muted">等待操作…</div><div v-for="(item, index) in logs" :key="index" class="log-line" :class="item.level">{{ item.message }}</div></div>
+              <div class="log"><div v-if="!logs.length" class="muted">等待操作…</div><div v-for="item in logs" :key="item.id" class="log-line" :class="item.level">{{ item.message }}</div></div>
             </div>
           </details>
         </template>
@@ -3929,8 +4069,8 @@ async function consumeRequestedGroupRun() {
     </section>
 
     <section class="surface card">
-      <div class="section-head"><h2 class="section-title">运行日志</h2><button class="btn small" @click="logs = []">清空</button></div>
-      <div class="log"><div v-if="!logs.length" class="muted">等待操作…</div><div v-for="(item, index) in logs" :key="index" class="log-line" :class="item.level">{{ item.message }}</div></div>
+      <div class="section-head"><h2 class="section-title">运行日志</h2><button class="btn small" @click="clearLogs">清空</button></div>
+      <div class="log"><div v-if="!logs.length" class="muted">等待操作…</div><div v-for="item in logs" :key="item.id" class="log-line" :class="item.level">{{ item.message }}</div></div>
     </section>
     </div>
   </div>

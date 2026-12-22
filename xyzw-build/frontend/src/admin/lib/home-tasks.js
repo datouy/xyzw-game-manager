@@ -6,6 +6,7 @@ import {
   loadSavedTaskSelection,
   readActiveTaskPlan,
 } from '../../shared/task-catalog.js';
+import { taskCompletionMessage } from '../../shared/execution-logs.js';
 import {
   BENEFIT_CLAIM_OPTIONS,
   CHALLENGE_ACTIONS,
@@ -259,7 +260,11 @@ async function runAccountTasks({ account, tasks, config, signal, callbacks }) {
           const skipReason = getTaskDailySkipReason(role, task.key, { arenaCount: config.arenaCount });
           if (skipReason) {
             recordStep(task, index, 'skipped', skipReason, { skipped: true, durationMs: 0 });
-            callbacks.onLog?.('info', `${name} · 跳过 ${task.label}：${skipReason}`);
+            callbacks.onLog?.('info', taskCompletionMessage({
+              accountName: name,
+              taskLabel: task.label,
+              detail: skipReason,
+            }));
             startIndex = index + 1;
             continue;
           }
@@ -283,16 +288,20 @@ async function runAccountTasks({ account, tasks, config, signal, callbacks }) {
             if (outcome.role) role = { ...role, ...outcome.role };
             const ok = outcome.status === '成功';
             const detail = outcome.detail || (ok ? '执行完成' : '部分完成');
-            if (Array.isArray(outcome.items)) {
+            if (Array.isArray(outcome.items) && outcome.items.length > 1) {
               for (const item of outcome.items) {
-                if (outcome.items.length === 1 && item.ok) continue;
                 callbacks.onLog?.(item.ok ? 'info' : 'warn', `${name} · ${item.label}：${item.message}`);
               }
             }
             recordStep(task, index, ok ? 'success' : 'partial', detail, {
               durationMs: Date.now() - startedAt,
             });
-            callbacks.onLog?.(ok ? 'ok' : 'warn', `${name} · ${task.label}：${detail}`);
+            callbacks.onLog?.(ok ? 'ok' : 'warn', taskCompletionMessage({
+              accountName: name,
+              taskLabel: task.label,
+              detail,
+              ok,
+            }));
             startIndex = index + 1;
             if (isConnectionFailure(null, agent) && !ok && startIndex < total) {
               const lost = new Error('连接已断开，准备切换新连接继续剩余任务');
@@ -305,7 +314,12 @@ async function runAccountTasks({ account, tasks, config, signal, callbacks }) {
             if (isConnectionFailure(error, agent)) throw error;
             const message = error?.message || String(error);
             recordStep(task, index, 'error', message, { durationMs: Date.now() - startedAt });
-            callbacks.onLog?.('err', `${name} · ${task.label}：${message}`);
+            callbacks.onLog?.('err', taskCompletionMessage({
+              accountName: name,
+              taskLabel: task.label,
+              detail: message,
+              ok: false,
+            }));
             startIndex = index + 1;
           }
         }
@@ -328,13 +342,23 @@ async function runAccountTasks({ account, tasks, config, signal, callbacks }) {
       if (error?.safetyStop || error?.needsAnswerReview) {
         stopReason = error.message || '安全保护已触发';
         markRemaining('skipped', `已停止：${stopReason}`);
-        callbacks.onLog?.('err', `${name} · ${stopReason}${error?.needsAnswerReview ? '；请到任务页补充答题后重试' : ''}`);
+        callbacks.onLog?.('err', taskCompletionMessage({
+          accountName: name,
+          taskLabel: '任务批次',
+          detail: `${stopReason}${error?.needsAnswerReview ? '；请到任务页补充答题后重试' : ''}`,
+          ok: false,
+        }));
         return finish('', '');
       }
       if (!isConnectionFailure(error)) {
         stopReason = error.message || String(error);
         markRemaining('skipped', `未执行：${stopReason}`);
-        callbacks.onLog?.('err', `${name} · ${stopReason}`);
+        callbacks.onLog?.('err', taskCompletionMessage({
+          accountName: name,
+          taskLabel: '任务批次',
+          detail: stopReason,
+          ok: false,
+        }));
         return finish('', '');
       }
 
@@ -345,7 +369,12 @@ async function runAccountTasks({ account, tasks, config, signal, callbacks }) {
         const message = `${error.message || '连接中断'}；已自动重连 ${connectionSessions} 次，停止本角色任务`;
         stopReason = message;
         markRemaining('error', message);
-        callbacks.onLog?.('err', `${name} · ${message}`);
+        callbacks.onLog?.('err', taskCompletionMessage({
+          accountName: name,
+          taskLabel: '任务批次',
+          detail: message,
+          ok: false,
+        }));
         return finish('', '');
       }
 
